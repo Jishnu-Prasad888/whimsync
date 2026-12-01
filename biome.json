@@ -13,8 +13,7 @@
       "!**/.pytest_cache",
       "!**/__pycache__",
       "!apps/extractor",
-      "!packages/db/migrations",
-      "!graphify-out"
+      "!packages/db/migrations"
     ]
   },
   "linter": {

@@ -1,8 +1,6 @@
 # Dependencies
 node_modules/
 
-.kiro/
-
 # Environment Variables
 .env
 .env.*
@@ -37,6 +35,3 @@ venv/
 .coverage
 htmlcov/
 *.egg-info/
-
-# Graphify knowledge graph
-graphify-out/

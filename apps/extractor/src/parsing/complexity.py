@@ -4,6 +4,22 @@ import pymupdf
 
 from ..schemas.parsing import PageComplexity
 
+# --- Vector table / grid detection tuning ---
+_MIN_RULE_LENGTH = 20.0  # minimum stroke span (pt) to count as a grid rule
+_CLUSTER_TOL = 3.0  # pt tolerance when merging nearly-collinear rules
+_MIN_GRID_LINES = 3  # a grid needs >= 3 distinct horizontal AND vertical rules
+_FRAME_TOL = 0.06  # a drawing within this fraction of every page edge is a frame
+
+
+def _is_page_frame(rect: pymupdf.Rect, page_rect: pymupdf.Rect, tol: float = _FRAME_TOL) -> bool:
+    """True for page borders / full-page background fills that hug every page edge."""
+    return (
+        rect.x0 <= tol * page_rect.width
+        and rect.y0 <= tol * page_rect.height
+        and rect.x1 >= (1 - tol) * page_rect.width
+        and rect.y1 >= (1 - tol) * page_rect.height
+    )
+
 
 def _garble_ratio(text: str) -> float:
     """Fraction of characters that are non-printable, replacement, or control characters."""
@@ -15,6 +31,112 @@ def _garble_ratio(text: str) -> float:
         if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn") or c == "\ufffd"
     )
     return bad / len(text)
+
+
+def _cluster_positions(values: list[float], tol: float = _CLUSTER_TOL) -> list[float]:
+    """Merge nearly-identical coordinates (page rules drawn as many short strokes)."""
+    clusters: list[list[float]] = []
+    for v in sorted(values):
+        if clusters and v - clusters[-1][-1] <= tol:
+            clusters[-1].append(v)
+        else:
+            clusters.append([v])
+    return [sum(c) / len(c) for c in clusters]
+
+
+def _collect_rule_positions(
+    drawings: list[dict],
+) -> tuple[list[float], list[float]]:
+    """
+    Collect y positions of long horizontal strokes and x positions of long vertical strokes.
+
+    Rectangles only contribute an edge when the same coordinate is shared by at least
+    two distinct rectangles (as table cell borders are). A page border or a lone
+    callout box contributes each coordinate exactly once, so it never qualifies.
+    """
+    h_ys: list[float] = []
+    v_xs: list[float] = []
+    rect_ys: list[tuple[float, int]] = []
+    rect_xs: list[tuple[float, int]] = []
+
+    for d_idx, d in enumerate(drawings):
+        for item in d.get("items", []):
+            op = item[0]
+            if op == "l":
+                p1, p2 = item[1], item[2]
+                if abs(p1.y - p2.y) <= _CLUSTER_TOL / 2 and abs(p1.x - p2.x) >= _MIN_RULE_LENGTH:
+                    h_ys.append((p1.y + p2.y) / 2)
+                elif abs(p1.x - p2.x) <= _CLUSTER_TOL / 2 and abs(p1.y - p2.y) >= _MIN_RULE_LENGTH:
+                    v_xs.append((p1.x + p2.x) / 2)
+            elif op == "re":
+                r = item[1]
+                r = r if isinstance(r, pymupdf.Rect) else pymupdf.Rect(r)
+                if not r.is_empty:
+                    if r.width >= _MIN_RULE_LENGTH:
+                        rect_ys.extend(((r.y0, d_idx), (r.y1, d_idx)))
+                    if r.height >= _MIN_RULE_LENGTH:
+                        rect_xs.extend(((r.x0, d_idx), (r.x1, d_idx)))
+
+    def _shared_rect_coords(coords: list[tuple[float, int]]) -> list[float]:
+        # Cluster by coordinate, keep clusters backed by >= 2 distinct rects.
+        out: list[float] = []
+        for _, group in _group_by_position(coords):
+            if len({d_idx for _, d_idx in group}) >= 2:
+                out.append(sum(v for v, _ in group) / len(group))
+        return out
+
+    h_ys.extend(_shared_rect_coords(rect_ys))
+    v_xs.extend(_shared_rect_coords(rect_xs))
+    return h_ys, v_xs
+
+
+def _group_by_position(
+    coords: list[tuple[float, int]],
+    tol: float = _CLUSTER_TOL,
+) -> list[tuple[float, list[tuple[float, int]]]]:
+    """Group (position, owner) pairs into clusters within `tol` of each other."""
+    groups: list[list[tuple[float, int]]] = []
+    for v, owner in sorted(coords):
+        if groups and v - groups[-1][-1][0] <= tol:
+            groups[-1].append((v, owner))
+        else:
+            groups.append([(v, owner)])
+    return [(g[0][0], g) for g in groups]
+
+
+def _has_grid_structure(page: pymupdf.Page, drawings: list[dict]) -> bool:
+    """
+    True when the vector drawings form an actual grid (several distinct horizontal
+    and vertical rules), as opposed to page borders, underlines, or highlight boxes
+    which produce at most 2 rules per axis.
+
+    find_tables() is the primary detector; it needs ruling lines to work with, so
+    pages without any drawings return early.
+    """
+    if not drawings:
+        return False
+
+    try:
+        tabs = page.find_tables()
+    except Exception:
+        tabs = None
+
+    if tabs is not None:
+        for t in tabs.tables:
+            rows = getattr(t, "row_count", None)
+            if rows is None:
+                rows = len(getattr(t, "rows", None) or [])
+            cols = getattr(t, "col_count", None)
+            if cols is None:
+                row0 = (getattr(t, "rows", None) or [None])[0]
+                cols = len(getattr(row0, "cells", None) or []) if row0 is not None else 0
+            if (rows or 0) >= 2 and (cols or 0) >= 2:
+                return True
+
+    h_ys, v_xs = _collect_rule_positions(drawings)
+    h_clusters = _cluster_positions(h_ys)
+    v_clusters = _cluster_positions(v_xs)
+    return len(h_clusters) >= _MIN_GRID_LINES and len(v_clusters) >= _MIN_GRID_LINES
 
 
 def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageComplexity:
@@ -32,6 +154,7 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
             full_page_image=False,
             text_coverage=0.0,
             image_coverage=0.0,
+            raster_coverage=0.0,
             vg_coverage=0.0,
             text_length=0,
         )
@@ -52,9 +175,9 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
     if is_garbled:
         reasons.append("garbled")
 
-    # --- 2. Image signals ---
+    # --- 2. Raster image signals ---
     images = page.get_images(full=True)
-    image_coverage = 0.0
+    raster_coverage = 0.0
     full_page_image = False
     largest_coverage = 0.0
 
@@ -65,28 +188,38 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
             continue
         for rect in rects:
             cov = rect.get_area() / page_area
-            image_coverage = min(image_coverage + cov, 1.0)
+            raster_coverage = min(raster_coverage + cov, 1.0)
             if cov > largest_coverage:
                 largest_coverage = cov
 
     if largest_coverage >= 0.90:
         full_page_image = True
 
-    # --- 3. Vector Drawing signals (tables with gridlines, CAD, flowcharts) ---
+    # --- 3. Vector Drawing signals (gridline tables, CAD, flowcharts) ---
     vg_coverage = 0.0
     drawings = page.get_drawings()
-    if drawings:
-        vg_rects = [pymupdf.Rect(d["rect"]) for d in drawings if d.get("rect")]
+    # Page borders and full-page background fills hug every page edge. They are
+    # benign decoration: dropped from coverage and grid detection so a border
+    # cannot merge with inner content and masquerade as heavy vector graphics.
+    content_drawings = [
+        d
+        for d in drawings
+        if not (d.get("rect") and _is_page_frame(pymupdf.Rect(d["rect"]), page.rect))
+    ]
+    if content_drawings:
+        # Inflate each drawing rect by 2pt once so pure line strokes
+        # (zero-height/zero-width rects) are not discarded as empty, then merge.
+        vg_rects = []
+        for d in content_drawings:
+            r = pymupdf.Rect(d["rect"]) if d.get("rect") else None
+            if r is None:
+                continue
+            r = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2)
+            if not r.is_empty:
+                vg_rects.append(r)
         merged_vg = []
         for r in vg_rects:
-            if r.is_empty:
-                continue
-            r_inf = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2)
-            intersects = [
-                m
-                for m in merged_vg
-                if r_inf.intersects(pymupdf.Rect(m.x0 - 2, m.y0 - 2, m.x1 + 2, m.y1 + 2))
-            ]
+            intersects = [m for m in merged_vg if r.intersects(m)]
             for m in intersects:
                 merged_vg.remove(m)
                 r = r | m
@@ -94,7 +227,17 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
 
         vg_area = sum(m.get_area() for m in merged_vg)
         vg_coverage = min(vg_area / page_area, 1.0) if page_area > 0 else 0.0
-        image_coverage = min(image_coverage + vg_coverage, 1.0)
+
+    # Total non-text coverage (raster + vector); raster is tracked separately so a
+    # single underline or border rule cannot masquerade as an image.
+    image_coverage = min(raster_coverage + vg_coverage, 1.0)
+
+    has_visual_content = raster_coverage > 0 or vg_coverage > 0
+
+    # A real table grid is several distinct horizontal AND vertical rules (or
+    # find_tables() succeeds). Page borders / underlines / highlight boxes do
+    # not qualify, so they no longer trigger costly VLM calls.
+    has_vector_table = not full_page_image and _has_grid_structure(page, content_drawings)
 
     # --- 4. Classify reasons ---
     is_empty = text_length == 0 and image_coverage == 0.0 and vg_coverage == 0.0
@@ -106,15 +249,23 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
         if full_page_image and text_coverage < 0.05:
             reasons.append("scanned")
         elif text_length < 20 and not full_page_image:
-            reasons.append("no-text")
+            # Pages with (near-)no text: tiled scan images, vector-drawn text.
+            # Only meaningful when the page actually carries visual content.
+            if has_visual_content or text_length == 0:
+                reasons.append("no-text")
         elif text_coverage < 0.05 and image_coverage > 0.30:
             reasons.append("sparse-text")
 
-        if image_coverage > 0.15 and not full_page_image:
-            if vg_coverage > 0.10:
-                reasons.append("vector-table")
-            else:
-                reasons.append("embedded-images")
+        if has_vector_table:
+            reasons.append("vector-table")
+        elif vg_coverage > 0.10 and not full_page_image:
+            # Substantial vector content that is NOT a table grid: charts,
+            # diagrams, flowcharts. Digital text extraction drops these, so
+            # they must reach the VLM.
+            reasons.append("vector-graphic")
+
+        if raster_coverage > 0.15 and not full_page_image:
+            reasons.append("embedded-images")
 
         needs_ocr = bool(reasons) or is_garbled
 
@@ -127,6 +278,7 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
         is_empty=is_empty,
         text_coverage=round(text_coverage, 4),
         image_coverage=round(image_coverage, 4),
+        raster_coverage=round(raster_coverage, 4),
         vg_coverage=round(vg_coverage, 4),
         text_length=text_length,
     )

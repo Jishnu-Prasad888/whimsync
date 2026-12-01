@@ -26,6 +26,7 @@
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
+        "typescript": "^5",
       },
     },
     "apps/web": {
@@ -62,6 +63,7 @@
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
+        "typescript": "^5",
       },
     },
     "packages/core": {
@@ -74,6 +76,7 @@
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
+        "typescript": "^5",
       },
     },
     "packages/db": {
@@ -86,6 +89,7 @@
       "devDependencies": {
         "@types/bun": "^1.4.4",
         "drizzle-kit": "^0.31.10",
+        "typescript": "^5",
       },
     },
   },

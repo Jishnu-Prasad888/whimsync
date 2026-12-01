@@ -272,6 +272,7 @@ class TraceRecorder:
                             "is_empty": complexity["is_empty"],
                             "text_coverage": complexity["text_coverage"],
                             "image_coverage": complexity["image_coverage"],
+                            "raster_coverage": complexity["raster_coverage"],
                             "vg_coverage": complexity["vg_coverage"],
                             "text_length": complexity["text_length"],
                         }

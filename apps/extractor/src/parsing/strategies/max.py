@@ -9,7 +9,7 @@ from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..link_injector import inject_links_inline
-from .base import BaseParsingStrategy
+from .base import BaseParsingStrategy, format_page_signals, log_routing_summary
 
 logger = get_logger("max_strategy")
 
@@ -46,10 +46,11 @@ class MaxParsingStrategy(BaseParsingStrategy):
             c = analyze_page_complexity(page, page_number=i)
             complexities.append(c)
 
+            signals = format_page_signals(c)
             # Bypass criteria:
             # 1. Completely blank page
             if c.is_empty:
-                logger.info(f"[MaxTier] Page {i + 1} is empty. Skipping VLM.")
+                logger.info(f"[MaxTier] Page {i + 1} -> EMPTY (skip) ({signals})")
                 continue
 
             # 2. Purely digital text: no raster images, no garbling, no table grid,
@@ -67,13 +68,13 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 and c.text_coverage > 0.10
             )
 
-            if is_pure_digital or not can_use_vlm:
-                logger.info(f"[MaxTier] Page {i + 1} is pure digital text. Extracting natively.")
+            if is_pure_digital:
+                logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL ({signals})")
+            elif not can_use_vlm:
+                logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL (VLM unavailable) ({signals})")
             else:
                 pages_to_vlm.append(i)
-                logger.info(
-                    f"[MaxTier] Page {i + 1} routed to VLM (img_cov={c.raster_coverage}, reasons={c.reasons})"
-                )
+                logger.info(f"[MaxTier] Page {i + 1} -> VLM ({signals})")
 
         # Scoped digital extraction: only pages that bypass VLM (and are not
         # blank) are converted, so pages replaced by VLM output are never
@@ -126,6 +127,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
         # Lazy fallback: pages whose VLM call failed are digitally extracted on
         # demand, scoped to just those pages.
         failed_vlm_pages = [i for i in pages_to_vlm if not vlm_results.get(i, "").strip()]
+        failed_vlm_set = set(failed_vlm_pages)
         if failed_vlm_pages:
             logger.warning(
                 f"[MaxTier] VLM failed for pages {[i + 1 for i in failed_vlm_pages]} - "
@@ -136,16 +138,23 @@ class MaxParsingStrategy(BaseParsingStrategy):
 
         # Assemble pages
         assembled_pages: list[str] = []
+        final_routes: dict[int, str] = {}
         for i in range(total_pages):
+            if complexities[i].is_empty:
+                final_routes[i] = "empty (skipped)"
             if i in vlm_results and vlm_results[i].strip():
+                final_routes[i] = "vlm"
                 page_md = vlm_results[i].strip()
                 final_page_md = inject_links_inline(doc[i], page_md)
                 assembled_pages.append(final_page_md)
             else:
+                if not complexities[i].is_empty:
+                    final_routes[i] = "digital (vlm-fallback)" if i in failed_vlm_set else "digital"
                 digital_page_text = digital_text.get(i, "")
                 final_page_md = inject_links_inline(doc[i], digital_page_text)
                 assembled_pages.append(final_page_md.strip())
 
+        log_routing_summary(logger, "MaxTier", complexities, final_routes)
         full_markdown = "\n\n".join(part for part in assembled_pages if part)
         logger.info(
             f"[MaxTier] Completed {pdf_path.name}: {len(full_markdown)} chars "

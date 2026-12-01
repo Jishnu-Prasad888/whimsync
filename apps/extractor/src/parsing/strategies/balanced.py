@@ -10,7 +10,7 @@ from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..image_replacer import enrich_markdown_images
 from ..link_injector import inject_links_inline
-from .base import BaseParsingStrategy
+from .base import BaseParsingStrategy, format_page_signals, log_routing_summary
 
 logger = get_logger("balanced_strategy")
 
@@ -60,15 +60,18 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 or "sparse-text" in c.reasons
                 or "no-text" in c.reasons
             )
-            if should_vlm and can_use_vlm:
+            signals = format_page_signals(c)
+            if c.is_empty:
+                logger.info(f"[BalancedTier] Page {c.page_number + 1} -> EMPTY (skip) ({signals})")
+            elif should_vlm and can_use_vlm:
                 pages_to_vlm.append(c.page_number)
+                logger.info(f"[BalancedTier] Page {c.page_number + 1} -> VLM ({signals})")
+            elif should_vlm and not can_use_vlm:
                 logger.info(
-                    f"[BalancedTier] Page {c.page_number + 1} routed to VLM (reasons: {c.reasons})"
+                    f"[BalancedTier] Page {c.page_number + 1} -> DIGITAL (VLM unavailable) ({signals})"
                 )
             else:
-                logger.info(
-                    f"[BalancedTier] Page {c.page_number + 1} routed to digital extraction (reasons: {c.reasons or 'clean'})"
-                )
+                logger.info(f"[BalancedTier] Page {c.page_number + 1} -> DIGITAL ({signals})")
 
         # 3. Scoped digital extraction: only pages that will NOT be replaced by
         # VLM output (and are not blank) are extracted, so write_images=True never
@@ -114,6 +117,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         # (masked text, dropped blocks) — re-route that page to the VLM.
         # Expected length is measured inside the extraction clip (margins crop
         # 50pt top/bottom), so headers and footers cannot trip the check.
+        rerouted_pages: set[int] = set()
         if can_use_vlm:
             for i in digital_page_numbers:
                 c = complexities[i]
@@ -125,6 +129,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 extracted_len = len(digital_text.get(i, "").strip())
                 if extracted_len < _MIN_DIGITAL_TEXT_RATIO * expected_len:
                     pages_to_vlm.append(i)
+                    rerouted_pages.add(i)
                     logger.warning(
                         f"[BalancedTier] Page {i + 1} digital output too short "
                         f"({extracted_len} chars vs {expected_len} in-clip text chars) - re-routing to VLM"
@@ -152,6 +157,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         # 6. Lazy fallback: pages whose VLM call failed are digitally extracted
         # on demand (full extraction kept as the safety net, scoped to failures).
         failed_vlm_pages = [i for i in pages_to_vlm if not vlm_results.get(i, "").strip()]
+        failed_vlm_set = set(failed_vlm_pages)
         if failed_vlm_pages:
             logger.warning(
                 f"[BalancedTier] VLM failed for pages {[i + 1 for i in failed_vlm_pages]} - "
@@ -162,21 +168,25 @@ class BalancedParsingStrategy(BaseParsingStrategy):
 
         # 7. Assemble ordered markdown and enrich digital pages
         assembled_pages: list[str] = []
+        final_routes: dict[int, str] = {}
         for i in range(total_pages):
             c = complexities[i]
             # If the page was flagged as completely empty, emit nothing
             if c.is_empty:
+                final_routes[i] = "empty (skipped)"
                 logger.info(f"[BalancedTier] Page {i + 1} is empty. Skipping.")
                 continue
 
             if i in vlm_results and vlm_results[i].strip():
                 # Full page was already parsed through VLM in layout context.
                 # Skip parsing any cropped images from this page separately.
+                final_routes[i] = "vlm (re-routed: short-digital)" if i in rerouted_pages else "vlm"
                 page_md = vlm_results[i].strip()
                 final_page_md = inject_links_inline(doc[i], page_md)
                 assembled_pages.append(final_page_md)
             else:
                 # Digital page:
+                final_routes[i] = "digital (vlm-fallback)" if i in failed_vlm_set else "digital"
                 digital_page_text = digital_text.get(i, "")
                 # 1. Enrich embedded chart/diagram images via VLM first
                 enriched_text = await enrich_markdown_images(digital_page_text, images_dir)
@@ -184,6 +194,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 final_page_md = inject_links_inline(doc[i], enriched_text)
                 assembled_pages.append(final_page_md.strip())
 
+        log_routing_summary(logger, "BalancedTier", complexities, final_routes)
         full_markdown = "\n\n".join(part for part in assembled_pages if part)
         logger.info(
             f"[BalancedTier] Completed {pdf_path.name}: {len(full_markdown)} chars "

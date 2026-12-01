@@ -213,3 +213,50 @@ def test_border_plus_callout_box_is_not_a_table():
     assert "vector-table" not in complexity.reasons
     assert complexity.needs_ocr is False
     doc.close()
+
+
+def test_white_fill_background_boxes_are_ignored():
+    """White-filled borderless text-line background rects (e.g. SEC filings) are ignored."""
+    doc, page = _new_page()
+
+    text = (
+        "Whimsync is an agentic memory infrastructure designed for ultra-low latency "
+        "retrieval and atomic status transitions. It utilizes PostgreSQL with pgvector. "
+    )
+    for i in range(25):
+        y = 60 + (i * 15)
+        page.draw_rect(pymupdf.Rect(70, y - 10, 530, y + 2), fill=(1, 1, 1), color=None)
+        page.insert_text(pymupdf.Point(72, y), text)
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage == 0.0
+    assert "vector-graphic" not in complexity.reasons
+    assert complexity.needs_ocr is False
+    doc.close()
+
+
+def test_zero_opacity_drawings_are_ignored():
+    """Drawings with zero stroke and fill opacity must not trigger vector-graphic."""
+    doc, page = _new_page()
+
+    text = (
+        "Whimsync is an agentic memory infrastructure designed for ultra-low latency "
+        "retrieval and atomic status transitions. "
+    )
+    for i in range(10):
+        page.insert_text(pymupdf.Point(50, 60 + (i * 30)), text)
+    page.draw_rect(
+        pymupdf.Rect(60, 60, 520, 600),
+        color=(0, 0, 0),
+        fill=(0.2, 0.2, 0.2),
+        stroke_opacity=0.0,
+        fill_opacity=0.0,
+    )
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage == 0.0
+    assert "vector-graphic" not in complexity.reasons
+    assert complexity.needs_ocr is False
+    doc.close()

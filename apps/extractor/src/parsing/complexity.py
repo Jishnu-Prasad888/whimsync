@@ -21,6 +21,28 @@ def _is_page_frame(rect: pymupdf.Rect, page_rect: pymupdf.Rect, tol: float = _FR
     )
 
 
+def _is_near_white(color: tuple[float, ...] | list[float] | None, tol: float = 0.98) -> bool:
+    """True for RGB or grayscale colors that are effectively white on paper."""
+    return bool(color) and len(color) in (1, 3) and all(c >= tol for c in color)
+
+
+def _is_visible_drawing(d: dict) -> bool:
+    """
+    True when a drawing paints a visible stroke or non-white fill.
+
+    HTML-to-PDF and SEC filing generators emit white-filled background boxes and
+    zero-opacity layout paths that carry no visual content on a white page.
+    """
+    stroke_op = d.get("stroke_opacity")
+    fill_op = d.get("fill_opacity")
+    has_stroke = d.get("color") is not None and (stroke_op is None or stroke_op > 0)
+    fill = d.get("fill")
+    has_nonwhite_fill = (
+        fill is not None and (fill_op is None or fill_op > 0) and not _is_near_white(fill)
+    )
+    return has_stroke or has_nonwhite_fill
+
+
 def _garble_ratio(text: str) -> float:
     """Fraction of characters that are non-printable, replacement, or control characters."""
     if not text:
@@ -198,13 +220,14 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
     # --- 3. Vector Drawing signals (gridline tables, CAD, flowcharts) ---
     vg_coverage = 0.0
     drawings = page.get_drawings()
-    # Page borders and full-page background fills hug every page edge. They are
-    # benign decoration: dropped from coverage and grid detection so a border
-    # cannot merge with inner content and masquerade as heavy vector graphics.
+    # Page borders, full-page background fills, white-only fills, and
+    # zero-opacity layout paths are benign/invisible: drop them from coverage
+    # and grid detection so they cannot masquerade as vector graphics.
     content_drawings = [
         d
         for d in drawings
-        if not (d.get("rect") and _is_page_frame(pymupdf.Rect(d["rect"]), page.rect))
+        if _is_visible_drawing(d)
+        and not (d.get("rect") and _is_page_frame(pymupdf.Rect(d["rect"]), page.rect))
     ]
     if content_drawings:
         # Inflate each drawing rect by 2pt once so pure line strokes

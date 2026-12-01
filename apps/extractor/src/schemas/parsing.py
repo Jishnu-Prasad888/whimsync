@@ -18,6 +18,7 @@ class PageComplexity(BaseModel):
     is_empty: bool = False
     text_coverage: float = 0.0
     image_coverage: float = 0.0
+    raster_coverage: float = 0.0
     vg_coverage: float = 0.0
     text_length: int = 0
 

@@ -47,6 +47,12 @@ flowchart TD
         OfficeCheck -->|Yes| LibreOffice["LibreOffice: Convert to PDF"]
         OfficeCheck -->|No / Converted| StrategyTier{"Parsing Tier"}
         StrategyTier -->|Balanced| ComplexityAnalysis["Complexity Analyzer<br/>(Scans / Vector Grids / Garbled)"]
+        ComplexityAnalysis -.->|"PARSE_ROUTER_V2"| RouterV2["Router v2: per-page text engine<br/>+ figure crops"]
+        RouterV2 -->|Complex text / tables / scans| LlamaParse["LlamaParse (external, opt-out per tenant)"]
+        RouterV2 -->|Figure crops| VLMFigures["Gemini VLM (batched figure descriptions)"]
+        RouterV2 -->|Clean pages| PyMuPDF4LLM
+        LlamaParse --> LinkInjector
+        VLMFigures --> LinkInjector
         StrategyTier -->|Max| VLMFirst["Vision-First Gemini VLM"]
         ComplexityAnalysis -->|Complex Pages| VLM["Gemini VLM (Image-to-Markdown)"]
         ComplexityAnalysis -->|Digital Pages| PyMuPDF4LLM["PyMuPDF4LLM (Digital Text Extraction)"]
@@ -134,7 +140,8 @@ Redis serves purely as **transient queue plumbing** via BullMQ. All large files 
 uploads/{tenantId}/{namespace}/{ingestionId}/
 ├── raw.{ext}          # Original uploaded file
 ├── converted.pdf      # Normalized PDF (if converted from DOCX/PPTX)
-└── document.md        # Parsed Markdown from layout extraction
+├── document.md        # Parsed Markdown from layout extraction
+└── llamaparse/{tier}-{version}/page_{n}.md   # Router v2: cached LlamaParse page results (BullMQ retries reuse them)
 ```
 
 ### Stage 1: API Gateway (`apps/api`)
@@ -146,8 +153,14 @@ uploads/{tenantId}/{namespace}/{ingestionId}/
 - **Tier-Based Layout Parsing:**
   - `Balanced` (default): Dynamic page complexity analysis (`text_coverage`, `image_coverage`, `vg_coverage`, `is_garbled`, `full_page_image`). Clean digital pages use PyMuPDF4LLM; complex, scanned, or vector table pages route to Gemini VLM with GitHub-flavored table layout instructions.
   - `Max`: Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.
+  - `Balanced` with **Router v2** (`PARSE_ROUTER_V2=true`): each page gets a text engine and zero or more figure jobs. Reasons combine as max text engine + union of figure jobs.
+    - Text: clean pages use PyMuPDF4LLM; scanned, garbled, sparse, table and (by default) figure pages use **LlamaParse** (`cost_effective` tier, only routed pages billed via `target_pages`).
+    - Figures: embedded images and vector-drawing clusters are cropped, filtered (size, furniture, frames, dividers, duplicates), compressed, and described by Gemini in batches with structured JSON output. Descriptions are appended after each page's text as Markdown figure blocks.
+    - Fallbacks: LlamaParse unavailable, opted out, or failing for a page -> full-page Gemini VLM -> PyMuPDF4LLM.
+    - Cost guards: `PARSE_MAX_PAID_PAGES`, `PARSE_MAX_CROPS`.
+- **External processing:** Router v2 sends routed pages of tenant documents to **LlamaParse** (LlamaIndex cloud). It is on by default when `LLAMA_CLOUD_API_KEY` is set; tenants or namespaces listed in `LLAMAPARSE_DISABLED_SCOPES` are never sent.
 - **Link Injection:** Extracts PDF annotation URIs and injects them as Markdown links.
-- **Handoff:** Saves `document.md` to MinIO, updates `ingestion_records`, and enqueues to `chunking`.
+- **Handoff:** Saves `document.md` to MinIO, updates `ingestion_records` (including `parse_metadata`: pages per engine, figures described, estimated cost, cost-guard flags), and enqueues to `chunking`.
 
 ### Stage 3: Chunker Pipeline (`apps/worker`)
 - **Syntax Routing:** Dispatches content dynamically based on extension and syntax detection:
@@ -200,7 +213,7 @@ erDiagram
 3. **`org_memberships`:** User memberships within organizations (`org_id`, `user_id`, `role: 'owner' | 'admin' | 'member'`).
 4. **`namespaces`:** Access-control isolation units within organizations (`org_id`, `name`).
 5. **`namespace_permissions`:** Granular member permissions (`org_id`, `namespace`, `user_id`, `can_read`, `can_write`).
-6. **`ingestion_records`:** Tracking records for files and text ingestion (`tenant_id`, `namespace`, `source_type`, `storage_key`, `file_hash`, `status`, `parsing_tier`, `total_chunks`).
+6. **`ingestion_records`:** Tracking records for files and text ingestion (`tenant_id`, `namespace`, `source_type`, `storage_key`, `file_hash`, `status`, `parsing_tier`, `parse_metadata`, `total_chunks`).
 7. **`episodes`:** Raw, immutable input text chunks (`id`, `raw_text`, `user_id`, `session_id`, `source_ingestion_id`, `chunk_index`, `chunk_start_offset`, `chunk_end_offset`, `heading_path`).
 8. **`memory_claims`:** Atomic factual statements (`id`, `tenant_id`, `namespace`, `user_id`, `entity_key`, `session_id`, `content`, `kind`, `status: 'pending_review' | 'active' | 'superseded' | 'deleted'`, `confidence`, `categories`, `content_hash`, `occurred_at`, `recorded_at`, `updated_at`).
 9. **`memory_relationships`:** Semantic relationship edges between claims (`source_claim_id`, `target_claim_id`, `relation`, `confidence`, `reason`, `tenant_id`, `namespace`, `valid_at`, `invalid_at`, `tx_created_at`, `tx_expired_at`).

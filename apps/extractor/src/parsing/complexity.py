@@ -10,6 +10,10 @@ _CLUSTER_TOL = 3.0  # pt tolerance when merging nearly-collinear rules
 _MIN_GRID_LINES = 3  # a grid needs >= 3 distinct horizontal AND vertical rules
 _FRAME_TOL = 0.06  # a drawing within this fraction of every page edge is a frame
 
+# Above this many drawings, clustering is skipped and the whole page is treated
+# as one vector region.
+MAX_DRAWINGS_FOR_CLUSTERING = 5000
+
 
 def _is_page_frame(rect: pymupdf.Rect, page_rect: pymupdf.Rect, tol: float = _FRAME_TOL) -> bool:
     """True for page borders / full-page background fills that hug every page edge."""
@@ -126,17 +130,55 @@ def _group_by_position(
     return [(g[0][0], g) for g in groups]
 
 
+def content_drawings(page: pymupdf.Page, drawings: list[dict] | None = None) -> list[dict]:
+    """
+    Page drawings minus invisible paths (white-only fills, zero opacity), page
+    borders and full-page background fills. These are benign or invisible:
+    dropped so they cannot merge with inner content and masquerade as heavy
+    vector graphics.
+    """
+    if drawings is None:
+        drawings = page.get_drawings()
+    return [
+        d
+        for d in drawings
+        if _is_visible_drawing(d)
+        and not (d.get("rect") and _is_page_frame(pymupdf.Rect(d["rect"]), page.rect))
+    ]
+
+
+def cluster_vector_regions(page: pymupdf.Page, drawings: list[dict]) -> list[pymupdf.Rect]:
+    """
+    Rects wrapping groups of neighbouring drawings (one per chart, diagram or
+    table), from page.cluster_drawings() with its default tolerances. Pages with
+    pathologically many drawings skip clustering: the whole page is one region.
+    """
+    usable = [d for d in drawings if d.get("rect") is not None]
+    if not usable:
+        return []
+    if len(usable) > MAX_DRAWINGS_FOR_CLUSTERING:
+        return [pymupdf.Rect(page.rect)]
+    return [pymupdf.Rect(r) for r in page.cluster_drawings(drawings=usable)]
+
+
 def _has_grid_structure(page: pymupdf.Page, drawings: list[dict]) -> bool:
     """
     True when the vector drawings form an actual grid (several distinct horizontal
     and vertical rules), as opposed to page borders, underlines, or highlight boxes
     which produce at most 2 rules per axis.
 
-    find_tables() is the primary detector; it needs ruling lines to work with, so
-    pages without any drawings return early.
+    The cheap rule-count check runs first; find_tables() (slow) only runs when it
+    fails. Pages without any drawings have no ruling lines and return early.
     """
     if not drawings:
         return False
+
+    h_ys, v_xs = _collect_rule_positions(drawings)
+    if (
+        len(_cluster_positions(h_ys)) >= _MIN_GRID_LINES
+        and len(_cluster_positions(v_xs)) >= _MIN_GRID_LINES
+    ):
+        return True
 
     try:
         tabs = page.find_tables()
@@ -155,10 +197,7 @@ def _has_grid_structure(page: pymupdf.Page, drawings: list[dict]) -> bool:
             if (rows or 0) >= 2 and (cols or 0) >= 2:
                 return True
 
-    h_ys, v_xs = _collect_rule_positions(drawings)
-    h_clusters = _cluster_positions(h_ys)
-    v_clusters = _cluster_positions(v_xs)
-    return len(h_clusters) >= _MIN_GRID_LINES and len(v_clusters) >= _MIN_GRID_LINES
+    return False
 
 
 def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageComplexity:
@@ -218,38 +257,9 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
         full_page_image = True
 
     # --- 3. Vector Drawing signals (gridline tables, CAD, flowcharts) ---
-    vg_coverage = 0.0
-    drawings = page.get_drawings()
-    # Page borders, full-page background fills, white-only fills, and
-    # zero-opacity layout paths are benign/invisible: drop them from coverage
-    # and grid detection so they cannot masquerade as vector graphics.
-    content_drawings = [
-        d
-        for d in drawings
-        if _is_visible_drawing(d)
-        and not (d.get("rect") and _is_page_frame(pymupdf.Rect(d["rect"]), page.rect))
-    ]
-    if content_drawings:
-        # Inflate each drawing rect by 2pt once so pure line strokes
-        # (zero-height/zero-width rects) are not discarded as empty, then merge.
-        vg_rects = []
-        for d in content_drawings:
-            r = pymupdf.Rect(d["rect"]) if d.get("rect") else None
-            if r is None:
-                continue
-            r = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2)
-            if not r.is_empty:
-                vg_rects.append(r)
-        merged_vg = []
-        for r in vg_rects:
-            intersects = [m for m in merged_vg if r.intersects(m)]
-            for m in intersects:
-                merged_vg.remove(m)
-                r = r | m
-            merged_vg.append(r)
-
-        vg_area = sum(m.get_area() for m in merged_vg)
-        vg_coverage = min(vg_area / page_area, 1.0) if page_area > 0 else 0.0
+    page_drawings = content_drawings(page)
+    vg_area = sum(r.get_area() for r in cluster_vector_regions(page, page_drawings))
+    vg_coverage = min(vg_area / page_area, 1.0)
 
     # Total non-text coverage (raster + vector); raster is tracked separately so a
     # single underline or border rule cannot masquerade as an image.
@@ -260,7 +270,7 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
     # A real table grid is several distinct horizontal AND vertical rules (or
     # find_tables() succeeds). Page borders / underlines / highlight boxes do
     # not qualify, so they no longer trigger costly VLM calls.
-    has_vector_table = not full_page_image and _has_grid_structure(page, content_drawings)
+    has_vector_table = not full_page_image and _has_grid_structure(page, page_drawings)
 
     # --- 4. Classify reasons ---
     is_empty = text_length == 0 and image_coverage == 0.0 and vg_coverage == 0.0

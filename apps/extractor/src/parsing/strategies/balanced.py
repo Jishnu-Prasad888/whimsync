@@ -4,7 +4,7 @@ from pathlib import Path
 import pymupdf
 import pymupdf4llm
 
-from ...schemas.parsing import PageComplexity, ParsedDocument, ParseTier
+from ...schemas.parsing import PageComplexity, ParsedDocument, ParseOptions, ParseTier
 from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
@@ -32,6 +32,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         doc: pymupdf.Document,
         pdf_path: Path,
         work_dir: Path,
+        options: ParseOptions | None = None,
     ) -> ParsedDocument:
         total_pages = len(doc)
         logger.info(

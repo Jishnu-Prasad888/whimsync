@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -57,6 +58,10 @@ export const ingestionRecords = pgTable(
 
     status: ingestionStatusEnum("status").notNull().default("pending"),
     parsingTier: text("parsing_tier").default("balanced"),
+
+    // Parser usage and flags for binary documents (pages per engine, figures
+    // described, estimated cost, cost-guard degradations). Written by apps/extractor.
+    parseMetadata: jsonb("parse_metadata"),
 
     // populated after summarization (if generated)
     documentSummary: text("document_summary"),

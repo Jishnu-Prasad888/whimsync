@@ -2,6 +2,7 @@ from pathlib import Path
 
 import boto3
 from botocore.client import Config
+from botocore.exceptions import ClientError
 
 from ..config import settings
 from ..utils.logger import get_logger
@@ -31,6 +32,16 @@ class StorageService:
         logger.info(f"Downloading s3://{self.bucket}/{storage_key} -> {destination_path}")
         self.client.download_file(self.bucket, storage_key, str(destination_path))
         return destination_path
+
+    def download_bytes(self, storage_key: str) -> bytes | None:
+        """Returns an object's bytes, or None when the key does not exist."""
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=storage_key)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+                return None
+            raise
+        return response["Body"].read()
 
     def upload_file(
         self,

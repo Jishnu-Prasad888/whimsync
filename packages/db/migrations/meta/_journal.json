@@ -64,6 +64,13 @@
       "when": 1795682019107,
       "tag": "0008_cloudy_randall_flagg",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796201257991,
+      "tag": "0009_crazy_carlie_cooper",
+      "breakpoints": true
     }
   ]
 }

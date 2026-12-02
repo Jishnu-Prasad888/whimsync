@@ -5,9 +5,10 @@ from bullmq import Job, Queue, Worker
 
 from ..config import settings
 from ..parsing.engine import parsing_engine
-from ..schemas.parsing import ParseTier
+from ..schemas.parsing import ParseOptions, ParseTier
 from ..schemas.queue_jobs import ChunkingJobData, DocumentParsingJobData
 from ..services.db_service import db_service
+from ..services.llamaparse_service import scope_allowed
 from ..services.office_converter import office_converter
 from ..services.storage_service import storage_service
 from ..utils.logger import get_logger
@@ -90,6 +91,12 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                 pdf_path=pdf_path,
                 work_dir=temp_dir,
                 tier=tier,
+                options=ParseOptions(
+                    allow_llamaparse=scope_allowed(
+                        data.tenant_id, data.namespace, settings.LLAMAPARSE_DISABLED_SCOPES
+                    ),
+                    cache_prefix=f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}",
+                ),
             )
 
             # 6. Upload parsed Markdown to MinIO
@@ -107,6 +114,20 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                 markdown_storage_key=markdown_key,
                 converted_pdf_storage_key=converted_pdf_key,
             )
+            # Parser usage + cost-guard flags. Best effort: a missing column
+            # (migration not applied yet) must not fail an otherwise good parse.
+            try:
+                await db_service.update_parse_metadata(ingestion_id, parsed_doc.metadata)
+            except Exception as meta_err:
+                logger.warning(f"Failed to store parse metadata for {ingestion_id}: {meta_err}")
+            if parsed_doc.metadata.get("cost_guard_degraded_pages") or parsed_doc.metadata.get(
+                "cost_guard_skipped_crops"
+            ):
+                logger.warning(
+                    f"Ingestion {ingestion_id} hit a parse cost guard: "
+                    f"{len(parsed_doc.metadata.get('cost_guard_degraded_pages', []))} pages degraded, "
+                    f"{len(parsed_doc.metadata.get('cost_guard_skipped_crops', []))} figures skipped"
+                )
 
             # 8. Handoff to CHUNKING_QUEUE (BullMQ)
             chunking_queue = Queue(settings.CHUNKING_QUEUE, {"connection": settings.REDIS_URL})

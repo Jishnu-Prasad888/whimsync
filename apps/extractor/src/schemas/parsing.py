@@ -23,6 +23,34 @@ class PageComplexity(BaseModel):
     text_length: int = 0
 
 
+class ParseOptions(BaseModel):
+    """Per-document parse settings decided by the caller (tenant policy)."""
+
+    # False when the tenant/namespace opted out of sending documents to LlamaParse.
+    allow_llamaparse: bool = True
+    # Storage prefix for this ingestion (uploads/{tenant}/{namespace}/{ingestion});
+    # paid per-page results are cached under it so a job retry doesn't pay twice.
+    # None disables caching (e.g. local eval runs).
+    cache_prefix: str | None = None
+
+
+class FigureDescription(BaseModel):
+    """One VLM description of a figure crop (structured-output schema)."""
+
+    id: str = Field(description="The image id given in the prompt, e.g. p12_c2")
+    decorative: bool = Field(
+        description="True for logos, borders, ornaments and other images with no content"
+    )
+    kind: str = Field(description="One of: photo, diagram, chart, screenshot, table, other")
+    description: str = Field(description="2-5 sentences on what the image shows, for retrieval")
+    text_in_image: str = Field(
+        default="", description="Verbatim labels and captions that are legible; empty if none"
+    )
+    data: str = Field(
+        default="", description="For charts: axes, series and key values if legible; else empty"
+    )
+
+
 class ParsedDocument(BaseModel):
     markdown: str
     total_pages: int

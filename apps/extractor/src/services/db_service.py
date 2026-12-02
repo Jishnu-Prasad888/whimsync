@@ -1,3 +1,6 @@
+import json
+from typing import Any
+
 import asyncpg
 
 from ..config import settings
@@ -63,6 +66,21 @@ class DatabaseService:
         logger.info(
             f"Ingestion {ingestion_id} parsed -> markdown_storage_key={markdown_storage_key}"
         )
+
+    async def update_parse_metadata(self, ingestion_id: str, metadata: dict[str, Any]) -> None:
+        """Stores the parser's usage and flags (cost guards, pages per engine) as JSON."""
+        pool = await self.get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE ingestion_records
+                SET parse_metadata = $1::jsonb,
+                    updated_at = NOW()
+                WHERE id = $2::uuid
+                """,
+                json.dumps(metadata, default=str),
+                ingestion_id,
+            )
 
 
 db_service = DatabaseService()

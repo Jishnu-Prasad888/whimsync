@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pymupdf
 
-from ...schemas.parsing import PageComplexity, ParsedDocument
+from ...schemas.parsing import PageComplexity, ParsedDocument, ParseOptions
 
 
 def format_page_signals(c: PageComplexity) -> str:
@@ -41,6 +41,7 @@ class BaseParsingStrategy(ABC):
         doc: pymupdf.Document,
         pdf_path: Path,
         work_dir: Path,
+        options: ParseOptions | None = None,
     ) -> ParsedDocument:
         """Parses the PDF document and returns a structured ParsedDocument."""
         pass

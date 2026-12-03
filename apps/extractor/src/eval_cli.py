@@ -132,6 +132,7 @@ def run(input_pdf: Path, tier: ParseTier, output: Path, model: str | None) -> in
         },
         "total_pages": total_pages,
         "vlm_page_count": sum(p["route"] == "vlm" for p in trace["pages"]),
+        "llamaparse_page_count": sum(p["route"] == "llamaparse" for p in trace["pages"]),
         "vlm_calls": len(calls),
         "vlm_failures": sum(not c["ok"] for c in calls),
         "retries": sum(c["retries"] for c in calls),

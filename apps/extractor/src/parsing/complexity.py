@@ -249,6 +249,11 @@ def _is_box_like(item: tuple) -> bool:
     return False
 
 
+def _box_only(drawings: list[dict]) -> bool:
+    """True when every path item of these drawings is a box or straight rule."""
+    return all(_is_box_like(it) for d in drawings for it in d.get("items", []))
+
+
 def _graphic_regions(
     regions: list[pymupdf.Rect],
     drawings: list[dict],
@@ -268,11 +273,7 @@ def _graphic_regions(
         area = region.get_area()
         if area <= 0:
             continue
-        members = [
-            d for d in drawings if d.get("rect") is not None and region.intersects(d["rect"])
-        ]
-        box_only = all(_is_box_like(it) for d in members for it in d.get("items", []))
-        if box_only:
+        if _box_only(_members(region, drawings)):
             text_area = sum((line & region).get_area() for line in text_lines)
             if text_area / area >= _DECORATION_TEXT_FRACTION:
                 continue
@@ -280,43 +281,117 @@ def _graphic_regions(
     return out
 
 
-def _has_grid_structure(page: pymupdf.Page, drawings: list[dict]) -> bool:
-    """
-    True when the vector drawings form an actual grid (several distinct horizontal
-    and vertical rules), as opposed to page borders, underlines, or highlight boxes
-    which produce at most 2 rules per axis.
+# A vector cluster at least this much inside a detected table is that table.
+_TABLE_OVERLAP = 0.5
+# One drawn figure (curves or diagonal strokes, not just boxes) at least this
+# share of the page, with both sides at least _MIN_FIGURE_SIDE_PT, counts as a
+# vector graphic on its own, even when total figure coverage stays under 10%.
+_MIN_FIGURE_FRACTION = 0.04
+_MIN_FIGURE_SIDE_PT = 50.0
 
-    The cheap rule-count check runs first; find_tables() (slow) only runs when it
-    fails. Pages without any drawings have no ruling lines and return early.
-    """
-    if not drawings:
-        return False
 
+def _members(region: pymupdf.Rect, drawings: list[dict]) -> list[dict]:
+    """
+    Drawings that belong to a cluster region. Rects are padded by 1pt first:
+    a straight rule has a zero-height (or zero-width) rect, which never
+    "intersects" anything.
+    """
+    probe = region + (-1, -1, 1, 1)
+    return [
+        d
+        for d in drawings
+        if d.get("rect") is not None and probe.intersects(pymupdf.Rect(d["rect"]) + (-1, -1, 1, 1))
+    ]
+
+
+def _is_grid(drawings: list[dict]) -> bool:
+    """True when these drawings hold >= 3 distinct horizontal AND vertical rules."""
     h_ys, v_xs = _collect_rule_positions(drawings)
-    if (
+    return (
         len(_cluster_positions(h_ys)) >= _MIN_GRID_LINES
         and len(_cluster_positions(v_xs)) >= _MIN_GRID_LINES
-    ):
-        return True
+    )
 
+
+def _find_table_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Bounding rects of find_tables() hits with at least 2 rows and 2 columns."""
     try:
         tabs = page.find_tables()
     except Exception:
-        tabs = None
+        return []
+    out: list[pymupdf.Rect] = []
+    for t in tabs.tables:
+        rows = getattr(t, "row_count", None)
+        if rows is None:
+            rows = len(getattr(t, "rows", None) or [])
+        cols = getattr(t, "col_count", None)
+        if cols is None:
+            row0 = (getattr(t, "rows", None) or [None])[0]
+            cols = len(getattr(row0, "cells", None) or []) if row0 is not None else 0
+        if (rows or 0) >= 2 and (cols or 0) >= 2:
+            out.append(pymupdf.Rect(t.bbox))
+    return out
 
-    if tabs is not None:
-        for t in tabs.tables:
-            rows = getattr(t, "row_count", None)
-            if rows is None:
-                rows = len(getattr(t, "rows", None) or [])
-            cols = getattr(t, "col_count", None)
-            if cols is None:
-                row0 = (getattr(t, "rows", None) or [None])[0]
-                cols = len(getattr(row0, "cells", None) or []) if row0 is not None else 0
-            if (rows or 0) >= 2 and (cols or 0) >= 2:
-                return True
 
-    return False
+def _in_table(region: pymupdf.Rect, tables: list[pymupdf.Rect]) -> bool:
+    area = region.get_area()
+    return area > 0 and any((region & t).get_area() >= _TABLE_OVERLAP * area for t in tables)
+
+
+def table_regions(
+    page: pymupdf.Page,
+    drawings: list[dict],
+    regions: list[pymupdf.Rect],
+) -> list[pymupdf.Rect]:
+    """
+    Rects of vector-ruled tables on the page.
+
+    The grid test runs per drawing cluster, not across the whole page: chart
+    axes and gridlines, or diagram boxes scattered over a page, add up to "3
+    horizontal and 3 vertical rules" page-wide without being a table. A cluster
+    whose own drawings form a grid is a table, unless it also holds curves or
+    diagonal strokes (a gridded chart). find_tables() (slow) only runs when
+    some cluster is left unexplained, and its hits are added as tables.
+    """
+    if not drawings or not regions:
+        return []
+    grids = [r for r in regions if (m := _members(r, drawings)) and _box_only(m) and _is_grid(m)]
+    if len(grids) == len(regions):
+        return grids
+    return grids + _find_table_rects(page)
+
+
+def figure_regions(
+    page: pymupdf.Page,
+    drawings: list[dict] | None = None,
+    regions: list[pymupdf.Rect] | None = None,
+    tables: list[pymupdf.Rect] | None = None,
+    text_lines: list[pymupdf.Rect] | None = None,
+) -> list[pymupdf.Rect]:
+    """
+    Vector clusters that are charts or diagrams: not part of a ruled table and
+    not decoration around text. A page can hold both a table and figures; each
+    figure here gets cropped even when a table sits on the same page.
+    """
+    if drawings is None:
+        drawings = content_drawings(page)
+    if regions is None:
+        regions = cluster_vector_regions(page, drawings)
+    if tables is None:
+        tables = table_regions(page, drawings, regions)
+    if text_lines is None:
+        text_lines = [
+            pymupdf.Rect(line["bbox"])
+            for b in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT).get("blocks", [])
+            if b.get("type") == 0
+            for line in b.get("lines", [])
+        ]
+    # Curves and diagonal strokes never make up a table: such a cluster stays a
+    # figure even where find_tables() reports a table over it.
+    outside = [
+        r for r in regions if not _in_table(r, tables) or not _box_only(_members(r, drawings))
+    ]
+    return _graphic_regions(outside, drawings, text_lines)
 
 
 def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageComplexity:
@@ -386,23 +461,26 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
     vg_regions = cluster_vector_regions(page, page_drawings)
     vg_area = sum(r.get_area() for r in vg_regions)
     vg_coverage = min(vg_area / page_area, 1.0)
-    # Share of the page covered by charts/diagrams, leaving out boxes and
-    # shading that only decorate text.
-    graphic_area = sum(
-        r.get_area() for r in _graphic_regions(vg_regions, page_drawings, text_lines)
+    # Ruled tables and charts/diagrams are found separately: a page can hold
+    # both, and a table must not hide the figures next to it.
+    tables = [] if full_page_image else table_regions(page, page_drawings, vg_regions)
+    has_vector_table = bool(tables)
+    figures = figure_regions(page, page_drawings, vg_regions, tables, text_lines)
+    graphic_coverage = min(sum(r.get_area() for r in figures) / page_area, 1.0)
+    # A single sketch or illustration can be small next to the page and still
+    # hold content that digital extraction drops.
+    has_drawn_figure = any(
+        r.get_area() >= _MIN_FIGURE_FRACTION * page_area
+        and min(r.width, r.height) >= _MIN_FIGURE_SIDE_PT
+        and not _box_only(_members(r, page_drawings))
+        for r in figures
     )
-    graphic_coverage = min(graphic_area / page_area, 1.0)
 
     # Total non-text coverage (raster + vector); raster is tracked separately so a
     # single underline or border rule cannot masquerade as an image.
     image_coverage = min(raster_coverage + vg_coverage, 1.0)
 
     has_visual_content = raster_coverage > 0 or vg_coverage > 0
-
-    # A real table grid is several distinct horizontal AND vertical rules (or
-    # find_tables() succeeds). Page borders / underlines / highlight boxes do
-    # not qualify, so they no longer trigger costly VLM calls.
-    has_vector_table = not full_page_image and _has_grid_structure(page, page_drawings)
 
     # --- 4. Classify reasons ---
     is_empty = text_length == 0 and image_coverage == 0.0 and vg_coverage == 0.0
@@ -423,7 +501,7 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
 
         if has_vector_table:
             reasons.append("vector-table")
-        elif graphic_coverage > 0.10 and not full_page_image:
+        if (graphic_coverage > 0.10 or has_drawn_figure) and not full_page_image:
             # Substantial vector content that is NOT a table grid: charts,
             # diagrams, flowcharts. Digital text extraction drops these, so
             # they must reach the VLM. Text decoration does not count.

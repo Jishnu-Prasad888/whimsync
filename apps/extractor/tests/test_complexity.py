@@ -391,3 +391,94 @@ def test_rule_counter_counts_rects_within_one_path():
     assert len(_cluster_positions(h_ys)) >= 3
     assert len(_cluster_positions(v_xs)) >= 3
     doc.close()
+
+
+def _ruled_table(page, x0=60, y0=120, rows=4, cols=3, w=150, h=25):
+    for r in range(rows + 1):
+        page.draw_line(pymupdf.Point(x0, y0 + r * h), pymupdf.Point(x0 + cols * w, y0 + r * h))
+    for c in range(cols + 1):
+        page.draw_line(pymupdf.Point(x0 + c * w, y0), pymupdf.Point(x0 + c * w, y0 + rows * h))
+    for r in range(rows):
+        for c in range(cols):
+            page.insert_text(pymupdf.Point(x0 + 6 + c * w, y0 + 17 + r * h), f"cell {r}{c}")
+
+
+def _line_chart(page, y_top=330, y_axis=700):
+    page.draw_line(pymupdf.Point(80, y_axis), pymupdf.Point(540, y_axis))
+    page.draw_line(pymupdf.Point(80, y_axis), pymupdf.Point(80, y_top))
+    pts = [(80, 690), (150, 600), (220, 640), (290, 450), (360, 500), (430, 360), (500, 380)]
+    for a, b in zip(pts, pts[1:]):
+        page.draw_line(pymupdf.Point(*a), pymupdf.Point(*b))
+
+
+def test_table_does_not_hide_a_chart_on_the_same_page():
+    """A ruled table and a separate chart on one page get both reasons."""
+    doc, page = _new_page()
+    _ruled_table(page)
+    _line_chart(page)
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-table" in complexity.reasons
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_chart_gridlines_are_not_a_table():
+    """Axes plus gridlines spread over the page must not count as a ruled table."""
+    doc, page = _text_page(lines=4)
+    for g in range(5):
+        y = 650 - g * 80
+        page.draw_line(pymupdf.Point(90, y), pymupdf.Point(540, y), color=(0.8, 0.8, 0.8))
+    page.draw_line(pymupdf.Point(90, 650), pymupdf.Point(90, 300))
+    page.draw_line(pymupdf.Point(540, 650), pymupdf.Point(540, 300))
+    page.draw_line(pymupdf.Point(315, 650), pymupdf.Point(315, 300))
+    pts = [(90, 620), (180, 560), (270, 590), (360, 420), (450, 470), (540, 330)]
+    for a, b in zip(pts, pts[1:]):
+        page.draw_line(pymupdf.Point(*a), pymupdf.Point(*b), color=(0.8, 0.1, 0.1))
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_small_drawn_sketch_is_a_vector_graphic():
+    """One curved illustration under 10% of the page still reaches the figure lane."""
+    doc, page = _text_page()
+    shape = page.new_shape()
+    for k in range(8):
+        shape.draw_bezier(
+            pymupdf.Point(200 + k * 15, 340),
+            pymupdf.Point(220 + k * 15, 300),
+            pymupdf.Point(260 + k * 15, 480),
+            pymupdf.Point(280 + k * 15, 460),
+        )
+    shape.finish(color=(0, 0, 0))
+    shape.commit()
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage < 0.10
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_text_on_tinted_bands_is_digital():
+    """Full-width tinted panels behind text are layout, not a table or a figure."""
+    doc, page = _new_page()
+    page.draw_rect(pymupdf.Rect(0, 60, 600, 470), color=None, fill=(0.9, 0.95, 0.95))
+    page.draw_rect(pymupdf.Rect(0, 470, 600, 520), color=None, fill=(0.5, 0.8, 0.8))
+    page.draw_rect(pymupdf.Rect(0, 600, 600, 800), color=None, fill=(0.9, 0.95, 0.95))
+    for i in range(20):
+        page.insert_text(pymupdf.Point(30, 80 + i * 19), _LINE + " " + _LINE[:20])
+    for i in range(2):
+        page.insert_text(pymupdf.Point(30, 490 + i * 19), _LINE)
+    for i in range(10):
+        page.insert_text(pymupdf.Point(30, 620 + i * 18), _LINE + " " + _LINE[:20])
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-table" not in complexity.reasons
+    assert "vector-graphic" not in complexity.reasons
+    doc.close()

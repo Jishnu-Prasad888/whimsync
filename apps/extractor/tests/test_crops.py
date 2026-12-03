@@ -262,3 +262,25 @@ def test_find_caption_prefers_nearest_figure_label():
 
     assert find_caption(figure, blocks) == "Fig. 1a Closest caption"
     assert find_caption(figure, blocks[2:]) is None
+
+
+def test_vector_crops_skip_ruled_tables():
+    """With a table and a chart on one page, only the chart is cropped."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=W, height=H)
+    for r in range(5):
+        page.draw_line(pymupdf.Point(60, 120 + r * 25), pymupdf.Point(510, 120 + r * 25))
+    for c in range(4):
+        page.draw_line(pymupdf.Point(60 + c * 150, 120), pymupdf.Point(60 + c * 150, 220))
+    page.draw_line(pymupdf.Point(80, 700), pymupdf.Point(540, 700))
+    page.draw_line(pymupdf.Point(80, 700), pymupdf.Point(80, 330))
+    pts = [(80, 690), (150, 600), (220, 640), (290, 450), (360, 500), (430, 360)]
+    for a, b in zip(pts, pts[1:]):
+        page.draw_line(pymupdf.Point(*a), pymupdf.Point(*b))
+
+    crops = extract_crops(page, _plan(0, Visual.VECTOR_CROPS), CropContext.for_document(doc))
+
+    assert len(crops) == 1
+    assert crops[0].kind == "vector"
+    assert crops[0].bbox[1] > 230  # the chart, below the table
+    doc.close()

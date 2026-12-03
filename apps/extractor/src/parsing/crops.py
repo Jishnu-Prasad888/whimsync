@@ -6,8 +6,9 @@ crops (never whole pages), filtered, rendered and compressed before they reach
 the VLM:
 
 - raster crops: the rects where embedded images are drawn
-- vector crops: clusters of drawings (charts, diagrams), grown to include the
-  text labels sitting on them, plus padding
+- vector crops: clusters of drawings (charts, diagrams; not ruled tables or
+  text decoration), grown to include the text labels sitting on them, plus
+  padding
 
 Crops are rendered from the page (not extracted from the image stream), so soft
 masks, CMYK, JBIG2/JPX and overlaid annotations come out as they look.
@@ -27,7 +28,7 @@ from PIL import Image
 
 from ..config import settings
 from ..utils.logger import get_logger
-from .complexity import _is_page_frame, cluster_vector_regions, content_drawings
+from .complexity import _is_page_frame, figure_regions
 from .router import PagePlan, Visual
 
 logger = get_logger("crops")
@@ -287,7 +288,9 @@ def _vector_candidates(
 ) -> list[tuple[pymupdf.Rect, list[pymupdf.Rect]]]:
     """Drawing clusters grown to include their text labels, padded and merged."""
     grown: list[pymupdf.Rect] = []
-    for region in cluster_vector_regions(page, content_drawings(page)):
+    # Figures only: ruled tables go to the text engine and decoration around
+    # text is already in the page text, so neither is cropped.
+    for region in figure_regions(page):
         if any(
             (region & ir).get_area() >= _RASTER_OVERLAP_SKIP * region.get_area()
             for ir in image_rects

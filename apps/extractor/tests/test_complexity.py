@@ -260,3 +260,134 @@ def test_zero_opacity_drawings_are_ignored():
     assert "vector-graphic" not in complexity.reasons
     assert complexity.needs_ocr is False
     doc.close()
+
+
+_LINE = "Some ordinary paragraph text for the page, long enough to be a line."
+
+
+def _text_page(lines: int = 10):
+    doc, page = _new_page()
+    for i in range(lines):
+        page.insert_text(pymupdf.Point(60, 80 + (i * 20)), _LINE)
+    return doc, page
+
+
+def test_highlighted_paragraph_is_not_a_vector_graphic():
+    """Per-line highlight fills behind text are decoration, not a chart."""
+    doc, page = _text_page()
+    for i in range(10):
+        page.draw_rect(pymupdf.Rect(58, 68 + i * 20, 540, 84 + i * 20), color=None, fill=(1, 1, 0))
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage > 0.10
+    assert "vector-graphic" not in complexity.reasons
+    assert complexity.needs_ocr is False
+    doc.close()
+
+
+def test_page_border_and_framed_callout_are_not_vector_graphics():
+    """A page border plus a box drawn around text stays on the digital path."""
+    doc, page = _text_page()
+    page.draw_rect(pymupdf.Rect(20, 20, 580, 780))
+    page.draw_rect(pymupdf.Rect(50, 400, 500, 520))
+    for i in range(5):
+        page.insert_text(pymupdf.Point(60, 420 + (i * 20)), _LINE)
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-graphic" not in complexity.reasons
+    assert "vector-table" not in complexity.reasons
+    assert complexity.needs_ocr is False
+    doc.close()
+
+
+def test_bar_chart_is_still_a_vector_graphic():
+    """Boxes with little text over them (bars + axes) remain a chart."""
+    doc, page = _text_page()
+    page.draw_line(pymupdf.Point(80, 700), pymupdf.Point(540, 700))
+    page.draw_line(pymupdf.Point(80, 700), pymupdf.Point(80, 250))
+    for k in range(6):
+        page.draw_rect(
+            pymupdf.Rect(100 + k * 70, 700 - (k + 2) * 50, 150 + k * 70, 700),
+            color=None,
+            fill=(0.2, 0.4, 0.8),
+        )
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_table_drawn_as_one_path_is_a_vector_table():
+    """Cell boxes emitted as a single drawing must still be detected as a grid."""
+    doc, page = _text_page()
+    shape = page.new_shape()
+    for r in range(4):
+        for col in range(3):
+            shape.draw_rect(
+                pymupdf.Rect(60 + col * 150, 300 + r * 30, 210 + col * 150, 330 + r * 30)
+            )
+    shape.finish(color=(0, 0, 0))
+    shape.commit()
+    for r in range(4):
+        for col in range(3):
+            page.insert_text(pymupdf.Point(66 + col * 150, 320 + r * 30), f"cell {r}{col}")
+
+    assert len(page.get_drawings()) == 1
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-table" in complexity.reasons
+    doc.close()
+
+
+def test_full_bleed_diagram_sharing_a_path_with_its_border_is_kept():
+    """Stripping a page border must not discard the diagram drawn in the same path."""
+    doc, page = _new_page()
+    page.insert_text(pymupdf.Point(100, 100), "Architecture overview diagram title text here")
+    shape = page.new_shape()
+    shape.draw_rect(pymupdf.Rect(10, 10, 590, 790))
+    for k in range(6):
+        shape.draw_line(pymupdf.Point(30 + k * 90, 40), pymupdf.Point(300, 760))
+    shape.finish(color=(0, 0, 1))
+    shape.commit()
+
+    assert len(page.get_drawings()) == 1
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage > 0.10
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_page_border_alone_is_ignored():
+    doc, page = _text_page()
+    page.draw_rect(pymupdf.Rect(10, 10, 590, 790))
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage == 0.0
+    assert complexity.needs_ocr is False
+    doc.close()
+
+
+def test_rule_counter_counts_rects_within_one_path():
+    """Shared cell edges count per rectangle, so a one-path table needs no find_tables()."""
+    from src.parsing.complexity import _cluster_positions, _collect_rule_positions
+
+    doc, page = _new_page()
+    shape = page.new_shape()
+    for r in range(4):
+        for col in range(3):
+            shape.draw_rect(
+                pymupdf.Rect(60 + col * 150, 300 + r * 30, 210 + col * 150, 330 + r * 30)
+            )
+    shape.finish(color=(0, 0, 0))
+    shape.commit()
+
+    h_ys, v_xs = _collect_rule_positions(page.get_drawings())
+
+    assert len(_cluster_positions(h_ys)) >= 3
+    assert len(_cluster_positions(v_xs)) >= 3
+    doc.close()

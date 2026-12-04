@@ -41,8 +41,7 @@ uv run ruff format .                                      # Format Python code
    - Persists `converted.pdf` to MinIO (`uploads/{tenantId}/{namespace}/{ingestionId}/converted.pdf`).
    - Immediately `unlink()` temporary raw office files to minimize disk footprint.
 2. **Strategy Tiers (`src/parsing/strategies/`):**
-   - **`Balanced`** *(Default)*: Multi-signal complexity analyzer (`complexity.py`). Digital pages use PyMuPDF4LLM; complex, scanned, or vector table pages route to Gemini VLM. Charts in digital pages are enriched via VLM.
-   - **`Balanced` + Router v2** (`PARSE_ROUTER_V2=true`): `router.py` plans a text engine (PyMuPDF / LlamaParse) and figure crops per page; `crops.py` cuts and compresses figures; `strategies/balanced_v2.py` runs the lanes and merges. Never send a tenant listed in `LLAMAPARSE_DISABLED_SCOPES` to LlamaParse.
+   - **`Balanced`** *(Default)*: Multi-signal complexity analyzer (`complexity.py`) + `router.py` routes each page to `PyMuPDF` (`clean`, `vector-table`, `embedded-images`, `sparse-raster`) or `LlamaParse` (`scanned`, `no-text`, `garbled`, `vector-graphic`, `sparse-vector`, `dense-vector-table`), with full-page Gemini VLM fallback. `PyMuPDF` pages run `write_images=True`, and `image_enricher.py` filters/hashes/compresses written images and describes them in VLM batches before inline replacement. Never send a tenant listed in `LLAMAPARSE_DISABLED_SCOPES` to LlamaParse.
    - **`Max`:** Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.
 3. **VLM Concurrency & Rate Limiting (`services/vlm_service.py`):**
    - Governed by `asyncio.Semaphore(settings.VLM_CONCURRENCY)`.

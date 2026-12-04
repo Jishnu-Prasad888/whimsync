@@ -7,7 +7,7 @@ from src.parsing.engine import ParsingEngine
 from src.parsing.evaluation_trace import TraceRecorder
 from src.services.llamaparse_service import LlamaParseResult, LlamaParseService, llamaparse_service
 from src.services.vlm_service import VLMService, vlm_service
-from tests.test_balanced_v2_strategy import _make_pdf
+from tests.test_balanced_strategy import _make_pdf
 
 
 class FigureModels:
@@ -37,32 +37,43 @@ async def test_trace_records_llamaparse_routes_and_figure_batches(tmp_path, monk
         return LlamaParseResult(pages={i: f"# LP page {i + 1}" for i in pages}, jobs=1)
 
     client = SimpleNamespace(models=FigureModels())
-    monkeypatch.setattr(settings, "PARSE_ROUTER_V2", True)
-    monkeypatch.setattr(settings, "PARSE_FIGURE_TEXT_ENGINE", "llamaparse")
     monkeypatch.setattr(LlamaParseService, "is_available", lambda self: True)
     monkeypatch.setattr(LlamaParseService, "parse_pages", parse_pages)
     monkeypatch.setattr(VLMService, "is_available", lambda self: True)
-    # On the instance: other tests' monkeypatch undo can leave an instance-level
-    # _get_client behind, which would shadow a class-level patch.
     monkeypatch.setattr(vlm_service, "_get_client", lambda: client)
     monkeypatch.setattr(vlm_service, "delay_seconds", 0)
+    monkeypatch.setattr(settings, "VLM_BALANCED_MODEL", "gemini-3.1-flash-lite")
 
     with TraceRecorder() as recorder:
         parsed = await ParsingEngine().parse(pdf, tmp_path, "balanced")
 
-    assert parsed.metadata["strategy"] == "router_v2"
-    assert [recorder.route(i) for i in range(4)] == ["native", "llamaparse", "llamaparse", "empty"]
+    assert parsed.metadata["strategy"] == "balanced"
+    assert [recorder.route(i) for i in range(6)] == [
+        "native",
+        "native",
+        "native",
+        "llamaparse",
+        "llamaparse",
+        "empty",
+    ]
 
     (figure_call,) = [c for c in recorder.vlm_calls if c["kind"] == "figures"]
-    assert figure_call["crop_ids"] == ["p3_c1"]
+    assert figure_call["crop_ids"] == ["p3_img1"]
     assert figure_call["pages"] == [3]
+    assert figure_call["model"] == "gemini-3.1-flash-lite"
     assert figure_call["ok"] and figure_call["figures"] == 1
     assert (figure_call["input_tokens"], figure_call["output_tokens"]) == (600, 40)
 
-    pages = recorder.pages(4)
-    assert [p["parser"] for p in pages] == ["pymupdf4llm", "llamaparse", "llamaparse", None]
-    assert [p["figures_sent"] for p in pages] == [0, 0, 1, 0]
+    pages = recorder.pages(6)
+    assert [p["parser"] for p in pages] == [
+        "pymupdf4llm",
+        "pymupdf4llm",
+        "pymupdf4llm",
+        "llamaparse",
+        "llamaparse",
+        None,
+    ]
+    assert [p["figures_sent"] for p in pages] == [0, 0, 1, 0, 0, 0]
 
-    # Everything patched on the shared instances is removed again.
     assert "_describe_batch" not in vlm_service.__dict__
     assert "parse_pages" not in llamaparse_service.__dict__

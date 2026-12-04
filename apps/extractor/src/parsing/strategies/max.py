@@ -65,6 +65,8 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 and "vector-graphic" not in c.reasons
                 and "no-text" not in c.reasons
                 and "sparse-text" not in c.reasons
+                and "sparse-vector" not in c.reasons
+                and "sparse-raster" not in c.reasons
                 and c.text_length > 50
                 and c.text_coverage > 0.10
             )

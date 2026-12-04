@@ -46,16 +46,14 @@ flowchart TD
         PyExtractor --> OfficeCheck{"Office File?"}
         OfficeCheck -->|Yes| LibreOffice["LibreOffice: Convert to PDF"]
         OfficeCheck -->|No / Converted| StrategyTier{"Parsing Tier"}
-        StrategyTier -->|Balanced| ComplexityAnalysis["Complexity Analyzer<br/>(Scans / Vector Grids / Garbled)"]
-        ComplexityAnalysis -.->|"PARSE_ROUTER_V2"| RouterV2["Router v2: per-page text engine<br/>+ figure crops"]
-        RouterV2 -->|Complex text / tables / scans| LlamaParse["LlamaParse (external, opt-out per tenant)"]
-        RouterV2 -->|Figure crops| VLMFigures["Gemini VLM (batched figure descriptions)"]
-        RouterV2 -->|Clean pages| PyMuPDF4LLM
+        StrategyTier -->|Balanced| ComplexityAnalysis["Complexity Analyzer<br/>(Scans / Dense Tables / Vector Graphics / Embedded Images)"]
+        ComplexityAnalysis -->|Scanned / Vector Graphics / Dense Tables| LlamaParse["LlamaParse (external, opt-out per tenant)"]
+        ComplexityAnalysis -->|Clean / Simple Tables / Embedded Images| PyMuPDF4LLM["PyMuPDF4LLM (Digital Text + write_images)"]
+        PyMuPDF4LLM -->|Filtered / Deduped Images| VLMFigures["Gemini VLM (batched inline image descriptions)"]
         LlamaParse --> LinkInjector
         VLMFigures --> LinkInjector
         StrategyTier -->|Max| VLMFirst["Vision-First Gemini VLM"]
-        ComplexityAnalysis -->|Complex Pages| VLM["Gemini VLM (Image-to-Markdown)"]
-        ComplexityAnalysis -->|Digital Pages| PyMuPDF4LLM["PyMuPDF4LLM (Digital Text Extraction)"]
+        VLMFirst --> VLM["Gemini VLM (Image-to-Markdown)"]
         PyMuPDF4LLM --> LinkInjector["Link Injector (PDF Annotations -> MD links)"]
         VLM --> LinkInjector
         LinkInjector --> StoreMD["Store document.md in MinIO"]
@@ -141,7 +139,7 @@ uploads/{tenantId}/{namespace}/{ingestionId}/
 ├── raw.{ext}          # Original uploaded file
 ├── converted.pdf      # Normalized PDF (if converted from DOCX/PPTX)
 ├── document.md        # Parsed Markdown from layout extraction
-└── llamaparse/{tier}-{version}/page_{n}.md   # Router v2: cached LlamaParse page results (BullMQ retries reuse them)
+└── llamaparse/{tier}-{version}/page_{n}.md   # Balanced tier: cached LlamaParse page results (BullMQ retries reuse them)
 ```
 
 ### Stage 1: API Gateway (`apps/api`)
@@ -151,14 +149,13 @@ uploads/{tenantId}/{namespace}/{ingestionId}/
 ### Stage 2: Binary Document Parser (`apps/extractor`)
 - **Office Conversion:** Headless LibreOffice converts `.docx`, `.pptx`, `.xlsx` to standardized PDF.
 - **Tier-Based Layout Parsing:**
-  - `Balanced` (default): Dynamic page complexity analysis (`text_coverage`, `image_coverage`, `vg_coverage`, `is_garbled`, `full_page_image`). Clean digital pages use PyMuPDF4LLM; complex, scanned, or vector table pages route to Gemini VLM with GitHub-flavored table layout instructions.
-  - `Max`: Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.
-  - `Balanced` with **Router v2** (`PARSE_ROUTER_V2=true`): each page gets a text engine and zero or more figure jobs. Reasons combine as max text engine + union of figure jobs.
-    - Text: clean pages use PyMuPDF4LLM; scanned, garbled, sparse, table and (by default) figure pages use **LlamaParse** (`cost_effective` tier, only routed pages billed via `target_pages`).
-    - Figures: embedded images and vector-drawing clusters are cropped, filtered (size, furniture, frames, dividers, duplicates), compressed, and described by Gemini in batches with structured JSON output. Descriptions are appended after each page's text as Markdown figure blocks.
-    - Fallbacks: LlamaParse unavailable, opted out, or failing for a page -> full-page Gemini VLM -> PyMuPDF4LLM.
+  - `Balanced` *(Default)*: Per-page routing (`complexity.py`, `router.py`).
+    - Text: `clean`, `vector-table`, `embedded-images`, and `sparse-raster` pages run **PyMuPDF4LLM** (`write_images=True`); `scanned`, `no-text`, `garbled`, `vector-graphic`, `sparse-vector`, and `dense-vector-table` pages use **LlamaParse** (`cost_effective` tier, only routed pages billed via `target_pages`).
+    - Images: `pymupdf4llm` writes embedded/rasterized figures on `PyMuPDF` pages; `image_enricher.py` filters tiny icons/dividers/repeating furniture, deduplicates by pixel hash, compresses to JPEG, and describes unique images in batches via Gemini (`VLM_BALANCED_MODEL`) to replace placeholders inline.
+    - Fallbacks: LlamaParse unavailable, opted out, or failing for a page -> full-page Gemini VLM (`VLM_BALANCED_MODEL`) -> PyMuPDF4LLM.
     - Cost guards: `PARSE_MAX_PAID_PAGES`, `PARSE_MAX_CROPS`.
-- **External processing:** Router v2 sends routed pages of tenant documents to **LlamaParse** (LlamaIndex cloud). It is on by default when `LLAMA_CLOUD_API_KEY` is set; tenants or namespaces listed in `LLAMAPARSE_DISABLED_SCOPES` are never sent.
+  - `Max`: Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.
+- **External processing:** Balanced sends routed pages of tenant documents to **LlamaParse** (LlamaIndex cloud) when `LLAMA_CLOUD_API_KEY` is set; tenants or namespaces listed in `LLAMAPARSE_DISABLED_SCOPES` are never sent.
 - **Link Injection:** Extracts PDF annotation URIs and injects them as Markdown links.
 - **Handoff:** Saves `document.md` to MinIO, updates `ingestion_records` (including `parse_metadata`: pages per engine, figures described, estimated cost, cost-guard flags), and enqueues to `chunking`.
 

@@ -1,28 +1,21 @@
 """
-Per-page routing for parse router v2.
+Per-page text engine routing for the Balanced tier.
 
-Every page answers two independent questions:
-
-1. Where does its text and structure come from? (``TextEngine``)
-2. Which visual regions need a VLM description? (``Visual``)
-
-Each complexity reason maps to one text engine and zero or more visual jobs.
-Reasons on the same page combine as: text engine = the highest level, visual
-jobs = the union. Nothing else is special-cased.
+Each complexity reason maps to one ``TextEngine`` (`NONE`, `PYMUPDF`, or
+`LLAMAPARSE`). Multiple reasons on the same page resolve via ``max(...)`` so
+the strongest required engine wins. Pages routed to ``PYMUPDF`` have their
+embedded/rasterized images written by PyMuPDF4LLM and enriched in batches via
+the VLM.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from enum import Flag, IntEnum, StrEnum, auto
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from enum import IntEnum
 
 from ..schemas.parsing import PageComplexity
 from ..utils.logger import get_logger
-
-if TYPE_CHECKING:
-    from .crops import Crop
 
 logger = get_logger("parse_router")
 
@@ -31,57 +24,32 @@ class TextEngine(IntEnum):
     """Where a page's text comes from. Higher wins when reasons combine."""
 
     NONE = 0  # empty page, nothing to extract
-    PYMUPDF = 1  # clean digital text, free
-    LLAMAPARSE = 2  # complex text/structure, paid per page
+    PYMUPDF = 1  # digital text + write_images VLM enrichment, free text lane
+    LLAMAPARSE = 2  # complex layout/OCR/dense tables/vector graphics, paid per page
 
 
-class Visual(Flag):
-    """Figure regions to crop and describe with the VLM. Union when reasons combine."""
-
-    NONE = 0
-    RASTER_CROPS = auto()  # embedded raster images
-    VECTOR_CROPS = auto()  # vector drawing clusters (charts, diagrams)
-
-
-class PolicyEngine(StrEnum):
-    """Text engine as written in the policy; FIGURE resolves to the configured figure engine."""
-
-    NONE = "none"
-    PYMUPDF = "pymupdf"
-    LLAMAPARSE = "llamaparse"
-    FIGURE = "figure"
-
-
-_VISUAL_NAMES = {"raster": Visual.RASTER_CROPS, "vector": Visual.VECTOR_CROPS}
 _ENGINE_NAMES = {
     "none": TextEngine.NONE,
     "pymupdf": TextEngine.PYMUPDF,
     "llamaparse": TextEngine.LLAMAPARSE,
 }
 
-BOTH_CROPS = Visual.RASTER_CROPS | Visual.VECTOR_CROPS
-
-DEFAULT_REASON_POLICY: dict[str, tuple[PolicyEngine, Visual]] = {
-    # Nothing to parse.
-    "empty": (PolicyEngine.NONE, Visual.NONE),
-    # Text layer is unreliable, so the page has to be read visually.
-    "garbled": (PolicyEngine.LLAMAPARSE, Visual.NONE),
-    # The page is the image; cropping would just re-send the page.
-    "scanned": (PolicyEngine.LLAMAPARSE, Visual.NONE),
-    # Tiled scans / outlined text: read what can be read, describe large figures.
-    "no-text": (PolicyEngine.LLAMAPARSE, BOTH_CROPS),
-    # Little text, lots of imagery (slides, infographics).
-    "sparse-text": (PolicyEngine.LLAMAPARSE, BOTH_CROPS),
-    # Table structure is LlamaParse's strength.
-    "vector-table": (PolicyEngine.LLAMAPARSE, Visual.NONE),
-    # Charts / diagrams that digital extraction drops.
-    "vector-graphic": (PolicyEngine.FIGURE, Visual.VECTOR_CROPS),
-    # Photos, screenshots, figures.
-    "embedded-images": (PolicyEngine.FIGURE, Visual.RASTER_CROPS),
+DEFAULT_REASON_POLICY: dict[str, TextEngine] = {
+    "empty": TextEngine.NONE,
+    "garbled": TextEngine.LLAMAPARSE,
+    "scanned": TextEngine.LLAMAPARSE,
+    "no-text": TextEngine.LLAMAPARSE,
+    "sparse-vector": TextEngine.LLAMAPARSE,
+    "sparse-raster": TextEngine.PYMUPDF,
+    "sparse-text": TextEngine.LLAMAPARSE,
+    "vector-graphic": TextEngine.LLAMAPARSE,
+    "dense-vector-table": TextEngine.LLAMAPARSE,
+    "vector-table": TextEngine.PYMUPDF,
+    "embedded-images": TextEngine.PYMUPDF,
 }
 
-# A reason the policy does not know (a newer classifier) is routed conservatively.
-_UNKNOWN_REASON_ROUTE = (PolicyEngine.LLAMAPARSE, Visual.NONE)
+# A reason the policy does not know (e.g. from a newer classifier) routes conservatively.
+_UNKNOWN_REASON_ENGINE = TextEngine.LLAMAPARSE
 
 
 @dataclass
@@ -89,8 +57,6 @@ class PagePlan:
     page_number: int  # 0-indexed
     reasons: list[str]
     text_engine: TextEngine
-    visual: Visual
-    crops: list[Crop] = field(default_factory=list)  # filled by the crop stage
 
 
 def parse_text_engine(name: str) -> TextEngine:
@@ -103,11 +69,10 @@ def parse_text_engine(name: str) -> TextEngine:
         ) from None
 
 
-def load_reason_policy(overrides_json: str | None) -> dict[str, tuple[PolicyEngine, Visual]]:
+def load_reason_policy(overrides_json: str | None) -> dict[str, TextEngine]:
     """
     Default policy with optional JSON overrides merged over it. Each override is
-    ``{"<reason>": {"text_engine": "...", "visual": ["raster", "vector"]}}``; a
-    missing key keeps the default for that field.
+    either ``{"<reason>": "pymupdf"}`` or ``{"<reason>": {"text_engine": "pymupdf"}}``.
     """
     policy = dict(DEFAULT_REASON_POLICY)
     if not overrides_json or not overrides_json.strip():
@@ -121,62 +86,44 @@ def load_reason_policy(overrides_json: str | None) -> dict[str, tuple[PolicyEngi
         raise ValueError("PARSE_ROUTE_POLICY must be a JSON object keyed by reason")
 
     for reason, spec in overrides.items():
-        if not isinstance(spec, dict):
-            raise ValueError(f"PARSE_ROUTE_POLICY[{reason!r}] must be an object")
-        engine, visual = policy.get(reason, _UNKNOWN_REASON_ROUTE)
-        if "text_engine" in spec:
-            try:
-                engine = PolicyEngine(str(spec["text_engine"]).lower())
-            except ValueError:
-                raise ValueError(
-                    f"PARSE_ROUTE_POLICY[{reason!r}].text_engine must be one of "
-                    f"{[e.value for e in PolicyEngine]}"
-                ) from None
-        if "visual" in spec:
-            names = spec["visual"]
-            if not isinstance(names, list):
-                raise ValueError(f"PARSE_ROUTE_POLICY[{reason!r}].visual must be a list")
-            visual = Visual.NONE
-            for name in names:
-                if name not in _VISUAL_NAMES:
-                    raise ValueError(
-                        f"PARSE_ROUTE_POLICY[{reason!r}].visual entries must be one of "
-                        f"{sorted(_VISUAL_NAMES)}"
-                    )
-                visual |= _VISUAL_NAMES[name]
-        policy[reason] = (engine, visual)
+        if isinstance(spec, str):
+            raw_engine = spec
+        elif isinstance(spec, dict):
+            if "text_engine" not in spec:
+                continue
+            raw_engine = str(spec["text_engine"])
+        else:
+            raise ValueError(
+                f"PARSE_ROUTE_POLICY[{reason!r}] must be a string or an object with text_engine"
+            )
+        try:
+            policy[reason] = parse_text_engine(raw_engine)
+        except ValueError:
+            raise ValueError(
+                f"PARSE_ROUTE_POLICY[{reason!r}].text_engine must be one of {sorted(_ENGINE_NAMES)}"
+            ) from None
     return policy
-
-
-def _resolve(engine: PolicyEngine, figure_engine: TextEngine) -> TextEngine:
-    if engine is PolicyEngine.FIGURE:
-        return figure_engine
-    return _ENGINE_NAMES[engine.value]
 
 
 def plan_page(
     c: PageComplexity,
-    figure_engine: TextEngine,
-    policy: dict[str, tuple[PolicyEngine, Visual]] | None = None,
+    policy: dict[str, TextEngine] | None = None,
 ) -> PagePlan:
-    """Route one page: max text engine and union of visual jobs over its reasons."""
+    """Route one page: empty -> NONE, clean -> PYMUPDF, else max engine over reasons."""
     if policy is None:
         policy = DEFAULT_REASON_POLICY
 
-    # The classifier only emits "empty" on its own; an empty page needs nothing.
     if c.is_empty or "empty" in c.reasons:
-        return PagePlan(c.page_number, list(c.reasons), TextEngine.NONE, Visual.NONE)
+        return PagePlan(c.page_number, list(c.reasons), TextEngine.NONE)
     if not c.reasons:
-        return PagePlan(c.page_number, [], TextEngine.PYMUPDF, Visual.NONE)
+        return PagePlan(c.page_number, [], TextEngine.PYMUPDF)
 
-    engine, visual = TextEngine.PYMUPDF, Visual.NONE
+    engine = TextEngine.PYMUPDF
     for reason in c.reasons:
-        route = policy.get(reason)
-        if route is None:
+        reason_engine = policy.get(reason)
+        if reason_engine is None:
             logger.warning(f"No route for complexity reason {reason!r}; using LlamaParse")
-            route = _UNKNOWN_REASON_ROUTE
-        reason_engine, reason_visual = route
-        engine = max(engine, _resolve(reason_engine, figure_engine))
-        visual |= reason_visual
+            reason_engine = _UNKNOWN_REASON_ENGINE
+        engine = max(engine, reason_engine)
 
-    return PagePlan(c.page_number, list(c.reasons), engine, visual)
+    return PagePlan(c.page_number, list(c.reasons), engine)

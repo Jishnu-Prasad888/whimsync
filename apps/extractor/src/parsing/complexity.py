@@ -58,7 +58,8 @@ def _garble_ratio(text: str) -> float:
     bad = sum(
         1
         for c in text
-        if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn") or c == "\ufffd"
+        if (unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn") and c not in "\n\r\t")
+        or c == "\ufffd"
     )
     return bad / len(text)
 
@@ -283,11 +284,16 @@ def _graphic_regions(
 
 # A vector cluster at least this much inside a detected table is that table.
 _TABLE_OVERLAP = 0.5
-# One drawn figure (curves or diagonal strokes, not just boxes) at least this
-# share of the page, with both sides at least _MIN_FIGURE_SIDE_PT, counts as a
-# vector graphic on its own, even when total figure coverage stays under 10%.
-_MIN_FIGURE_FRACTION = 0.04
-_MIN_FIGURE_SIDE_PT = 50.0
+# Non-box figure drawings (curves, diagonals) covering at least this total share
+# of the page trigger vector-graphic even when fragmented across text labels.
+_MIN_DRAWN_FIGURE_FRACTION = 0.03
+# Dense table thresholds: large/wide financial statements route to LlamaParse,
+# while compact tables stay on PyMuPDF.
+_DENSE_TABLE_MIN_ROWS = 15
+_DENSE_TABLE_MIN_COLS = 8
+_DENSE_TABLE_AREA_RATIO = 0.30
+_DENSE_TABLE_AREA_MIN_ROWS = 10
+_DENSE_TABLE_AREA_MIN_COLS = 6
 
 
 def _members(region: pymupdf.Rect, drawings: list[dict]) -> list[dict]:
@@ -313,24 +319,45 @@ def _is_grid(drawings: list[dict]) -> bool:
     )
 
 
-def _find_table_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
-    """Bounding rects of find_tables() hits with at least 2 rows and 2 columns."""
+def _table_dimensions(t: object) -> tuple[int, int]:
+    rows = getattr(t, "row_count", None)
+    if rows is None:
+        rows = len(getattr(t, "rows", None) or [])
+    cols = getattr(t, "col_count", None)
+    if cols is None:
+        row0 = (getattr(t, "rows", None) or [None])[0]
+        cols = len(getattr(row0, "cells", None) or []) if row0 is not None else 0
+    return int(rows or 0), int(cols or 0)
+
+
+def _is_dense_dims(rows: int, cols: int, area_ratio: float) -> bool:
+    return (
+        rows >= _DENSE_TABLE_MIN_ROWS
+        or cols >= _DENSE_TABLE_MIN_COLS
+        or (
+            area_ratio >= _DENSE_TABLE_AREA_RATIO
+            and (rows >= _DENSE_TABLE_AREA_MIN_ROWS or cols >= _DENSE_TABLE_AREA_MIN_COLS)
+        )
+    )
+
+
+def _find_tables(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, int, int]]:
+    """Detected find_tables() hits as (bbox, rows, cols) with at least 2 rows and 2 cols."""
     try:
         tabs = page.find_tables()
     except Exception:
         return []
-    out: list[pymupdf.Rect] = []
+    out: list[tuple[pymupdf.Rect, int, int]] = []
     for t in tabs.tables:
-        rows = getattr(t, "row_count", None)
-        if rows is None:
-            rows = len(getattr(t, "rows", None) or [])
-        cols = getattr(t, "col_count", None)
-        if cols is None:
-            row0 = (getattr(t, "rows", None) or [None])[0]
-            cols = len(getattr(row0, "cells", None) or []) if row0 is not None else 0
-        if (rows or 0) >= 2 and (cols or 0) >= 2:
-            out.append(pymupdf.Rect(t.bbox))
+        rows, cols = _table_dimensions(t)
+        if rows >= 2 and cols >= 2:
+            out.append((pymupdf.Rect(t.bbox), rows, cols))
     return out
+
+
+def _find_table_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Bounding rects of find_tables() hits with at least 2 rows and 2 columns."""
+    return [rect for rect, _, _ in _find_tables(page)]
 
 
 def _in_table(region: pymupdf.Rect, tables: list[pymupdf.Rect]) -> bool:
@@ -338,27 +365,53 @@ def _in_table(region: pymupdf.Rect, tables: list[pymupdf.Rect]) -> bool:
     return area > 0 and any((region & t).get_area() >= _TABLE_OVERLAP * area for t in tables)
 
 
+def _analyze_tables(
+    page: pymupdf.Page,
+    drawings: list[dict],
+    regions: list[pymupdf.Rect],
+    page_area: float,
+) -> tuple[list[pymupdf.Rect], bool]:
+    """
+    Detect tables and classify whether any table on the page is dense.
+
+    Runs the fast per-cluster grid check first; skips find_tables() when every
+    cluster is already a pure grid. Falls back to find_tables() when unexplained
+    clusters remain OR when drawings exist without forming clusters (e.g.
+    horizontal-rule tables).
+    """
+    if not drawings:
+        return [], False
+
+    grids: list[pymupdf.Rect] = []
+    dense = False
+    for r in regions:
+        m = _members(r, drawings)
+        if m and _box_only(m) and _is_grid(m):
+            grids.append(r)
+            h_ys, v_xs = _collect_rule_positions(m)
+            rows = max(1, len(_cluster_positions(h_ys)) - 1)
+            cols = max(1, len(_cluster_positions(v_xs)) - 1)
+            if _is_dense_dims(rows, cols, r.get_area() / page_area if page_area > 0 else 0.0):
+                dense = True
+
+    if regions and len(grids) == len(regions):
+        return grids, dense
+
+    found = _find_tables(page)
+    for rect, rows, cols in found:
+        if _is_dense_dims(rows, cols, rect.get_area() / page_area if page_area > 0 else 0.0):
+            dense = True
+    return grids + [rect for rect, _, _ in found], dense
+
+
 def table_regions(
     page: pymupdf.Page,
     drawings: list[dict],
     regions: list[pymupdf.Rect],
 ) -> list[pymupdf.Rect]:
-    """
-    Rects of vector-ruled tables on the page.
-
-    The grid test runs per drawing cluster, not across the whole page: chart
-    axes and gridlines, or diagram boxes scattered over a page, add up to "3
-    horizontal and 3 vertical rules" page-wide without being a table. A cluster
-    whose own drawings form a grid is a table, unless it also holds curves or
-    diagonal strokes (a gridded chart). find_tables() (slow) only runs when
-    some cluster is left unexplained, and its hits are added as tables.
-    """
-    if not drawings or not regions:
-        return []
-    grids = [r for r in regions if (m := _members(r, drawings)) and _box_only(m) and _is_grid(m)]
-    if len(grids) == len(regions):
-        return grids
-    return grids + _find_table_rects(page)
+    """Rects of tables on the page."""
+    rects, _ = _analyze_tables(page, drawings, regions, page.rect.get_area())
+    return rects
 
 
 def figure_regions(
@@ -463,17 +516,19 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
     vg_coverage = min(vg_area / page_area, 1.0)
     # Ruled tables and charts/diagrams are found separately: a page can hold
     # both, and a table must not hide the figures next to it.
-    tables = [] if full_page_image else table_regions(page, page_drawings, vg_regions)
+    if full_page_image:
+        tables, has_dense_table = [], False
+    else:
+        tables, has_dense_table = _analyze_tables(page, page_drawings, vg_regions, page_area)
     has_vector_table = bool(tables)
     figures = figure_regions(page, page_drawings, vg_regions, tables, text_lines)
     graphic_coverage = min(sum(r.get_area() for r in figures) / page_area, 1.0)
-    # A single sketch or illustration can be small next to the page and still
-    # hold content that digital extraction drops.
-    has_drawn_figure = any(
-        r.get_area() >= _MIN_FIGURE_FRACTION * page_area
-        and min(r.width, r.height) >= _MIN_FIGURE_SIDE_PT
-        and not _box_only(_members(r, page_drawings))
-        for r in figures
+    # Drawn figures (curves or diagonal strokes, not boxes) summed across the page:
+    # catches fragmented multi-part diagrams (e.g. reaction schemes) even when
+    # individual clusters stay small.
+    drawn_figure_coverage = min(
+        sum(r.get_area() for r in figures if not _box_only(_members(r, page_drawings))) / page_area,
+        1.0,
     )
 
     # Total non-text coverage (raster + vector); raster is tracked separately so a
@@ -497,14 +552,18 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
             if has_visual_content or text_length == 0:
                 reasons.append("no-text")
         elif text_coverage < 0.05 and image_coverage > 0.30:
-            reasons.append("sparse-text")
+            reasons.append("sparse-vector" if vg_coverage > raster_coverage else "sparse-raster")
 
-        if has_vector_table:
+        if has_dense_table:
+            reasons.append("dense-vector-table")
+        elif has_vector_table:
             reasons.append("vector-table")
-        if (graphic_coverage > 0.10 or has_drawn_figure) and not full_page_image:
+        if (
+            graphic_coverage > 0.10 or drawn_figure_coverage >= _MIN_DRAWN_FIGURE_FRACTION
+        ) and not full_page_image:
             # Substantial vector content that is NOT a table grid: charts,
             # diagrams, flowcharts. Digital text extraction drops these, so
-            # they must reach the VLM. Text decoration does not count.
+            # they must reach LlamaParse. Text decoration does not count.
             reasons.append("vector-graphic")
 
         if raster_coverage > 0.15 and not full_page_image:

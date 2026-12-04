@@ -482,3 +482,81 @@ def test_text_on_tinted_bands_is_digital():
     assert "vector-table" not in complexity.reasons
     assert "vector-graphic" not in complexity.reasons
     doc.close()
+
+
+def test_dense_table_is_distinguished_from_compact_table():
+    """Large multi-row financial tables emit dense-vector-table; small tables stay vector-table."""
+    doc, page = _new_page()
+    _ruled_table(page, rows=16, cols=4, w=110, h=30)
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "dense-vector-table" in complexity.reasons
+    assert "vector-table" not in complexity.reasons
+    doc.close()
+
+
+def test_horizontal_rule_table_without_clusters_is_still_detected():
+    """Tables with only spaced horizontal rules (0 drawing clusters) still run find_tables()."""
+    doc, page = _new_page()
+    # Top rule and header separator, spaced apart so cluster_drawings() returns []
+    page.draw_line(pymupdf.Point(50, 80), pymupdf.Point(550, 80), color=(0, 0, 0))
+    page.draw_line(pymupdf.Point(50, 115), pymupdf.Point(550, 115), color=(0, 0, 0))
+    page.draw_line(pymupdf.Point(50, 260), pymupdf.Point(550, 260), color=(0, 0, 0))
+    headers = ("Class", "Symbol", "Exchange")
+    for col, text in enumerate(headers):
+        page.insert_text(pymupdf.Point(60 + col * 160, 102), text, fontsize=10)
+    for row in range(4):
+        y = 140 + row * 24
+        for col, text in enumerate((f"Stock {row}", f"SYM{row}", "NASDAQ")):
+            page.insert_text(pymupdf.Point(60 + col * 160, y), text, fontsize=10)
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert "vector-table" in complexity.reasons
+    doc.close()
+
+
+def test_fragmented_drawn_diagrams_trigger_vector_graphic():
+    """Multiple small non-box drawing clusters totaling >= 3% of the page emit vector-graphic."""
+    doc, page = _text_page(lines=4)
+    # 12 separated 50x45 diagonal polygons (~5.6% total page area, each < 0.6%)
+    for row in range(3):
+        for col in range(4):
+            x0 = 60 + col * 130
+            y0 = 260 + row * 120
+            shape = page.new_shape()
+            shape.draw_polyline(
+                [
+                    (x0, y0 + 22),
+                    (x0 + 25, y0),
+                    (x0 + 50, y0 + 22),
+                    (x0 + 25, y0 + 45),
+                    (x0, y0 + 22),
+                ]
+            )
+            shape.finish(color=(0, 0, 0))
+            shape.commit()
+
+    complexity = analyze_page_complexity(page, page_number=0)
+
+    assert complexity.vg_coverage < 0.10
+    assert "vector-graphic" in complexity.reasons
+    doc.close()
+
+
+def test_sparse_text_splits_into_raster_and_vector():
+    doc_r, page_r = _new_page()
+    page_r.insert_text(pymupdf.Point(50, 50), "Slide title with brief subtitle text.")
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 200))
+    page_r.insert_image(pymupdf.Rect(50, 100, 500, 500), pixmap=pix)
+    c_r = analyze_page_complexity(page_r, page_number=0)
+    assert "sparse-raster" in c_r.reasons
+    doc_r.close()
+
+    doc_v, page_v = _new_page()
+    page_v.insert_text(pymupdf.Point(50, 50), "Architecture slide title text here.")
+    _line_chart(page_v, y_top=150, y_axis=650)
+    c_v = analyze_page_complexity(page_v, page_number=0)
+    assert "sparse-vector" in c_v.reasons
+    doc_v.close()

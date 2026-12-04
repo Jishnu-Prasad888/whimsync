@@ -7,16 +7,13 @@ import pytest
 
 from src.parsing.strategies.balanced import BalancedParsingStrategy
 from src.parsing.strategies.max import MaxParsingStrategy
-from src.services.vlm_service import vlm_service
+from src.services.llamaparse_service import LlamaParseService
+from src.services.vlm_service import VLMService
 
 
 @pytest.fixture(autouse=True)
-def _drop_vlm_instance_patches():
-    """monkeypatch undoes instance patches by re-setting the bound method on the
-    instance; drop those leftovers so later tests see the class methods again."""
-    yield
-    for name in ("is_available", "process_image"):
-        vlm_service.__dict__.pop(name, None)
+def _disable_llamaparse(monkeypatch):
+    monkeypatch.setattr(LlamaParseService, "is_available", lambda self: False)
 
 
 TEXT = (
@@ -80,8 +77,12 @@ class _FakeVLM:
 @pytest.mark.asyncio
 async def test_balanced_routes_tiled_no_text_page_to_vlm(pdf_path, work_dir, monkeypatch):
     fake = _FakeVLM()
-    monkeypatch.setattr(vlm_service, "is_available", fake.is_available)
-    monkeypatch.setattr(vlm_service, "process_image", fake.process_image)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: fake.is_available())
+    monkeypatch.setattr(
+        VLMService,
+        "process_image",
+        lambda self, path, prompt_type="": fake.process_image(path, prompt_type),
+    )
 
     doc = pymupdf.open(str(pdf_path))
     result = await BalancedParsingStrategy().parse(doc, pdf_path, work_dir)
@@ -98,8 +99,12 @@ async def test_balanced_routes_tiled_no_text_page_to_vlm(pdf_path, work_dir, mon
 @pytest.mark.asyncio
 async def test_max_routes_tiled_no_text_page_to_vlm(pdf_path, work_dir, monkeypatch):
     fake = _FakeVLM()
-    monkeypatch.setattr(vlm_service, "is_available", fake.is_available)
-    monkeypatch.setattr(vlm_service, "process_image", fake.process_image)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: fake.is_available())
+    monkeypatch.setattr(
+        VLMService,
+        "process_image",
+        lambda self, path, prompt_type="": fake.process_image(path, prompt_type),
+    )
 
     doc = pymupdf.open(str(pdf_path))
     result = await MaxParsingStrategy().parse(doc, pdf_path, work_dir)
@@ -117,23 +122,28 @@ async def test_balanced_falls_back_to_digital_when_vlm_fails(pdf_path, work_dir,
             return ""  # simulate VLM failure
 
     fake = _FailingVLM()
-    monkeypatch.setattr(vlm_service, "is_available", fake.is_available)
-    monkeypatch.setattr(vlm_service, "process_image", fake.process_image)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: fake.is_available())
+    monkeypatch.setattr(
+        VLMService,
+        "process_image",
+        lambda self, path, prompt_type="": fake.process_image(path, prompt_type),
+    )
 
     doc = pymupdf.open(str(pdf_path))
     result = await BalancedParsingStrategy().parse(doc, pdf_path, work_dir)
     doc.close()
 
-    # Page 2 was routed, failed, then recovered via the scoped digital fallback:
+    # Page 2 was routed, failed, then recovered via the digital fallback:
     # the tiled-image page has no text, but the page must still be processed
     # without crashing and page 1 must remain fully digital.
-    assert result.metadata["vlm_pages"] == [1]
+    assert result.metadata["pages_by_source"]["gemini"] == []
+    assert result.metadata["pages_by_source"]["pymupdf"] == [0, 1]
     assert "agentic memory infrastructure" in result.markdown
 
 
 @pytest.mark.asyncio
 async def test_balanced_all_digital_when_vlm_unavailable(pdf_path, work_dir, monkeypatch):
-    monkeypatch.setattr(vlm_service, "is_available", lambda: False)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: False)
 
     doc = pymupdf.open(str(pdf_path))
     result = await BalancedParsingStrategy().parse(doc, pdf_path, work_dir)
@@ -147,8 +157,12 @@ async def test_balanced_all_digital_when_vlm_unavailable(pdf_path, work_dir, mon
 async def test_balanced_reroutes_digital_page_with_missing_text(tmp_path, work_dir, monkeypatch):
     """A digital page whose extracted markdown loses most of its text re-routes to VLM."""
     fake = _FakeVLM()
-    monkeypatch.setattr(vlm_service, "is_available", fake.is_available)
-    monkeypatch.setattr(vlm_service, "process_image", fake.process_image)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: fake.is_available())
+    monkeypatch.setattr(
+        VLMService,
+        "process_image",
+        lambda self, path, prompt_type="": fake.process_image(path, prompt_type),
+    )
 
     doc = pymupdf.open()
     page = doc.new_page(width=600, height=800)
@@ -212,8 +226,12 @@ def _make_chart_pdf(tmp_path: Path) -> Path:
 async def test_max_routes_vector_chart_page_to_vlm(tmp_path, work_dir, monkeypatch):
     """Bug guard: charts drawn as vector graphics must reach the VLM in Max tier."""
     fake = _FakeVLM()
-    monkeypatch.setattr(vlm_service, "is_available", fake.is_available)
-    monkeypatch.setattr(vlm_service, "process_image", fake.process_image)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: fake.is_available())
+    monkeypatch.setattr(
+        VLMService,
+        "process_image",
+        lambda self, path, prompt_type="": fake.process_image(path, prompt_type),
+    )
 
     pdf_path = _make_chart_pdf(tmp_path)
     doc = pymupdf.open(str(pdf_path))

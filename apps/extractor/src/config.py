@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Google Gemini VLM
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-3.5-flash"
+    # Cheaper vision model used by the Balanced tier for batched write_images
+    # enrichment and full-page fallback when LlamaParse fails or is opted out.
+    VLM_BALANCED_MODEL: str = "gemini-3.1-flash-lite"
     VLM_CONCURRENCY: int = 3
     # Max VLM requests started per minute across this process (0 = unlimited).
     # Free-tier Gemini keys are capped at ~15 RPM per model.
@@ -49,12 +52,6 @@ class Settings(BaseSettings):
     # charts carry small text, so they get high.
     VLM_MEDIA_RESOLUTION_RASTER: str = "medium"
     VLM_MEDIA_RESOLUTION_VECTOR: str = "high"
-    # Opt-in: send figure batches to the Gemini Batch API (50% cheaper, up to
-    # 24h turnaround). The parse waits at most VLM_FIGURE_BATCH_WAIT_SECONDS,
-    # then cancels and describes the rest interactively.
-    VLM_FIGURE_BATCH_API: bool = False
-    VLM_FIGURE_BATCH_WAIT_SECONDS: float = 600.0
-    VLM_FIGURE_BATCH_POLL_SECONDS: float = 15.0
 
     # LlamaParse (REST API v2). Unset key = lane disabled, routed pages fall back
     # to full-page VLM.
@@ -72,36 +69,27 @@ class Settings(BaseSettings):
     # documents must never be sent to LlamaParse.
     LLAMAPARSE_DISABLED_SCOPES: str = ""
 
-    # Parse router v2: the Balanced tier uses the v2 router when true.
-    PARSE_ROUTER_V2: bool = False
-    # Per-document cost guards (0 = unlimited): pages past the cap that would go
-    # to a paid text engine are extracted digitally instead, and crops past the
-    # cap are not described. Both are flagged in the parse metadata.
+    # Balanced tier router & cost guards (0 = unlimited): pages past the cap
+    # that would go to a paid text engine are extracted digitally instead, and
+    # images past PARSE_MAX_CROPS are not described. Both are flagged in metadata.
     PARSE_MAX_PAID_PAGES: int = 0
     PARSE_MAX_CROPS: int = 0
 
-    # Parse router v2: per-page text engine + visual crop jobs.
-    # Text engine for pages whose only complexity is figures (embedded-images,
-    # vector-graphic): "llamaparse" also fixes multi-column reading order around
-    # figures, "pymupdf" is free.
-    PARSE_FIGURE_TEXT_ENGINE: str = "llamaparse"
     # Optional JSON overrides of the reason policy, merged over the defaults, e.g.
-    # {"vector-table": {"text_engine": "pymupdf", "visual": []}}.
-    # text_engine: "none" | "pymupdf" | "llamaparse" | "figure"; visual: list of
-    # "raster" / "vector".
+    # {"vector-table": {"text_engine": "llamaparse"}} or {"vector-table": "llamaparse"}.
+    # Engine values: "none" | "pymupdf" | "llamaparse".
     PARSE_ROUTE_POLICY: str | None = None
 
-    # Figure crops sent to the VLM
-    CROP_MIN_AREA_RATIO: float = 0.015  # drop crops smaller than this share of the page
-    CROP_MIN_SIDE_PT: float = 50.0  # drop crops with either side shorter than this
-    CROP_FURNITURE_PAGE_RATIO: float = 0.30  # an image on more pages than this is furniture
-    CROP_FURNITURE_MIN_PAGES: int = 3  # ...but only once it appears on at least this many
-    CROP_MAX_ASPECT: float = 10.0  # thinner than this (long:short) is a rule or divider
-    CROP_PADDING_PT: float = 6.0
-    CROP_DPI: int = 150
-    CROP_MAX_EDGE_PX: int = 1536
-    CROP_JPEG_QUALITY: int = 85
-    CROP_MAX_BYTES: int = 1_000_000
+    # Filtering, deduplication & compression for images written by pymupdf4llm
+    # on PyMuPDF-routed pages before batched VLM description.
+    IMAGE_MIN_SIDE_PX: int = 60  # drop icons/rules shorter than this on either side
+    IMAGE_MIN_AREA_PX: int = 3600  # drop images smaller than this pixel area
+    IMAGE_MAX_ASPECT: float = 10.0  # thinner than this (long:short) is a divider/rule
+    IMAGE_FURNITURE_PAGE_RATIO: float = 0.30  # same image on >30% of pages is furniture
+    IMAGE_FURNITURE_MIN_PAGES: int = 3  # ...once seen on at least this many pages
+    IMAGE_MAX_EDGE_PX: int = 1536
+    IMAGE_JPEG_QUALITY: int = 85
+    IMAGE_MAX_BYTES: int = 1_000_000
 
     # Office Conversion
     LIBREOFFICE_PATH: str = "soffice"

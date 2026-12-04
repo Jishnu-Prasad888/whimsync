@@ -1,5 +1,6 @@
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -49,6 +50,21 @@ class FigureDescription(BaseModel):
     data: str = Field(
         default="", description="For charts: axes, series and key values if legible; else empty"
     )
+
+
+@dataclass
+class FigureImage:
+    """Prepared image extracted from a digital page for batched VLM description."""
+
+    id: str
+    page_number: int  # 0-indexed
+    kind: Literal["raster", "vector"]
+    image: bytes
+    mime_type: str
+    width_px: int
+    height_px: int
+    content_hash: str
+    caption: str | None = None
 
 
 class ParsedDocument(BaseModel):

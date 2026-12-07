@@ -30,7 +30,7 @@ Place code strictly in its designated directory to maintain clean separation of 
 | `src/controllers/` | Request/Response Adapters | Reads `c.req.valid()` via `ValidatedContext`, invokes services, formats responses. |
 | `src/services/` | Business & Domain Logic | Pure TypeScript services, DB queries (`db.select/insert`), and MinIO calls. |
 | `src/schemas/` | Input Validation | Zod schemas for request payloads, query params, and form uploads. |
-| `src/middleware/` | Cross-Cutting Middleware | `clerkAuth`, `authGuard`, `tenantGuard`, `namespaceAuthGuard`, `errorHandler`. |
+| `src/middleware/` | Cross-Cutting Middleware | `clerkAuth`, `authGuard`, `tenantGuard`, `workspaceAuthGuard`, `errorHandler`. |
 | `src/types/` | Centralized Type System | `AppVariables`, `ValidatedContext`, session claims, and shared domain DTOs. |
 | `src/lib/` | Reusable Utilities | Operational error classes (`errors.ts`), `pgErrorMap.ts`, `validate.ts`. |
 | `src/config/` | Configuration & Constants | `constants.ts` (e.g. `FAST_PATH_CHAR_LIMIT`), CORS settings, Clerk config. |
@@ -59,16 +59,17 @@ Place code strictly in its designated directory to maintain clean separation of 
 ## 5. Middleware & Security Guards
 Every authenticated route must apply the proper guard chain:
 1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`).
-2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and `"default"` namespace (`findOrProvisionUser`).
-3. `tenantGuard()`: Strictly validates `x-tenant-id` header against user memberships. Sets `tenantId` and `orgRole` in context.
-4. `namespaceAuthGuard("read" | "write")`: Checks permissions on the target namespace (bypassed for `owner` and `admin`).
+2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and its default workspace (`findOrProvisionUser`).
+3. `tenantGuard()`: Strictly validates `x-tenant-id` header against user memberships. Sets `orgId` and `orgRole` in context.
+4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.
 
 ---
 
 ## 6. Ingestion Routing Rules (`services/memoryIngestService.ts`)
-- **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts`, currently 1500 chars): Write directly to `episodes` (`chunkIndex = 0`) and enqueue to `EPISODE_EXTRACTION_QUEUE`.
-- **Plain Text > `FAST_PATH_CHAR_LIMIT`**: Write to `ingestion_records` and enqueue to `CHUNKING_QUEUE`.
-- **Uploaded Files:** Compute SHA-256 for deduplication. Upload to MinIO (`uploads/{tenantId}/{namespace}/{ingestionId}/raw.{ext}`).
+- **Sources First:** Every request resolves its target `source` (`sourceId`, `customId`, or a new source) and inserts an `ingestions` row in one transaction. Enqueue jobs only after that transaction commits.
+- **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts`, currently 1500 chars): Insert one `chunks` row (`chunkIndex = 0`, ingestion status `indexing`) and enqueue to `CHUNK_EXTRACTION_QUEUE`.
+- **Plain Text > `FAST_PATH_CHAR_LIMIT`**: Insert the ingestion (`queued`) and enqueue to `CHUNKING_QUEUE`.
+- **Uploaded Files:** Compute SHA-256. Bytes already in the target source return `existing`. Bytes elsewhere in the workspace reuse the stored raw file and, for binary documents, the parsed Markdown (Stage 2 parse cache via `ingestions_ws_file_hash_cache_idx`). Otherwise upload to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
   - Binary documents (`.pdf`, `.docx`, `.pptx`) -> enqueue to `DOCUMENT_PARSING_QUEUE`.
   - Code & text files -> enqueue directly to `CHUNKING_QUEUE`.
 - Always return `202 Accepted` immediately with the `ingestionId`.

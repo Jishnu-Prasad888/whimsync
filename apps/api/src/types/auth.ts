@@ -1,6 +1,9 @@
-import type { schema } from "@whimsync/db";
+import type { OrgRole, schema } from "@whimsync/db";
+
+export type { OrgRole, WorkspaceRole } from "@whimsync/db";
 
 export type User = typeof schema.users.$inferSelect;
+export type Workspace = typeof schema.workspaces.$inferSelect;
 
 export interface ClerkUserIdentity {
   id: string;
@@ -19,28 +22,23 @@ export interface ClerkSessionClaims {
 export interface OrgMembershipSummary {
   orgId: string;
   userId: string;
-  role: string;
+  role: OrgRole;
   joinedAt: Date;
-}
-
-export interface ActiveTenantContext {
-  activeTenantId: string | null;
-  activeRole: string | null;
-  memberships: OrgMembershipSummary[];
 }
 
 export interface OrgWithRole {
   id: string;
   name: string;
-  role: string;
+  role: OrgRole;
   createdAt: Date;
   joinedAt: Date;
 }
 
 export interface AppVariables {
   user: User;
-  tenantId: string | null;
-  orgRole: string | null;
+  orgId: string | null;
+  orgRole: OrgRole | null;
   orgMembership: OrgMembershipSummary | null;
+  workspace: Workspace | null;
   requestId?: string;
 }

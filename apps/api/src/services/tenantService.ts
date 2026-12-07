@@ -1,18 +1,36 @@
-import { db, schema } from "@whimsync/db";
+import { type Database, db, schema } from "@whimsync/db";
 import { and, eq } from "drizzle-orm";
 
-import type { OrgMembershipSummary, OrgWithRole } from "../types";
+import type {
+  OrgMembershipSummary,
+  OrgRole,
+  OrgWithRole,
+  Workspace,
+  WorkspaceRole,
+} from "../types";
+
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** Slug and display name of the workspace provisioned with every org. */
+export const DEFAULT_WORKSPACE_SLUG = "default";
+const DEFAULT_WORKSPACE_NAME = "Default";
+
+/** Workspace roles allowed to perform each access level. */
+const WORKSPACE_ROLES_FOR: Record<"read" | "write", WorkspaceRole[]> = {
+  read: ["viewer", "editor", "admin"],
+  write: ["editor", "admin"],
+};
 
 export class TenantService {
   /**
-   * Verifies that the user is a member of the requested organization (`tenantId`),
+   * Verifies that the user is a member of the requested organization (`orgId`),
    * querying directly at the database level using indexed columns (`userId`, `orgId`).
    */
   async verifyTenantMembership(
     userId: string,
-    tenantId?: string | null,
+    orgId?: string | null,
   ): Promise<OrgMembershipSummary | null> {
-    if (!tenantId) {
+    if (!orgId) {
       return null;
     }
 
@@ -22,7 +40,7 @@ export class TenantService {
       .where(
         and(
           eq(schema.orgMemberships.userId, userId),
-          eq(schema.orgMemberships.orgId, tenantId),
+          eq(schema.orgMemberships.orgId, orgId),
         ),
       )
       .limit(1);
@@ -95,79 +113,109 @@ export class TenantService {
   }
 
   /**
-   * Creates a new team organization, assigns the user as `owner`, and initializes the `default` namespace.
+   * Creates a new team organization, assigns the user as `owner`, and provisions
+   * the org's default workspace.
    */
   async createOrg(userId: string, name: string): Promise<OrgWithRole> {
     return await db.transaction(async (tx) => {
-      const [newOrg] = await tx
-        .insert(schema.orgs)
-        .values({ name })
-        .returning();
-
-      const [newMembership] = await tx
-        .insert(schema.orgMemberships)
-        .values({
-          orgId: newOrg.id,
-          userId,
-          role: "owner",
-        })
-        .returning();
-
-      await tx.insert(schema.namespaces).values({
-        orgId: newOrg.id,
-        name: "default",
-      });
-
-      await tx.insert(schema.namespacePermissions).values({
-        orgId: newOrg.id,
-        namespace: "default",
-        userId,
-        canRead: true,
-        canWrite: true,
-      });
-
+      const { org, membership } = await this.provisionOrg(tx, userId, name);
       return {
-        id: newOrg.id,
-        name: newOrg.name,
-        role: newMembership.role,
-        createdAt: newOrg.createdAt,
-        joinedAt: newMembership.joinedAt,
+        id: org.id,
+        name: org.name,
+        role: membership.role,
+        createdAt: org.createdAt,
+        joinedAt: membership.joinedAt,
       };
     });
   }
 
   /**
-   * Checks namespace access (`can_read` / `can_write`).
-   * Owners and Admins bypass explicit permission rows. Members require explicit grant.
+   * Inside an existing transaction: creates an org owned by `userId`, its
+   * default workspace, and an `admin` grant on that workspace for the owner.
    */
-  async hasNamespacePermission(
-    orgId: string,
-    namespace: string,
-    userId: string,
-    role: string,
-    requiredPermission: "read" | "write",
-  ): Promise<boolean> {
-    if (role === "owner" || role === "admin") {
-      return true;
-    }
+  async provisionOrg(tx: Transaction, userId: string, name: string) {
+    const [org] = await tx.insert(schema.orgs).values({ name }).returning();
 
-    const [perm] = await db
+    const [membership] = await tx
+      .insert(schema.orgMemberships)
+      .values({ orgId: org.id, userId, role: "owner" })
+      .returning();
+
+    const [workspace] = await tx
+      .insert(schema.workspaces)
+      .values({
+        orgId: org.id,
+        slug: DEFAULT_WORKSPACE_SLUG,
+        name: DEFAULT_WORKSPACE_NAME,
+        isDefault: true,
+      })
+      .returning();
+
+    await tx.insert(schema.workspacePermissions).values({
+      workspaceId: workspace.id,
+      orgId: org.id,
+      userId,
+      role: "admin",
+    });
+
+    return { org, membership, workspace };
+  }
+
+  /**
+   * Resolves a workspace of `orgId` by slug, or the org's default workspace
+   * when no slug is given. Returns null when it does not exist.
+   */
+  async resolveWorkspace(
+    orgId: string,
+    slug?: string | null,
+  ): Promise<Workspace | null> {
+    const [workspace] = await db
       .select()
-      .from(schema.namespacePermissions)
+      .from(schema.workspaces)
       .where(
         and(
-          eq(schema.namespacePermissions.orgId, orgId),
-          eq(schema.namespacePermissions.namespace, namespace),
-          eq(schema.namespacePermissions.userId, userId),
+          eq(schema.workspaces.orgId, orgId),
+          slug
+            ? eq(schema.workspaces.slug, slug)
+            : eq(schema.workspaces.isDefault, true),
         ),
       )
       .limit(1);
 
-    if (!perm) {
+    return workspace ?? null;
+  }
+
+  /**
+   * Checks workspace access. Org owners and admins bypass explicit grants;
+   * members need a `workspace_permissions` role that allows the access level
+   * (`viewer` reads; `editor` and `admin` read and write).
+   */
+  async hasWorkspacePermission(
+    workspaceId: string,
+    userId: string,
+    orgRole: OrgRole,
+    requiredPermission: "read" | "write",
+  ): Promise<boolean> {
+    if (orgRole === "owner" || orgRole === "admin") {
+      return true;
+    }
+
+    const [permission] = await db
+      .select({ role: schema.workspacePermissions.role })
+      .from(schema.workspacePermissions)
+      .where(
+        and(
+          eq(schema.workspacePermissions.workspaceId, workspaceId),
+          eq(schema.workspacePermissions.userId, userId),
+        ),
+      )
+      .limit(1);
+
+    if (!permission) {
       return false;
     }
 
-    return requiredPermission === "read" ? perm.canRead : perm.canWrite;
+    return WORKSPACE_ROLES_FOR[requiredPermission].includes(permission.role);
   }
 }
 

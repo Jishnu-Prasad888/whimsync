@@ -13,11 +13,11 @@ For coding standards, file placement rules, and validation conventions, see [AGE
 1. **Correlation (`requestId`) First:** Every downstream log, error, and database trace can be tagged with the same correlation ID.
 2. **CORS:** Allows browser-based dashboards to communicate with the API without pre-flight blocks.
 3. **Identity (`clerkAuth` + `authGuard`) Before Tenancy:** You cannot resolve tenant membership without knowing who the caller is. `authGuard` opportunistically provisions a personal organization on the user's first API call.
-4. **Tenant Guard (`tenantGuard`) Before Namespace Guard:** A user must belong to an organization before their permissions on an organization's namespace can be evaluated.
-5. **Namespace Guard (`namespaceAuthGuard`):** Enforces default-deny access for members while granting automatic bypass for `owner` and `admin` roles.
+4. **Tenant Guard (`tenantGuard`) Before Workspace Guard:** A user must belong to an organization before their permissions on one of its workspaces can be evaluated.
+5. **Workspace Guard (`workspaceAuthGuard`):** Resolves the target workspace by slug (or the org's default workspace), returns `404` if it does not exist, and enforces default-deny workspace roles for members (`viewer` reads; `editor`/`admin` write) while `owner` and `admin` bypass.
 
 ### Why Ingestion Routes Split by Size & Type
-- **Fast Path (Plain text <= `FAST_PATH_CHAR_LIMIT` / 1500 chars):** Short conversational turns are inserted directly into `episodes` and sent straight to `episode-extraction`, skipping the chunking engine and object storage for minimal latency.
+- **Fast Path (Plain text <= `FAST_PATH_CHAR_LIMIT` / 1500 chars):** Short conversational turns are stored as a single chunk and sent straight to `chunk-extraction`, skipping the chunking engine and object storage for minimal latency.
 - **Full Path (Plain text > 1500 chars):** Long articles or large conversational contexts require AST/syntax chunking and monotonic offset calculation before extraction.
 - **Binary Uploads (.pdf, .docx, .pptx):** Handled via MinIO S3 storage using the Claim Check Pattern, avoiding memory exhaustion on the API server and offloading layout parsing to `apps/extractor`.
 
@@ -35,11 +35,15 @@ All authenticated endpoints require an authenticated identity and an explicit or
 
 ### Ingestion (`/v1/memories`)
 - `POST /v1/memories`: Ingests plain text.
-  - Body: `{ "text": string, "namespace"?: string, "entityKey"?: string, "sessionId"?: string }`
-  - Returns `202 Accepted` with `{ ingestionId, episodeId?, status: "accepted" }`.
+  - Body: `{ "text": string, "workspace"?: string, "sourceId"?: uuid, "customId"?: string, "mode"?: "append" | "replace", "title"?: string, "metadata"?: object }`
+  - `workspace` is a slug; omit it for the org's default workspace.
+  - Every ingestion belongs to a **source**. Pass `sourceId` or `customId` (not both) to append to an existing source, e.g. one source per chat session (`customId: "chat_session_1"`); a new `customId` creates the source. With neither, a new source is created. `mode: "replace"` deletes the source's earlier ingestions and claims first.
+  - `metadata` is merged into the source's metadata and copied onto its extracted claims.
+  - Returns `202 Accepted` with `{ sourceId, ingestionId, chunkId?, status: "accepted" }`.
 - `POST /v1/memories/upload`: Accepts `multipart/form-data` with one or more files in the `file` field.
-  - Form fields: `file` (files), `namespace`, `entityKey`, `sessionId`, `tier` (`"balanced" | "max"`, default `"balanced"`).
-  - Returns `202 Accepted` with per-file status (`"processing"` or `"existing"` if deduplicated).
+  - Form fields: `file` (files), `workspace`, `sourceId`, `customId`, `mode`, `title`, `metadata` (JSON string), `tier` (`"balanced" | "max"`, default `"balanced"`).
+  - Without `sourceId`/`customId` each file becomes its own source; with one, every file is an ingestion of that source.
+  - Returns `202 Accepted` with per-file `{ fileName, sourceId, ingestionId, status, parseCacheHit }`. `status` is `"existing"` when identical bytes are already in the target source. Identical bytes elsewhere in the workspace reuse the stored file and parsed Markdown (`parseCacheHit: true`).
 
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.
@@ -60,7 +64,7 @@ curl -X POST http://localhost:3001/v1/memories \
   -H "x-test-clerk-user-id: dev_user_01" \
   -H "x-test-clerk-email: dev@whimsync.test" \
   -H "x-tenant-id: 00000000-0000-0000-0000-000000000000" \
-  -d '{"text": "Alice is the project lead on Whimsync", "namespace": "default"}'
+  -d '{"text": "Alice is the project lead on Whimsync", "workspace": "default", "customId": "chat_session_1"}'
 ```
 
 ---

@@ -2,8 +2,9 @@ import { db, schema } from "@whimsync/db";
 import { inArray, like, or } from "drizzle-orm";
 
 /**
- * Cleans up organizations, namespaces, namespace permissions, memberships, and user records
- * associated with the provided user IDs.
+ * Deletes the orgs the given users belong to (cascading to memberships,
+ * workspaces, permissions, sources, ingestions, chunks and claims) and then
+ * the users themselves.
  */
 export async function cleanupUsersAndOrgs(userIds: string[]) {
   if (userIds.length === 0) return;
@@ -16,27 +17,9 @@ export async function cleanupUsersAndOrgs(userIds: string[]) {
   const orgIds = Array.from(new Set(memberships.map((m) => m.orgId)));
 
   if (orgIds.length > 0) {
-    await db
-      .delete(schema.namespacePermissions)
-      .where(inArray(schema.namespacePermissions.orgId, orgIds));
-    await db
-      .delete(schema.namespaces)
-      .where(inArray(schema.namespaces.orgId, orgIds));
-    await db
-      .delete(schema.orgMemberships)
-      .where(inArray(schema.orgMemberships.orgId, orgIds));
     await db.delete(schema.orgs).where(inArray(schema.orgs.id, orgIds));
   }
 
-  await db
-    .delete(schema.episodes)
-    .where(inArray(schema.episodes.userId, userIds));
-  await db
-    .delete(schema.namespacePermissions)
-    .where(inArray(schema.namespacePermissions.userId, userIds));
-  await db
-    .delete(schema.orgMemberships)
-    .where(inArray(schema.orgMemberships.userId, userIds));
   await db.delete(schema.users).where(inArray(schema.users.id, userIds));
 }
 
@@ -53,6 +36,7 @@ export async function cleanupStaleTestRows() {
         like(schema.users.id, "clerk-test-user-%"),
         like(schema.users.id, "clerk-member-user-%"),
         like(schema.users.id, "memory-test-user-%"),
+        like(schema.users.id, "memory-member-user-%"),
       ),
     );
   const staleIds = staleUsers.map((u) => u.id);

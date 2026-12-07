@@ -5,8 +5,8 @@ import { memoryController } from "../controllers/memoryController";
 import { validate } from "../lib/validate";
 import {
   authGuard,
-  namespaceAuthGuard,
   tenantGuard,
+  workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
@@ -18,15 +18,16 @@ router.use("*", clerkAuth, authGuard(), tenantGuard());
 
 router.post(
   "/",
-  namespaceAuthGuard("write"),
+  workspaceAuthGuard("write"),
   validate("json", CreateMemorySchema),
   (c) => memoryController.ingestText(c),
 );
 
 router.post(
   "/upload",
-  namespaceAuthGuard("write"),
+  // The size limit runs before the workspace guard reads the body
   bodyLimit({ maxSize: MAX_TOTAL_BYTES }),
+  workspaceAuthGuard("write"),
   validate("form", UploadMemorySchema),
   (c) => memoryController.ingestFiles(c),
 );

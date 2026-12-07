@@ -12,21 +12,15 @@ export interface HeaderSplitSection {
   headingPath: string | null;
 }
 
-export interface IngestionJobMetadata {
-  ingestionId: string;
-  userId: string;
-  sessionId?: string | null;
-}
-
-export interface InsertedEpisodeRecord {
+export interface InsertedChunkRecord {
   id: string;
+  orgId: string;
+  workspaceId: string;
+  sourceId: string;
+  ingestionId: string;
   rawText: string;
-  userId: string;
-  sessionId: string | null;
-  sourceIngestionId: string;
   chunkIndex: number;
-  chunkStartOffset: number | null;
-  chunkEndOffset: number | null;
+  chunkStartOffset: number;
+  chunkEndOffset: number;
   headingPath: string | null;
-  status: "pending";
 }

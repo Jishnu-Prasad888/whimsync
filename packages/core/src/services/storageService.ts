@@ -26,22 +26,20 @@ export class StorageService {
   }
 
   /**
-   * Uploads file buffer to MinIO / S3 and returns the object key.
+   * Uploads a raw ingestion file to MinIO / S3 and returns the object key
+   * (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
    */
   async uploadFile(
     buffer: Buffer | ArrayBuffer,
     originalName: string,
-    options?: {
-      tenantId?: string;
-      namespace?: string;
-      ingestionId?: string;
+    scope: {
+      orgId: string;
+      workspaceId: string;
+      ingestionId: string;
     },
   ): Promise<string> {
     const ext = originalName.split(".").pop() || "bin";
-    const storageKey =
-      options?.tenantId && options?.namespace && options?.ingestionId
-        ? `uploads/${options.tenantId}/${options.namespace}/${options.ingestionId}/raw.${ext}`
-        : `uploads/${crypto.randomUUID()}.${ext}`;
+    const storageKey = `uploads/${scope.orgId}/${scope.workspaceId}/${scope.ingestionId}/raw.${ext}`;
 
     const fileBuffer = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
 

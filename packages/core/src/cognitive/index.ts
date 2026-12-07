@@ -1,12 +1,16 @@
 import { z } from "zod";
 
+/** Claim kinds accepted by `memory_claims.kind` (Postgres enum `claim_kind`). */
+export const CLAIM_KINDS = ["fact", "preference", "decision", "goal"] as const;
+export type ClaimKind = (typeof CLAIM_KINDS)[number];
+
 /**
- * Candidate claim passed to the LLM during candidate retrieval (`extractEpisodeClaims`).
+ * Candidate claim passed to the LLM during candidate retrieval (`extractChunkClaims`).
  */
 export interface CandidateClaim {
   id: string;
   content: string;
-  kind: string;
+  kind: ClaimKind;
   recordedAt: Date;
 }
 
@@ -25,9 +29,9 @@ export const ProposedClaimSchema = z.object({
       "The concise, self-contained factual memory claim extracted from the episode.",
     ),
   kind: z
-    .string()
+    .enum(CLAIM_KINDS)
     .describe(
-      "The classification of this claim: 'fact', 'preference', 'decision', 'goal', or 'other'.",
+      "The classification of this claim: 'fact', 'preference', 'decision', or 'goal'.",
     ),
   confidence: z
     .number()
@@ -39,6 +43,12 @@ export const ProposedClaimSchema = z.object({
   categories: z
     .array(z.string())
     .describe("List of high-level categories/tags relevant to this claim."),
+  occurredAt: z
+    .string()
+    .nullable()
+    .describe(
+      "ISO-8601 date or timestamp at which the claim became true, only when the episode text states or clearly implies it (e.g. '2024-03-01'). Null otherwise.",
+    ),
 });
 export type ProposedClaim = z.infer<typeof ProposedClaimSchema>;
 
@@ -91,12 +101,12 @@ export const ProposedEntityRelationshipSchema = z.object({
     .describe(
       "The object entity name or literal string (e.g., 'TypeScript', '2026').",
     ),
-  scope: z
+  context: z
     .string()
     .describe(
-      "The domain or scope where this relationship is valid (e.g., 'engineering', 'personal').",
+      "The domain or context where this relationship applies (e.g., 'engineering', 'personal').",
     ),
-  rationale: z
+  reason: z
     .string()
     .describe("Why this quintuplet was extracted from the text."),
   sourceTempId: z
@@ -193,30 +203,32 @@ export const CognitiveExtractionResultJsonSchema = z.toJSONSchema(
 
 /**
  * Represents a newly extracted claim that has been durably inserted into `memory_claims`
- * (`status = 'pending_review'`) along with its generated embedding and database UUID.
+ * (`status = 'pending_review'`) along with its inline embedding and database UUID.
  */
 export interface ExtractedClaimWithEmbedding {
   id: string; // Database UUID assigned upon insertion into `memory_claims` (pending_review)
   tempId: string; // Temporary ID proposed by the LLM (`claim_1`)
   content: string;
-  kind: string;
+  kind: ClaimKind;
   confidence: number;
   categories: string[];
   contentHash: string;
+  occurredAt: Date | null;
   embedding: number[]; // 768-dim vector embedding (`text-embedding-004`)
 }
 
 /**
- * Complete, typed handoff payload produced by Step 6 (`extractEpisodeClaims`) and consumed by
+ * Complete, typed handoff payload produced by Step 6 (`extractChunkClaims`) and consumed by
  * Step 7 (`evaluateAndApplyMutations`) inside `apps/worker`.
  */
 export interface CognitiveExtractionPayload {
-  episodeId: string;
-  tenantId: string;
-  namespace: string;
-  userId: string;
-  entityKey: string | null;
-  sessionId: string | null;
+  chunkId: string;
+  ingestionId: string;
+  sourceId: string;
+  orgId: string;
+  workspaceId: string;
+  // Source-level metadata merged onto every claim written for this chunk
+  sourceMetadata: Record<string, unknown>;
   rawText: string;
   candidateClaims: CandidateClaim[];
   extractedClaims: ExtractedClaimWithEmbedding[];

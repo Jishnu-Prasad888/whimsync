@@ -2,7 +2,7 @@
 
 > **Design Specification & Rationale**
 > Documents every structural change made in [`schema.dbml`](./schema.dbml) relative to the current Drizzle ORM schema in [`src/schema/`](../src/schema/index.ts) and migrations (`0000`–`0009`).
-> **Status:** Design finalized in DBML only; [`src/schema/`](../src/schema/index.ts) and [`migrations/`](../migrations) remain untouched until implementation.
+> **Status:** Implemented in [`src/schema/`](../src/schema/index.ts) with a fresh baseline migration in [`migrations/`](../migrations) (`0000_initial_schema.sql`), replacing `0000`–`0009`.
 
 ---
 

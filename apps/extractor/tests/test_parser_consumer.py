@@ -23,7 +23,9 @@ class FakeQueue:
 @pytest.fixture
 def env(monkeypatch):
     """Consumer with storage, DB, queue and parsing engine replaced by fakes."""
-    state = SimpleNamespace(options=None, metadata_writes=[], statuses=[], metadata_error=None)
+    state = SimpleNamespace(
+        options=None, metadata_writes=[], statuses=[], metadata_error=None, error_message=None
+    )
     FakeQueue.added = []
 
     def download_file(key, dest):
@@ -43,6 +45,10 @@ def env(monkeypatch):
     async def update_status(ingestion_id, status):
         state.statuses.append(status)
 
+    async def mark_failed(ingestion_id, error_message):
+        state.statuses.append("failed")
+        state.error_message = error_message
+
     async def update_parsing_complete(**_kwargs):
         pass
 
@@ -55,6 +61,7 @@ def env(monkeypatch):
     monkeypatch.setattr(parser_consumer.storage_service, "upload_bytes", lambda *a, **k: "key")
     monkeypatch.setattr(parser_consumer.parsing_engine, "parse", parse)
     monkeypatch.setattr(parser_consumer.db_service, "update_status", update_status)
+    monkeypatch.setattr(parser_consumer.db_service, "mark_failed", mark_failed)
     monkeypatch.setattr(
         parser_consumer.db_service, "update_parsing_complete", update_parsing_complete
     )
@@ -64,17 +71,17 @@ def env(monkeypatch):
     return state
 
 
-def _job(tenant="t1", namespace="default"):
+def _job(org="o1", workspace="w1"):
     return SimpleNamespace(
         id="job-1",
         data={
+            "orgId": org,
+            "workspaceId": workspace,
+            "sourceId": "src-1",
             "ingestionId": "ing-1",
-            "storageKey": f"uploads/{tenant}/{namespace}/ing-1/raw.pdf",
+            "storageKey": f"uploads/{org}/{workspace}/ing-1/raw.pdf",
             "fileName": "report.pdf",
             "fileExtension": ".pdf",
-            "tenantId": tenant,
-            "namespace": namespace,
-            "userId": "u1",
             "tier": "balanced",
         },
     )
@@ -84,17 +91,22 @@ async def test_consumer_passes_parse_options_and_stores_metadata(env):
     await parser_consumer.process_parsing_job(_job())
 
     assert env.options.allow_llamaparse is True
-    assert env.options.cache_prefix == "uploads/t1/default/ing-1"
+    assert env.options.cache_prefix == "uploads/o1/w1/ing-1"
     assert env.metadata_writes == [
         ("ing-1", {"strategy": "router_v2", "cost_guard_degraded_pages": [3]})
     ]
     assert FakeQueue.added and FakeQueue.added[0][0] == "chunk"
+    handoff = FakeQueue.added[0][1]
+    assert handoff["orgId"] == "o1"
+    assert handoff["workspaceId"] == "w1"
+    assert handoff["sourceId"] == "src-1"
+    assert handoff["storageKey"] == "uploads/o1/w1/ing-1/document.md"
 
 
 async def test_opted_out_scope_disables_llamaparse(env, monkeypatch):
-    monkeypatch.setattr(settings, "LLAMAPARSE_DISABLED_SCOPES", "t1/private")
+    monkeypatch.setattr(settings, "LLAMAPARSE_DISABLED_SCOPES", "o1/private")
 
-    await parser_consumer.process_parsing_job(_job(namespace="private"))
+    await parser_consumer.process_parsing_job(_job(workspace="private"))
 
     assert env.options.allow_llamaparse is False
 
@@ -106,3 +118,17 @@ async def test_metadata_write_failure_does_not_fail_the_job(env):
 
     assert "failed" not in env.statuses
     assert FakeQueue.added  # still handed off to chunking
+
+
+async def test_parse_failure_records_error_message(env, monkeypatch):
+    async def failing_parse(*_args, **_kwargs):
+        raise RuntimeError("layout engine crashed")
+
+    monkeypatch.setattr(parser_consumer.parsing_engine, "parse", failing_parse)
+
+    with pytest.raises(RuntimeError):
+        await parser_consumer.process_parsing_job(_job())
+
+    assert env.statuses[-1] == "failed"
+    assert env.error_message == "layout engine crashed"
+    assert not FakeQueue.added

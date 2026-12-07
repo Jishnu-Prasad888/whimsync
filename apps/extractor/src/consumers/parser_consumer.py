@@ -40,7 +40,7 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
 
     logger.info(
         f"Processing ingestion={ingestion_id} file={data.file_name} "
-        f"ext={ext} tier={tier} tenant={data.tenant_id}"
+        f"ext={ext} tier={tier} org={data.org_id} workspace={data.workspace_id}"
     )
 
     # 2. Update status in database to 'parsing'
@@ -65,9 +65,7 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                     downloaded_file,
                     out_dir=temp_dir / "converted",
                 )
-                converted_pdf_key = (
-                    f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}/converted.pdf"
-                )
+                converted_pdf_key = f"{data.storage_prefix}/converted.pdf"
                 storage_service.upload_file(
                     pdf_path,
                     converted_pdf_key,
@@ -93,14 +91,14 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                 tier=tier,
                 options=ParseOptions(
                     allow_llamaparse=scope_allowed(
-                        data.tenant_id, data.namespace, settings.LLAMAPARSE_DISABLED_SCOPES
+                        data.org_id, data.workspace_id, settings.LLAMAPARSE_DISABLED_SCOPES
                     ),
-                    cache_prefix=f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}",
+                    cache_prefix=data.storage_prefix,
                 ),
             )
 
             # 6. Upload parsed Markdown to MinIO
-            markdown_key = f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}/document.md"
+            markdown_key = f"{data.storage_prefix}/document.md"
             markdown_bytes = parsed_doc.markdown.encode("utf-8")
             storage_service.upload_bytes(
                 data=markdown_bytes,
@@ -133,17 +131,15 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
             chunking_queue = Queue(settings.CHUNKING_QUEUE, {"connection": settings.REDIS_URL})
             try:
                 chunking_payload = ChunkingJobData(
+                    org_id=data.org_id,
+                    workspace_id=data.workspace_id,
+                    source_id=data.source_id,
                     ingestion_id=ingestion_id,
                     source_type="text_file",
                     storage_key=markdown_key,
                     pdf_storage_key=converted_pdf_key or data.storage_key,
                     file_name=f"{Path(data.file_name).stem}.md",
                     file_extension=".md",
-                    tenant_id=data.tenant_id,
-                    namespace=data.namespace,
-                    user_id=data.user_id,
-                    entity_key=data.entity_key,
-                    session_id=data.session_id,
                 )
                 await chunking_queue.add(
                     "chunk",
@@ -162,7 +158,7 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
             f"Stage 2 parsing failed for ingestion {ingestion_id}: {e}\n{traceback.format_exc()}"
         )
         try:
-            await db_service.update_status(ingestion_id, "failed")
+            await db_service.mark_failed(ingestion_id, str(e) or type(e).__name__)
         except Exception as db_err:
             logger.error(f"Failed to set status to 'failed' in DB: {db_err}")
         raise

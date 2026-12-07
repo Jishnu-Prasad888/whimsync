@@ -17,7 +17,7 @@ The `apps/extractor` service is an asynchronous Python worker responsible for co
    - **`Max`**: Vision-dominant layout parsing. Dispatches all non-trivial pages to Gemini VLM.
 3. **Queue Plumbing:**
    - Consumes `document-parsing` from BullMQ (Redis) using the native Python `bullmq` package.
-   - Updates `ingestion_records` status in PostgreSQL (`parsing` -> `chunking`).
+   - Updates the `ingestions` row in PostgreSQL (`parsing`, then Markdown keys and `parse_metadata`; on failure `failed` with `error_message` and `completed_at`).
    - Produces job to `chunking` queue for Stage 3 (`apps/worker`).
 
 ---
@@ -44,7 +44,7 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `PARSE_MAX_PAID_PAGES` / `PARSE_MAX_CROPS` | Per-document cost guards (0 = off) | `0` |
 | `LLAMA_CLOUD_API_KEY` | LlamaParse key; unset disables the LlamaParse lane | unset |
 | `LLAMAPARSE_TIER` | LlamaParse tier | `cost_effective` |
-| `LLAMAPARSE_DISABLED_SCOPES` | `tenant` or `tenant/namespace` entries never sent to LlamaParse | empty |
+| `LLAMAPARSE_DISABLED_SCOPES` | `<org_id>` or `<org_id>/<workspace_id>` entries never sent to LlamaParse | empty |
 | `VLM_BATCH_MAX_CROPS` / `VLM_BATCH_TOKEN_BUDGET` | Images per Gemini request / image-token budget | `8` / `9000` |
 | `VLM_MEDIA_RESOLUTION_RASTER` / `_VECTOR` | Gemini media resolution for photos / diagrams | `medium` / `high` |
 | `IMAGE_*` | Written image filters, dedupe, and JPEG compression (see `src/config.py`) | — |

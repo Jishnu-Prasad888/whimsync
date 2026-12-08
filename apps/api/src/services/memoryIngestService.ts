@@ -18,11 +18,30 @@ import {
   chunkingQueue,
   documentParsingQueue,
 } from "../lib/queue";
+import {
+  discardUploads,
+  type ReleasedIngestion,
+  releaseIngestionArtifacts,
+} from "./storageCleanup";
 import { storageService } from "./storageService";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Source = typeof schema.sources.$inferSelect;
 type IngestionOperation = "create" | "append" | "replace";
+type ParsingTier = "balanced" | "max";
+
+interface ResolvedSource {
+  source: Source;
+  operation: IngestionOperation;
+  // Ingestions deleted by `replace`, whose storage artifacts are released after commit
+  released: ReleasedIngestion[];
+}
+
+/**
+ * The workspace parse-cache row chosen before the transaction disappeared
+ * (its ingestion was deleted) before the new ingestion could reference it.
+ */
+class ParseCacheGoneError extends Error {}
 
 /** Where an ingestion lands: an existing source, a custom ID, or a new source. */
 export interface SourceTarget {
@@ -69,8 +88,11 @@ export class MemoryIngestService {
   async ingestText(input: IngestTextInput): Promise<IngestTextResult> {
     const isFastPath = input.text.length <= FAST_PATH_CHAR_LIMIT;
 
-    const { scope, chunkId } = await db.transaction(async (tx) => {
-      const { source, operation } = await this.resolveSource(tx, input);
+    const { scope, chunkId, released } = await db.transaction(async (tx) => {
+      const { source, operation, released } = await this.resolveSource(
+        tx,
+        input,
+      );
 
       const [ingestion] = await tx
         .insert(schema.ingestions)
@@ -95,7 +117,7 @@ export class MemoryIngestService {
       };
 
       if (!isFastPath) {
-        return { scope, chunkId: undefined };
+        return { scope, chunkId: undefined, released };
       }
 
       const [chunk] = await tx
@@ -109,8 +131,10 @@ export class MemoryIngestService {
         })
         .returning({ id: schema.chunks.id });
 
-      return { scope, chunkId: chunk.id };
+      return { scope, chunkId: chunk.id, released };
     });
+
+    await releaseIngestionArtifacts(released);
 
     // Jobs are enqueued only after the rows they reference are committed
     if (chunkId) {
@@ -172,71 +196,19 @@ export class MemoryIngestService {
             ...input,
             title: input.files.length === 1 ? input.title : undefined,
           };
+      const tier: ParsingTier | null = isBinary
+        ? (input.tier ?? "balanced")
+        : null;
 
-      const prepared = await db.transaction(async (tx) => {
-        const { source, operation } = await this.resolveSource(tx, {
-          ...target,
-          title: target.title ?? file.name,
-        });
-
-        const duplicate = await this.findLiveIngestionByHash(
-          tx,
-          source.id,
-          fileHash,
-        );
-        if (duplicate) {
-          return { kind: "existing" as const, source, ingestionId: duplicate };
-        }
-
-        const cached = await this.findParseCache(
-          tx,
-          input.workspaceId,
-          fileHash,
-        );
-        const reuseParse = isBinary && Boolean(cached?.markdownStorageKey);
-
-        // Upload novel bytes; identical bytes in the workspace reuse the stored object
-        const ingestionId = crypto.randomUUID();
-        const rawStorageKey =
-          cached?.rawStorageKey ??
-          (await storageService.uploadFile(Buffer.from(buffer), file.name, {
-            orgId: input.orgId,
-            workspaceId: input.workspaceId,
-            ingestionId,
-          }));
-
-        await tx.insert(schema.ingestions).values({
-          id: ingestionId,
-          sourceId: source.id,
-          orgId: input.orgId,
-          workspaceId: input.workspaceId,
-          createdByUserId: input.userId,
-          operation,
-          sourceType: isBinary ? "binary_document" : "text_file",
-          fileName: file.name,
-          mimeType: isBinary
-            ? BINARY_EXTENSIONS[ext][0]
-            : file.type || "text/plain",
-          fileSizeBytes: file.size,
-          fileHash,
-          rawStorageKey,
-          convertedPdfStorageKey: reuseParse
-            ? cached?.convertedPdfStorageKey
-            : null,
-          markdownStorageKey: reuseParse ? cached?.markdownStorageKey : null,
-          parseMetadata: reuseParse
-            ? { ...(cached?.parseMetadata ?? {}), parseCacheHit: true }
-            : {},
-          parsingTier: isBinary ? (input.tier ?? "balanced") : null,
-        });
-
-        return {
-          kind: "new" as const,
-          source,
-          ingestionId,
-          rawStorageKey,
-          markdownStorageKey: reuseParse ? cached?.markdownStorageKey : null,
-        };
+      const prepared = await this.prepareFileIngestion({
+        input,
+        target,
+        file,
+        buffer,
+        fileHash,
+        ext,
+        isBinary,
+        tier,
       });
 
       sharedSourceId = sharedTarget ? prepared.source.id : undefined;
@@ -301,18 +273,167 @@ export class MemoryIngestService {
   }
 
   /**
+   * Resolves the source and inserts the ingestion row for one uploaded file.
+   *
+   * Object storage I/O never runs inside the database transaction: novel bytes
+   * are uploaded first (under a pre-generated ingestion ID) and discarded if
+   * the transaction does not commit. Reused parse-cache artifacts are locked
+   * (`FOR KEY SHARE`) inside the transaction, so a concurrent `replace` cannot
+   * delete their row, and then their objects, before this reference commits.
+   */
+  private async prepareFileIngestion(params: {
+    input: IngestFilesInput;
+    target: SourceTarget;
+    file: File;
+    buffer: ArrayBuffer;
+    fileHash: string;
+    ext: string;
+    isBinary: boolean;
+    tier: ParsingTier | null;
+  }) {
+    const { input, target, file, buffer, fileHash, ext, isBinary, tier } =
+      params;
+
+    // A second attempt only happens when the planned cache row vanished
+    for (let attempt = 0; ; attempt++) {
+      const ingestionId = crypto.randomUUID();
+      const plannedCache =
+        attempt === 0
+          ? await this.findParseCache(db, input.workspaceId, fileHash, tier)
+          : undefined;
+      const uploadedKey = plannedCache
+        ? undefined
+        : await storageService.uploadFile(Buffer.from(buffer), file.name, {
+            orgId: input.orgId,
+            workspaceId: input.workspaceId,
+            ingestionId,
+          });
+
+      let prepared:
+        | {
+            kind: "existing";
+            source: Source;
+            ingestionId: string;
+            released: ReleasedIngestion[];
+          }
+        | {
+            kind: "new";
+            source: Source;
+            ingestionId: string;
+            released: ReleasedIngestion[];
+            rawStorageKey: string;
+            markdownStorageKey: string | null;
+          };
+      try {
+        prepared = await db.transaction(async (tx) => {
+          const { source, operation, released } = await this.resolveSource(
+            tx,
+            target,
+            file.name,
+          );
+
+          const duplicate = await this.findLiveIngestionByHash(
+            tx,
+            source.id,
+            fileHash,
+          );
+          if (duplicate) {
+            return {
+              kind: "existing" as const,
+              source,
+              ingestionId: duplicate,
+              released,
+            };
+          }
+
+          const cached = uploadedKey
+            ? undefined
+            : await this.findParseCache(tx, input.workspaceId, fileHash, tier, {
+                lock: true,
+              });
+          const rawStorageKey = uploadedKey ?? cached?.rawStorageKey;
+          if (!rawStorageKey) {
+            throw new ParseCacheGoneError();
+          }
+          // Parsed artifacts are reused only when produced at the same tier
+          const reuseParse =
+            isBinary &&
+            Boolean(cached?.markdownStorageKey) &&
+            cached?.parsingTier === tier;
+
+          await tx.insert(schema.ingestions).values({
+            id: ingestionId,
+            sourceId: source.id,
+            orgId: input.orgId,
+            workspaceId: input.workspaceId,
+            createdByUserId: input.userId,
+            operation,
+            sourceType: isBinary ? "binary_document" : "text_file",
+            fileName: file.name,
+            mimeType: isBinary
+              ? BINARY_EXTENSIONS[ext][0]
+              : file.type || "text/plain",
+            fileSizeBytes: file.size,
+            fileHash,
+            rawStorageKey,
+            convertedPdfStorageKey: reuseParse
+              ? cached?.convertedPdfStorageKey
+              : null,
+            markdownStorageKey: reuseParse ? cached?.markdownStorageKey : null,
+            parseMetadata: reuseParse
+              ? { ...(cached?.parseMetadata ?? {}), parseCacheHit: true }
+              : {},
+            parsingTier: tier,
+          });
+
+          return {
+            kind: "new" as const,
+            source,
+            ingestionId,
+            released,
+            rawStorageKey,
+            markdownStorageKey: reuseParse
+              ? (cached?.markdownStorageKey ?? null)
+              : null,
+          };
+        });
+      } catch (err) {
+        if (uploadedKey) {
+          await discardUploads([uploadedKey]);
+        }
+        if (err instanceof ParseCacheGoneError && attempt === 0) {
+          continue;
+        }
+        throw err;
+      }
+
+      if (prepared.kind === "existing" && uploadedKey) {
+        await discardUploads([uploadedKey]);
+      }
+      await releaseIngestionArtifacts(prepared.released);
+      return prepared;
+    }
+  }
+
+  /**
    * Finds or creates the target source and decides the ingestion operation.
    * - `sourceId`: must exist in the workspace (404 otherwise).
    * - `customId`: reused when it exists, created otherwise.
    * - neither: a new source.
    * `replace` deletes the source's previous ingestions (cascading to chunks
-   * and evidence) and claims (cascading to their edges) before the new run.
+   * and evidence) and claims (cascading to their edges), and resets the
+   * source's metadata and summary, before the new run.
+   *
+   * `defaultTitle` (e.g. the uploaded file name) titles a new source and a
+   * replaced one; appends only change the title when `title` is given.
    */
   private async resolveSource(
     tx: Transaction,
     target: SourceTarget,
-  ): Promise<{ source: Source; operation: IngestionOperation }> {
+    defaultTitle?: string,
+  ): Promise<ResolvedSource> {
     let source: Source | undefined;
+    const newTitle = target.title ?? defaultTitle;
 
     if (target.sourceId) {
       [source] = await tx
@@ -331,14 +452,14 @@ export class MemoryIngestService {
     } else if (target.customId) {
       [source] = await tx
         .insert(schema.sources)
-        .values(newSourceValues(target))
+        .values(newSourceValues(target, newTitle))
         .onConflictDoNothing({
           target: [schema.sources.workspaceId, schema.sources.customId],
           where: sql`${schema.sources.customId} IS NOT NULL`,
         })
         .returning();
       if (source) {
-        return { source, operation: "create" };
+        return { source, operation: "create", released: [] };
       }
       [source] = await tx
         .select()
@@ -353,18 +474,37 @@ export class MemoryIngestService {
     } else {
       [source] = await tx
         .insert(schema.sources)
-        .values(newSourceValues(target))
+        .values(newSourceValues(target, newTitle))
         .returning();
-      return { source, operation: "create" };
+      return { source, operation: "create", released: [] };
     }
 
     if (target.mode === "replace") {
       await tx
         .delete(schema.memoryClaims)
         .where(eq(schema.memoryClaims.sourceId, source.id));
-      await tx
+      const released = await tx
         .delete(schema.ingestions)
-        .where(eq(schema.ingestions.sourceId, source.id));
+        .where(eq(schema.ingestions.sourceId, source.id))
+        .returning({
+          id: schema.ingestions.id,
+          orgId: schema.ingestions.orgId,
+          workspaceId: schema.ingestions.workspaceId,
+        });
+
+      // The new run replaces the source's content, so nothing derived from
+      // the old content survives
+      const [updated] = await tx
+        .update(schema.sources)
+        .set({
+          title: newTitle ?? source.title,
+          summary: null,
+          metadata: target.metadata ?? {},
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.sources.id, source.id))
+        .returning();
+      return { source: updated, operation: "replace", released };
     }
 
     const [updated] = await tx
@@ -381,7 +521,7 @@ export class MemoryIngestService {
       .where(eq(schema.sources.id, source.id))
       .returning();
 
-    return { source: updated, operation: target.mode };
+    return { source: updated, operation: "append", released: [] };
   }
 
   /** A non-failed ingestion of the same bytes in this source, if any. */
@@ -406,18 +546,23 @@ export class MemoryIngestService {
 
   /**
    * Latest non-failed ingestion of identical bytes in the workspace with a
-   * stored raw file, preferring one whose Markdown was already produced.
+   * stored raw file, preferring one whose Markdown was already produced at
+   * the requested parsing tier. With `lock`, the row is held `FOR KEY SHARE`
+   * until the transaction ends, so it cannot be deleted meanwhile.
    */
   private async findParseCache(
-    tx: Transaction,
+    executor: Database | Transaction,
     workspaceId: string,
     fileHash: string,
+    tier: ParsingTier | null,
+    options: { lock?: boolean } = {},
   ) {
-    const [row] = await tx
+    const query = executor
       .select({
         rawStorageKey: schema.ingestions.rawStorageKey,
         convertedPdfStorageKey: schema.ingestions.convertedPdfStorageKey,
         markdownStorageKey: schema.ingestions.markdownStorageKey,
+        parsingTier: schema.ingestions.parsingTier,
         parseMetadata: schema.ingestions.parseMetadata,
       })
       .from(schema.ingestions)
@@ -430,21 +575,22 @@ export class MemoryIngestService {
         ),
       )
       .orderBy(
-        sql`${schema.ingestions.markdownStorageKey} IS NULL`,
+        sql`${schema.ingestions.markdownStorageKey} IS NULL OR ${schema.ingestions.parsingTier} IS DISTINCT FROM ${tier}`,
         desc(schema.ingestions.createdAt),
       )
       .limit(1);
+    const [row] = await (options.lock ? query.for("key share") : query);
     return row;
   }
 }
 
-function newSourceValues(target: SourceTarget) {
+function newSourceValues(target: SourceTarget, title: string | undefined) {
   return {
     orgId: target.orgId,
     workspaceId: target.workspaceId,
     customId: target.customId ?? null,
     createdByUserId: target.userId,
-    title: target.title ?? null,
+    title: title ?? null,
     metadata: target.metadata ?? {},
   };
 }

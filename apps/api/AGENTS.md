@@ -70,8 +70,11 @@ Every authenticated route must apply the proper guard chain:
 - **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts`, currently 1500 chars): Insert one `chunks` row (`chunkIndex = 0`, ingestion status `indexing`) and enqueue to `CHUNK_EXTRACTION_QUEUE`.
 - **Plain Text > `FAST_PATH_CHAR_LIMIT`**: Insert the ingestion (`queued`) and enqueue to `CHUNKING_QUEUE`.
 - **Uploaded Files:** Compute SHA-256. Bytes already in the target source return `existing`. Bytes elsewhere in the workspace reuse the stored raw file and, for binary documents, the parsed Markdown (Stage 2 parse cache via `ingestions_ws_file_hash_cache_idx`). Otherwise upload to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
+  - Never await object storage inside `db.transaction`: upload first, and discard the object (`discardUploads`) if the transaction does not commit. Reused cache rows are read `FOR KEY SHARE` inside the transaction.
+  - Parsed Markdown is reused only when it was produced at the requested `parsingTier`.
   - Binary documents (`.pdf`, `.docx`, `.pptx`) -> enqueue to `DOCUMENT_PARSING_QUEUE`.
   - Code & text files -> enqueue directly to `CHUNKING_QUEUE`.
+- **Replace:** `mode: "replace"` deletes the source's ingestions and claims, resets `metadata` (to the request's) and `summary`, and after commit releases the deleted ingestions' storage artifacts that no remaining ingestion references (`releaseIngestionArtifacts`). A file name titles only new or replaced sources; appends change the title only when `title` is given.
 - Always return `202 Accepted` immediately with the `ingestionId`.
 
 ---

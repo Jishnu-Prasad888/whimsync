@@ -97,6 +97,21 @@ export class StorageService {
     return keys;
   }
 
+  /**
+   * Streams every object under `prefix` (recursively, in key order) with its
+   * last-modified time, without loading the whole listing into memory.
+   */
+  async *listObjects(
+    prefix: string,
+  ): AsyncGenerator<{ key: string; lastModified: Date }> {
+    const stream = this.client.listObjectsV2(this.bucket, prefix, true);
+    for await (const item of stream) {
+      if (item.name) {
+        yield { key: item.name, lastModified: item.lastModified };
+      }
+    }
+  }
+
   /** Deletes objects by key. Missing keys are not an error. */
   async deleteObjects(keys: string[]): Promise<void> {
     if (keys.length > 0) {

@@ -102,7 +102,7 @@ Edges (`memory_relationships`, `entity_relationships`) and chunk/claim reference
 
 ### Sources & Ingestions
 - A **source** has an immutable `id` and an optional per-workspace `custom_id` (e.g. `chat_session_1`, `customer:123`), a `title`, a `summary` and source-level `metadata` that is copied onto every claim extracted from it.
-- Every API call creates one **ingestion** row: a `create`, `append` or `replace` run against a source. `replace` deletes the source's earlier ingestions and claims first.
+- Every API call creates one **ingestion** row: a `create`, `append` or `replace` run against a source. `replace` deletes the source's earlier ingestions and claims, resets its `metadata` and `summary`, and after commit deletes the old ingestions' storage objects that no remaining ingestion still references (the parse cache shares objects).
 
 ### Roles & Workspace Permissions
 - **Org roles (`org_role`):** `owner` (exactly one per org), `admin`, `member`. Owners and admins bypass workspace permission checks.
@@ -221,7 +221,7 @@ erDiagram
 5. **`workspace_permissions`:** Member grants (`workspace_id`, `org_id`, `user_id`, `role: workspace_role`, `granted_by`).
 6. **`sources`:** Persistent containers (`custom_id`, `created_by_user_id`, `title`, `summary`, `metadata`).
 7. **`ingestions`:** One `create` / `append` / `replace` run of a source (`operation`, `source_type`, `raw_text`, file metadata and `file_hash`, storage keys, `status: ingestion_status`, `dreaming`, `parsing_tier`, `parse_metadata`, `error_message`, chunk counters, `completed_at`).
-8. **`chunks`:** Raw, immutable input text chunks (`ingestion_id`, `source_id`, `chunk_index`, non-null monotonic offsets, `heading_path`, `status: chunk_status`).
+8. **`chunks`:** Raw, immutable input text chunks (`ingestion_id`, `source_id`, `chunk_index`, non-null monotonic offsets, `offsets_approximate` when the span was estimated, `heading_path`, `status: chunk_status`).
 9. **`memory_claims`:** Atomic statements owned by a source (`content`, `kind: claim_kind`, `status: claim_status`, `confidence`, `categories`, `content_hash`, `metadata`, inline `embedding vector(768)`, `occurred_at`, `recorded_at`). Indexed for scoped listing, per-source dedup, metadata (`GIN jsonb_path_ops`), full-text (`GIN to_tsvector`) and vector search (partial HNSW).
 10. **`memory_relationships`:** Bitemporal edges between claims of one workspace (`relation: memory_relation`, `confidence`, `reason`); duplicate active edges are rejected by a partial unique index.
 11. **`evidence`:** Character offset and bounding-box citations into chunks (`claim_id`, `chunk_id`, `start_offset`, `end_offset`, `excerpt`, `bboxes`, `confidence`).

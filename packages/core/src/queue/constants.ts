@@ -1,6 +1,6 @@
 export const DOCUMENT_PARSING_QUEUE = "document-parsing";
 export const CHUNKING_QUEUE = "chunking";
-export const EPISODE_EXTRACTION_QUEUE = "episode-extraction";
+export const CHUNK_EXTRACTION_QUEUE = "chunk-extraction";
 export const CITATION_BBOX_QUEUE = "citation-bbox";
 
 export const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB

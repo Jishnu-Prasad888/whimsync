@@ -2,17 +2,28 @@ import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
 
 import type { ClerkUserIdentity, User } from "../types";
+import { tenantService } from "./tenantService";
+
+/** Emails are stored lowercase; uniqueness is enforced on lower(email). */
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
 
 export class UserService {
   /**
    * Atomic opportunistic synchronization and provisioning (`findOrProvisionUser`).
-   * Guaranteed invariant: Every authenticated Clerk user in WhimSync exists in `users`
-   * and has a personal `org` (`owner`), `"default"` namespace, and full permissions.
+   * Guaranteed invariant: Every authenticated user in WhimSync exists in `users`
+   * and owns a personal `org` with a default workspace.
    */
   async findOrProvisionUser(clerkUser: ClerkUserIdentity): Promise<User> {
     if (!clerkUser.id) {
       throw new Error("Missing Clerk user ID");
     }
+
+    const email =
+      clerkUser.email !== undefined
+        ? normalizeEmail(clerkUser.email)
+        : undefined;
 
     // Fast primary key lookup
     const [existing] = await db
@@ -24,20 +35,19 @@ export class UserService {
     if (existing) {
       // Opportunistic sync if profile fields have changed
       const needsUpdate =
-        (clerkUser.email !== undefined && clerkUser.email !== existing.email) ||
+        (email !== undefined && email !== existing.email) ||
         (clerkUser.name !== undefined && clerkUser.name !== existing.name) ||
-        (clerkUser.image !== undefined && clerkUser.image !== existing.image);
+        (clerkUser.image !== undefined &&
+          clerkUser.image !== existing.avatarUrl);
 
       if (needsUpdate) {
         const [updated] = await db
           .update(schema.users)
           .set({
-            ...(clerkUser.email !== undefined
-              ? { email: clerkUser.email }
-              : {}),
+            ...(email !== undefined ? { email } : {}),
             ...(clerkUser.name !== undefined ? { name: clerkUser.name } : {}),
             ...(clerkUser.image !== undefined
-              ? { image: clerkUser.image }
+              ? { avatarUrl: clerkUser.image }
               : {}),
             updatedAt: new Date(),
           })
@@ -62,49 +72,19 @@ export class UserService {
         return txExisting;
       }
 
-      const email = clerkUser.email || `${clerkUser.id}@clerk.local`;
-      const name = clerkUser.name || "WhimSync User";
-      const image = clerkUser.image || null;
-
-      // Insert User
       const [newUser] = await tx
         .insert(schema.users)
         .values({
           id: clerkUser.id,
-          email,
-          name,
-          image,
+          email: email || `${clerkUser.id.toLowerCase()}@clerk.local`,
+          name: clerkUser.name || "WhimSync User",
+          avatarUrl: clerkUser.image || null,
         })
         .returning();
 
-      // Create Personal Org
+      // Personal org, owner membership and default workspace
       const orgName = clerkUser.name ? `${clerkUser.name}'s Org` : "My Org";
-      const [newOrg] = await tx
-        .insert(schema.orgs)
-        .values({ name: orgName })
-        .returning();
-
-      // Create Owner Membership
-      await tx.insert(schema.orgMemberships).values({
-        orgId: newOrg.id,
-        userId: newUser.id,
-        role: "owner",
-      });
-
-      // Create Default Namespace
-      await tx.insert(schema.namespaces).values({
-        orgId: newOrg.id,
-        name: "default",
-      });
-
-      // Grant Namespace Permissions
-      await tx.insert(schema.namespacePermissions).values({
-        orgId: newOrg.id,
-        namespace: "default",
-        userId: newUser.id,
-        canRead: true,
-        canWrite: true,
-      });
+      await tenantService.provisionOrg(tx, newUser.id, orgName);
 
       return newUser;
     });

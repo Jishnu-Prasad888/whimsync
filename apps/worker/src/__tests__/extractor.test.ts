@@ -15,6 +15,7 @@ mock.module("../services/llmService", () => {
               kind: "preference",
               confidence: 1.0,
               categories: ["tech", "backend"],
+              occurredAt: "2026-03-01",
             },
           ],
           memoryRelationships: [],
@@ -45,106 +46,60 @@ mock.module("../services/embeddingService", () => {
   };
 });
 
-import type { EpisodeExtractionJobData } from "@whimsync/core";
-import { and, db, eq, schema } from "@whimsync/db";
-import { extractEpisodeClaims } from "../cognitive/extractor";
-import { cleanupWorkerTestEpisodes } from "./testUtils";
+import { db, eq, schema } from "@whimsync/db";
+import { extractChunkClaims } from "../cognitive/extractor";
+import {
+  cleanupWorkerScopes,
+  seedChunk,
+  seedWorkerScope,
+  type WorkerTestScope,
+} from "./testUtils";
 
-const testUserId = `worker-test-user-${crypto.randomUUID()}`;
-const testTenantId = `org_extractor_test_${crypto.randomUUID().slice(0, 8)}`;
+const TEXT =
+  "User prefers using Bun and TypeScript for high-performance backend systems.";
+let scope: WorkerTestScope;
 
-describe("Single-Call LLM Extraction Engine (`extractEpisodeClaims`)", () => {
+describe("Single-Call LLM Extraction Engine (`extractChunkClaims`)", () => {
   beforeAll(async () => {
-    await cleanupWorkerTestEpisodes([testUserId]);
+    await cleanupWorkerScopes();
+    scope = await seedWorkerScope({ team: "platform" });
   });
 
   afterAll(async () => {
-    await cleanupWorkerTestEpisodes([testUserId]);
+    await cleanupWorkerScopes([scope]);
   });
 
-  test("extracts claims, buffers in `pending_review` status, and stores 768-dim embedding in `vectors`", async () => {
-    const episodeId = crypto.randomUUID();
+  test("extracts claims and buffers them as `pending_review` rows with inline 768-dim embeddings and source metadata", async () => {
+    const jobData = await seedChunk(scope, TEXT);
 
-    // 1. Insert test episode row directly into Postgres
-    await db.insert(schema.episodes).values({
-      id: episodeId,
-      rawText:
-        "User prefers using Bun and TypeScript for high-performance backend systems.",
-      userId: testUserId,
-      sessionId: "session-extractor-test",
-    });
+    const payload = await extractChunkClaims(jobData);
 
-    const jobData: EpisodeExtractionJobData = {
-      episodeId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      entityKey: null,
-      sessionId: "session-extractor-test",
-      rawText:
-        "User prefers using Bun and TypeScript for high-performance backend systems.",
-      chunkIndex: 0,
-      chunkStartOffset: 0,
-      chunkEndOffset: 76,
-    };
-
-    // 2. Invoke extractEpisodeClaims directly
-    const payload = await extractEpisodeClaims(jobData);
-
-    // 3. Verify returned payload contract
-    expect(payload.episodeId).toBe(episodeId);
-    expect(payload.extractedClaims.length).toBeGreaterThanOrEqual(1);
+    // Returned payload contract
+    expect(payload.chunkId).toBe(jobData.chunkId);
+    expect(payload.sourceMetadata).toEqual({ team: "platform" });
+    expect(payload.extractedClaims.length).toBe(1);
     expect(payload.extractedClaims[0].embedding.length).toBe(768);
 
-    // 4. Verify durable `pending_review` buffer in Postgres
-    const pendingClaims = await db
+    // Durable `pending_review` buffer in Postgres
+    const [claim] = await db
       .select()
       .from(schema.memoryClaims)
-      .where(
-        and(
-          eq(schema.memoryClaims.tenantId, testTenantId),
-          eq(schema.memoryClaims.userId, testUserId),
-          eq(schema.memoryClaims.status, "pending_review"),
-        ),
-      );
+      .where(eq(schema.memoryClaims.id, payload.extractedClaims[0].id));
 
-    expect(pendingClaims.length).toBeGreaterThanOrEqual(1);
-    expect(pendingClaims[0].status).toBe("pending_review");
-    expect(pendingClaims[0].id).toBe(payload.extractedClaims[0].id);
-
-    // 5. Verify vector row existence
-    const vectorRows = await db
-      .select()
-      .from(schema.vectors)
-      .where(
-        and(
-          eq(schema.vectors.entityId, pendingClaims[0].id),
-          eq(schema.vectors.entityType, "memory_claim"),
-        ),
-      );
-
-    expect(vectorRows.length).toBe(1);
-    expect(vectorRows[0].entityId).toBe(pendingClaims[0].id);
+    expect(claim.status).toBe("pending_review");
+    expect(claim.sourceId).toBe(scope.sourceId);
+    expect(claim.workspaceId).toBe(scope.workspaceId);
+    expect(claim.metadata).toEqual({ team: "platform" });
+    expect(claim.embedding?.length).toBe(768);
+    expect(claim.occurredAt?.toISOString()).toBe("2026-03-01T00:00:00.000Z");
   }, 30000);
 
-  test("throws descriptive error when episode ID does not exist in Postgres", async () => {
-    const nonExistentEpisodeId = crypto.randomUUID();
+  test("throws a descriptive error when the chunk does not exist in the workspace", async () => {
+    const jobData = await seedChunk(scope, "Missing chunk test.");
+    const missingChunkId = crypto.randomUUID();
 
-    const jobData: EpisodeExtractionJobData = {
-      episodeId: nonExistentEpisodeId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      entityKey: null,
-      sessionId: null,
-      rawText: "Missing episode test.",
-      chunkIndex: 0,
-      chunkStartOffset: 0,
-      chunkEndOffset: 21,
-    };
-
-    await expect(extractEpisodeClaims(jobData)).rejects.toThrow(
-      `Episode not found in Postgres: ${nonExistentEpisodeId}`,
-    );
+    await expect(
+      extractChunkClaims({ ...jobData, chunkId: missingChunkId }),
+    ).rejects.toThrow(`Chunk not found in Postgres: ${missingChunkId}`);
   });
 });

@@ -1,0 +1,529 @@
+Project whimsync {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Whimsync PostgreSQL 16 + pgvector database schema (DBML design).
+    Requires pgvector extension: CREATE EXTENSION IF NOT EXISTS vector;
+
+    Redesign status:
+    - Section 1 (Auth & Multi-Tenancy): Workspaces, workspace_permissions, enum roles, and strict same-org composite FKs.
+    - Section 2 (Sources & Ingestions): Persistent sources (custom_id append target) + per-run ingestions with parse-cache reuse.
+    - Section 3 (Memory & Evidence): Scoped chunks, memory_claims (inline embedding + FTS + metadata GIN), memory_relationships, and evidence.
+    - Section 4 (Entity Knowledge Graph & Vectors): Normalized canonical entities + same-workspace entity_relationships (context/reason, object XOR checks) + inline HNSW embeddings replacing polymorphic vectors.
+  '''
+}
+
+// ==========================================
+// Enums
+// ==========================================
+
+Enum org_role {
+  owner
+  admin
+  member
+}
+
+Enum workspace_role {
+  viewer
+  editor
+  admin
+}
+
+Enum ingestion_operation {
+  create
+  append
+  replace
+}
+
+Enum source_type {
+  binary_document
+  text_file
+  inline_text
+}
+
+Enum parsing_tier {
+  balanced
+  max
+}
+
+Enum dreaming_mode {
+  dynamic
+  instant
+}
+
+Enum ingestion_status {
+  queued
+  parsing
+  chunking
+  indexing
+  completed
+  failed
+}
+
+Enum chunk_status {
+  pending
+  completed
+  failed
+}
+
+Enum claim_kind {
+  fact
+  preference
+  decision
+  goal
+}
+
+Enum claim_status {
+  pending_review
+  active
+  superseded
+  deleted
+}
+
+Enum memory_relation {
+  UPDATES
+  EXTENDS
+  SUPPORTS
+  CONTRADICTS
+  DERIVES
+  MENTIONS
+}
+
+// ==========================================
+// 1. Auth & Multi-Tenancy (Redesigned)
+// ==========================================
+
+Table users {
+  id text [pk, not null, note: 'External auth user ID (Clerk ID in hosted mode; local/OIDC ID in self-hosted mode)']
+  email text [not null, unique, note: 'Store lowercase; enforce case-insensitive uniqueness via citext or UNIQUE INDEX ON (lower(email))']
+  name text
+  avatar_url text [note: 'Renamed from image for format clarity']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'Authenticated dashboard/API user profiles (provider-agnostic for hosted Clerk or self-hosted auth).'
+}
+
+Table orgs {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  name text [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'Tenant organization boundary. Identified uniquely by uuid PK (avoids slug collision on auto-created orgs).'
+}
+
+Table org_memberships {
+  org_id uuid [not null]
+  user_id text [not null]
+  role org_role [not null, default: 'member']
+  joined_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (org_id, user_id) [pk, name: 'org_memberships_pkey']
+    user_id [type: btree, name: 'org_memberships_user_id_idx']
+  }
+
+  Note: '''
+    Organization user memberships. PK (org_id, user_id) already indexes org_id lookups.
+    Recommended PostgreSQL partial unique index:
+    CREATE UNIQUE INDEX org_memberships_single_owner_idx ON org_memberships (org_id) WHERE role = 'owner';
+  '''
+}
+
+Table workspaces {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  slug text [not null, note: "API-safe identifier unique within org (e.g., 'default', 'engineering')"]
+  name text [not null, note: 'Editable display name']
+  description text
+  is_default boolean [not null, default: false]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (org_id, slug) [unique, type: btree, name: 'workspaces_org_id_slug_key']
+    (id, org_id) [unique, type: btree, name: 'workspaces_id_org_id_key', note: 'Supports composite FKs guaranteeing same-org child isolation']
+  }
+
+  Note: '''
+    Workspaces (renamed from namespaces) scoped to an org. (org_id, slug) already covers org_id prefix queries.
+    Recommended PostgreSQL partial unique index:
+    CREATE UNIQUE INDEX workspaces_single_default_idx ON workspaces (org_id) WHERE is_default = true;
+  '''
+}
+
+Table workspace_permissions {
+  workspace_id uuid [not null]
+  org_id uuid [not null, note: 'Shared org boundary for composite FK enforcement']
+  user_id text [not null]
+  role workspace_role [not null, default: 'viewer']
+  granted_by text [note: 'Nullable FK -> users.id (null when system auto-provisioned)']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (workspace_id, user_id) [pk, name: 'workspace_permissions_pkey']
+    (org_id, user_id) [type: btree, name: 'workspace_permissions_org_user_idx']
+    user_id [type: btree, name: 'workspace_permissions_user_id_idx']
+    granted_by [type: btree, name: 'workspace_permissions_granted_by_idx']
+  }
+
+  Note: 'Per-member workspace access. Org owners and admins bypass explicit permission rows in application middleware.'
+}
+
+// ==========================================
+// 2. Sources & Ingestion Pipeline (Redesigned)
+// ==========================================
+
+Table sources {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  custom_id text [note: "Optional caller-supplied ID unique within workspace (e.g., 'chat_session_1', 'customer:123')"]
+  created_by_user_id text [note: 'Nullable FK -> users.id (null for API-key/headless jobs or deleted users)']
+
+  title text
+  summary text [note: 'Summarizes the whole source across appends']
+  metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Source-level metadata; merged onto extracted memory_claims.metadata']
+
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (id, workspace_id) [unique, type: btree, name: 'sources_id_ws_key', note: 'Supports same-workspace composite FKs from ingestions, chunks, and memory_claims']
+    (org_id, workspace_id, updated_at) [type: btree, name: 'sources_scope_updated_idx']
+    created_by_user_id [type: btree, name: 'sources_created_by_idx']
+    metadata [name: 'sources_metadata_gin_idx', note: 'PostgreSQL GIN index: USING gin (metadata jsonb_path_ops)']
+  }
+
+  Note: '''
+    Persistent logical container/thread within a workspace (files, notes, or ongoing chat sessions).
+    Re-ingesting with the same id or (workspace_id, custom_id) appends or replaces content on this source.
+    Deleting a source cascades to all its ingestions, chunks, memory_claims, and evidence.
+    Recommended PostgreSQL partial unique index:
+    CREATE UNIQUE INDEX sources_ws_custom_id_idx ON sources (workspace_id, custom_id) WHERE custom_id IS NOT NULL;
+  '''
+}
+
+Table ingestions {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  source_id uuid [not null]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  created_by_user_id text [note: 'Nullable FK -> users.id (null for API-key/headless jobs or deleted users)']
+
+  operation ingestion_operation [not null, default: 'create', note: 'create | append | replace']
+  source_type source_type [not null]
+  raw_text text [note: 'Populated only when source_type = inline_text']
+
+  // File & deduplication metadata (null when source_type = inline_text)
+  file_name text [note: 'Original uploaded filename (e.g. Q3-report.pdf)']
+  mime_type text [note: 'Validated MIME type (e.g. application/pdf, text/markdown)']
+  file_size_bytes bigint [note: 'Uploaded byte size']
+  file_hash text [note: 'SHA-256 hex digest of raw uploaded file bytes']
+
+  // Object storage artifact keys (S3 / MinIO)
+  raw_storage_key text [note: 'Original uploaded file key in S3/MinIO']
+  converted_pdf_storage_key text [note: 'Normalized PDF key if converted from Office (.docx/.pptx/.xlsx)']
+  markdown_storage_key text [note: 'Parsed Markdown key generated by Stage 2 layout parser']
+
+  // Processing & telemetry
+  status ingestion_status [not null, default: 'queued']
+  dreaming dreaming_mode [not null, default: 'dynamic', note: 'Processing mode: dynamic | instant']
+  parsing_tier parsing_tier [note: 'Parser tier for binary_document (balanced | max); null for text/inline']
+  parse_metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Internal parser telemetry (pages per engine, figures described, cost-guard flags)']
+  error_message text [note: 'Failure reason recorded when status = failed']
+
+  total_chunks integer [not null, default: 0]
+  processed_chunks integer [not null, default: 0]
+  failed_chunks integer [not null, default: 0]
+
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  completed_at timestamptz [note: 'Timestamp when ingestion reached completed or failed']
+
+  Indexes {
+    (id, source_id) [unique, type: btree, name: 'ingestions_id_source_key', note: 'Guarantees chunks belong to the same source as their ingestion']
+    (source_id, created_at) [type: btree, name: 'ingestions_source_created_idx']
+    (org_id, workspace_id, status, created_at) [type: btree, name: 'ingestions_scope_status_created_idx']
+    (workspace_id, file_hash) [type: btree, name: 'ingestions_ws_file_hash_cache_idx', note: 'Non-unique lookup for S3/MinIO Stage 2 parse-cache reuse across sources']
+    created_by_user_id [type: btree, name: 'ingestions_created_by_idx']
+  }
+
+  Note: '''
+    Individual ingestion, append, or replace runs belonging to a source.
+    Recommended PostgreSQL partial unique index (prevents duplicate upload within the same source while allowing retries on failed runs):
+    CREATE UNIQUE INDEX ingestions_source_file_hash_idx ON ingestions (source_id, file_hash) WHERE file_hash IS NOT NULL AND status <> 'failed';
+    Recommended CHECK constraints:
+    - total_chunks >= 0 AND processed_chunks >= 0 AND failed_chunks >= 0
+    - (source_type = 'inline_text' AND raw_text IS NOT NULL AND raw_storage_key IS NULL) OR (source_type IN ('binary_document', 'text_file') AND raw_storage_key IS NOT NULL AND raw_text IS NULL)
+  '''
+}
+
+// ==========================================
+// 3. Memory Graph & Evidence (Redesigned)
+// ==========================================
+
+Table chunks {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  source_id uuid [not null]
+  ingestion_id uuid [not null, note: 'Always populated (including 1500-char fast-path)']
+
+  chunk_index integer [not null]
+  chunk_start_offset integer [not null, default: 0]
+  chunk_end_offset integer [not null]
+  offsets_approximate boolean [not null, default: false, note: 'True when the chunker estimated the span because the exact text was not found in the source']
+  raw_text text [not null]
+  heading_path text
+  status chunk_status [not null, default: 'pending']
+  error_message text
+
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (ingestion_id, chunk_index) [unique, type: btree, name: 'chunks_ingestion_chunk_key']
+    (source_id, created_at) [type: btree, name: 'chunks_source_created_idx']
+    (org_id, workspace_id, status) [type: btree, name: 'chunks_scope_status_idx']
+  }
+
+  Note: '''
+    Raw, immutable input text chunks (formerly episodes) per ingestion run with monotonic character offsets.
+    Recommended CHECK constraint:
+    - chunk_index >= 0 AND chunk_start_offset >= 0 AND chunk_end_offset >= chunk_start_offset
+  '''
+}
+
+Table memory_claims {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  source_id uuid [not null, note: 'Owning source; deleting a source cascades and removes all its claims']
+
+  content text [not null]
+  kind claim_kind [not null]
+  status claim_status [not null, default: 'pending_review']
+  confidence real [not null, default: 1.0]
+  categories text[]
+  content_hash text [not null]
+  metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Propagated from sources.metadata for join-free retrieval filtering']
+  embedding vector(768) [note: '768-dim Gemini embedding stored inline (auto-TOASTed in Postgres; replaces polymorphic vectors table)']
+
+  occurred_at timestamptz [note: 'Real-world occurrence timestamp']
+  recorded_at timestamptz [not null, default: `now()`, note: 'System ingestion timestamp']
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (id, workspace_id) [unique, type: btree, name: 'memory_claims_id_ws_key', note: 'Supports same-workspace composite FKs in memory_relationships and entity_relationships']
+    (org_id, workspace_id, status, recorded_at) [type: btree, name: 'memory_claims_scope_status_recorded_idx']
+    source_id [type: btree, name: 'memory_claims_source_idx']
+    (source_id, content_hash) [type: btree, name: 'memory_claims_source_hash_idx', note: "Recommended partial index: WHERE status = 'active' (per-source claim dedup)"]
+    metadata [name: 'memory_claims_metadata_gin_idx', note: 'PostgreSQL GIN index: USING gin (metadata jsonb_path_ops)']
+    content [name: 'memory_claims_content_fts_idx', note: "PostgreSQL FTS GIN index: USING gin (to_tsvector('english', content))"]
+    embedding [name: 'memory_claims_embedding_hnsw_idx', note: "pgvector partial HNSW index: USING hnsw (embedding vector_cosine_ops) WHERE status = 'active' AND embedding IS NOT NULL"]
+  }
+
+  Note: '''
+    Extracted atomic facts, preferences, decisions, and goals scoped to an owning source.
+    Recommended CHECK constraint: confidence >= 0.0 AND confidence <= 1.0
+  '''
+}
+
+Table memory_relationships {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  source_claim_id uuid [not null]
+  target_claim_id uuid [not null]
+  relation memory_relation [not null]
+  confidence real [not null, default: 1.0]
+  reason text
+
+  valid_at timestamptz [note: 'Bitemporal event time start']
+  invalid_at timestamptz [note: 'Bitemporal event time end']
+  tx_created_at timestamptz [not null, default: `now()`, note: 'Bitemporal transaction time start']
+  tx_expired_at timestamptz [note: 'Bitemporal transaction time end']
+
+  Indexes {
+    source_claim_id [type: btree, name: 'memory_rel_source_idx']
+    target_claim_id [type: btree, name: 'memory_rel_target_idx']
+    (org_id, workspace_id, relation) [type: btree, name: 'memory_rel_scope_relation_idx']
+  }
+
+  Note: '''
+    Bitemporal semantic edges between memory claims within the same workspace.
+    Recommended PostgreSQL partial unique index (prevents duplicate active edges while keeping FK cascade fast on source_claim_id):
+    CREATE UNIQUE INDEX memory_rel_active_pair_idx ON memory_relationships (source_claim_id, target_claim_id, relation) WHERE tx_expired_at IS NULL;
+    Recommended CHECK constraints:
+    - source_claim_id <> target_claim_id
+    - confidence >= 0.0 AND confidence <= 1.0
+    - invalid_at IS NULL OR valid_at IS NULL OR invalid_at >= valid_at
+    - tx_expired_at IS NULL OR tx_expired_at >= tx_created_at
+  '''
+}
+
+Table evidence {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  claim_id uuid [not null]
+  chunk_id uuid [not null]
+  start_offset integer
+  end_offset integer
+  excerpt text [not null]
+  bboxes jsonb [note: 'BoundingBox[] | null: [{ page, l, t, r, b }]']
+  confidence real [not null, default: 1.0]
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    claim_id [type: btree, name: 'evidence_claim_id_idx']
+    chunk_id [type: btree, name: 'evidence_chunk_id_idx']
+  }
+
+  Note: '''
+    Authoritative character offset and bounding-box citations linking claims to source chunks.
+    Recommended CHECK constraints:
+    - confidence >= 0.0 AND confidence <= 1.0
+    - (start_offset IS NULL AND end_offset IS NULL) OR (start_offset >= 0 AND end_offset >= start_offset)
+  '''
+}
+
+// ==========================================
+// 4. Entity Knowledge Graph (Redesigned)
+// ==========================================
+
+Table entities {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+
+  canonical_name text [not null, note: "Standard display name (e.g., 'PostgreSQL')"]
+  normalized_name text [not null, note: "Lowercased/trimmed key for case-insensitive deduplication (e.g., 'postgresql')"]
+  type text [not null, default: 'concept', note: "Open-ended entity category (e.g., 'person' | 'organization' | 'project' | 'tool' | 'concept')"]
+  aliases text[] [not null, default: `'{}'`, note: "Alternative surface forms/nicknames (e.g., ['Postgres', 'PG 16'])"]
+  embedding vector(768) [note: 'Optional 768-dim Gemini embedding for semantic entity matching']
+
+  first_seen_at timestamptz [not null, default: `now()`]
+  last_seen_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (id, workspace_id) [unique, type: btree, name: 'entities_id_ws_key', note: 'Supports same-workspace composite FKs in entity_relationships']
+    (workspace_id, normalized_name) [unique, type: btree, name: 'entities_ws_norm_name_key']
+    (org_id, workspace_id, type) [type: btree, name: 'entities_scope_type_idx']
+    aliases [name: 'entities_aliases_gin_idx', note: 'PostgreSQL GIN index: USING gin (aliases)']
+    embedding [name: 'entities_embedding_hnsw_idx', note: 'pgvector partial HNSW index: USING hnsw (embedding vector_cosine_ops) WHERE embedding IS NOT NULL']
+  }
+
+  Note: 'Canonical semantic entities deduplicated case-insensitively per (workspace_id, normalized_name).'
+}
+
+Table entity_relationships {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  subject_entity_id uuid [not null]
+  predicate text [not null, note: "Strict snake_case verb/relation (e.g., 'works_at', 'moved_to', 'has_contact_number')"]
+  object_entity_id uuid [note: 'Target entity UUID when object is a graph entity (mutually exclusive with object_literal)']
+  object_literal text [note: 'Target scalar string when object is a literal value (e.g., "2026", "+1-555-0100")']
+  context text [note: "Domain/context where relation applies (e.g., 'engineering', 'personal')"]
+  reason text [note: 'Justification for why this quintuplet was extracted']
+  source_claim_id uuid [not null]
+  confidence real [not null, default: 1.0]
+
+  valid_at timestamptz [note: 'Bitemporal event time start']
+  invalid_at timestamptz [note: 'Bitemporal event time end']
+  tx_created_at timestamptz [not null, default: `now()`, note: 'Bitemporal transaction time start']
+  tx_expired_at timestamptz [note: 'Bitemporal transaction time end']
+
+  Indexes {
+    (workspace_id, subject_entity_id, predicate) [type: btree, name: 'entity_rel_ws_subject_pred_idx']
+    (workspace_id, object_entity_id) [type: btree, name: 'entity_rel_ws_object_idx']
+    source_claim_id [type: btree, name: 'entity_rel_source_claim_idx']
+    (org_id, workspace_id) [type: btree, name: 'entity_rel_scope_idx']
+  }
+
+  Note: '''
+    Bitemporal subject-predicate-object-context quintuplets grounded in a source memory claim.
+    Recommended CHECK constraints:
+    - (object_entity_id IS NOT NULL) <> (object_literal IS NOT NULL)
+    - subject_entity_id IS DISTINCT FROM object_entity_id
+    - confidence >= 0.0 AND confidence <= 1.0
+    - invalid_at IS NULL OR valid_at IS NULL OR invalid_at >= valid_at
+    - tx_expired_at IS NULL OR tx_expired_at >= tx_created_at
+  '''
+}
+
+// ==========================================
+// Table Groups
+// ==========================================
+
+TableGroup "Auth & Multi-Tenancy" [color: #3B82F6] {
+  users
+  orgs
+  org_memberships
+  workspaces
+  workspace_permissions
+}
+
+TableGroup "Sources & Ingestions" [color: #F59E0B] {
+  sources
+  ingestions
+}
+
+TableGroup "Memory & Evidence" [color: #10B981] {
+  chunks
+  memory_claims
+  memory_relationships
+  evidence
+}
+
+TableGroup "Entity Knowledge Graph" [color: #8B5CF6] {
+  entities
+  entity_relationships
+}
+
+// ==========================================
+// Foreign Key Relationships (PostgreSQL FKs)
+// ==========================================
+
+// Auth & Multi-Tenancy
+Ref fk_org_memberships_org: org_memberships.org_id > orgs.id [delete: cascade]
+Ref fk_org_memberships_user: org_memberships.user_id > users.id [delete: cascade]
+Ref fk_workspaces_org: workspaces.org_id > orgs.id [delete: cascade]
+Ref fk_workspace_perms_workspace: workspace_permissions.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_workspace_perms_member: workspace_permissions.(org_id, user_id) > org_memberships.(org_id, user_id) [delete: cascade]
+Ref fk_workspace_perms_granted_by: workspace_permissions.granted_by > users.id [delete: set null]
+
+// Sources & Ingestion Pipeline
+Ref fk_sources_workspace: sources.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_sources_created_by: sources.created_by_user_id > users.id [delete: set null]
+
+Ref fk_ingestion_source: ingestions.(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]
+Ref fk_ingestion_workspace: ingestions.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_ingestion_created_by: ingestions.created_by_user_id > users.id [delete: set null]
+
+// Memory & Evidence
+Ref fk_chunks_ingestion: chunks.(ingestion_id, source_id) > ingestions.(id, source_id) [delete: cascade]
+Ref fk_chunks_source: chunks.(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]
+Ref fk_chunks_workspace: chunks.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+
+Ref fk_claims_source: memory_claims.(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]
+Ref fk_claims_workspace: memory_claims.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+
+Ref fk_memory_rel_workspace: memory_relationships.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_memory_rel_source: memory_relationships.(source_claim_id, workspace_id) > memory_claims.(id, workspace_id) [delete: cascade]
+Ref fk_memory_rel_target: memory_relationships.(target_claim_id, workspace_id) > memory_claims.(id, workspace_id) [delete: cascade]
+
+// Evidence Citations
+Ref fk_evidence_claim: evidence.claim_id > memory_claims.id [delete: cascade]
+Ref fk_evidence_chunk: evidence.chunk_id > chunks.id [delete: cascade]
+
+// Entity Knowledge Graph
+Ref fk_entities_workspace: entities.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+
+Ref fk_entity_rel_workspace: entity_relationships.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_entity_rel_subject: entity_relationships.(subject_entity_id, workspace_id) > entities.(id, workspace_id) [delete: cascade]
+Ref fk_entity_rel_object: entity_relationships.(object_entity_id, workspace_id) > entities.(id, workspace_id) [delete: cascade]
+Ref fk_entity_rel_source_claim: entity_relationships.(source_claim_id, workspace_id) > memory_claims.(id, workspace_id) [delete: cascade]

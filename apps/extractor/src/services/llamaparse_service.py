@@ -62,12 +62,14 @@ def target_pages(pages: list[int]) -> str:
     return ",".join(parts)
 
 
-def scope_allowed(tenant_id: str | None, namespace: str | None, disabled: str) -> bool:
-    """False when the tenant, or the tenant's namespace, is listed in `disabled`."""
-    if not tenant_id:
+def scope_allowed(org_id: str | None, workspace_id: str | None, disabled: str) -> bool:
+    """False when the org, or the org's workspace, is listed in `disabled`."""
+    if not org_id:
         return True
     entries = {e.strip() for e in disabled.split(",") if e.strip()}
-    return tenant_id not in entries and f"{tenant_id}/{namespace or 'default'}" not in entries
+    if org_id in entries:
+        return False
+    return not workspace_id or f"{org_id}/{workspace_id}" not in entries
 
 
 def _backoff(attempt: int, retry_after: str | None) -> float:

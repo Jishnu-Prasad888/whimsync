@@ -27,20 +27,40 @@ class DatabaseService:
             await self._pool.close()
             self._pool = None
 
-    async def update_status(self, ingestion_id: str, status: str) -> None:
-        """Updates the status of an ingestion record."""
+    async def mark_parsing(self, ingestion_id: str) -> None:
+        """Moves an ingestion to 'parsing', clearing an earlier attempt's failure."""
         pool = await self.get_pool()
         async with pool.acquire() as conn:
             await conn.execute(
                 """
-                UPDATE ingestion_records
-                SET status = $1::ingestion_status, updated_at = NOW()
-                WHERE id = $2::uuid
+                UPDATE ingestions
+                SET status = 'parsing'::ingestion_status,
+                    error_message = NULL,
+                    completed_at = NULL,
+                    updated_at = NOW()
+                WHERE id = $1::uuid
                 """,
-                status,
                 ingestion_id,
             )
-        logger.info(f"Updated ingestion_records {ingestion_id} status -> {status}")
+        logger.info(f"Updated ingestion {ingestion_id} status -> parsing")
+
+    async def mark_failed(self, ingestion_id: str, error_message: str) -> None:
+        """Marks an ingestion failed, recording the reason and completion time."""
+        pool = await self.get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE ingestions
+                SET status = 'failed'::ingestion_status,
+                    error_message = $1,
+                    completed_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = $2::uuid
+                """,
+                error_message,
+                ingestion_id,
+            )
+        logger.info(f"Marked ingestion {ingestion_id} failed: {error_message}")
 
     async def update_parsing_complete(
         self,
@@ -48,12 +68,12 @@ class DatabaseService:
         markdown_storage_key: str,
         converted_pdf_storage_key: str | None = None,
     ) -> None:
-        """Updates ingestion_records with markdown key and converted pdf key upon Stage 2 completion."""
+        """Stores the Markdown and converted PDF keys of an ingestion upon Stage 2 completion."""
         pool = await self.get_pool()
         async with pool.acquire() as conn:
             await conn.execute(
                 """
-                UPDATE ingestion_records
+                UPDATE ingestions
                 SET markdown_storage_key = $1,
                     converted_pdf_storage_key = COALESCE($2, converted_pdf_storage_key),
                     updated_at = NOW()
@@ -73,7 +93,7 @@ class DatabaseService:
         async with pool.acquire() as conn:
             await conn.execute(
                 """
-                UPDATE ingestion_records
+                UPDATE ingestions
                 SET parse_metadata = $1::jsonb,
                     updated_at = NOW()
                 WHERE id = $2::uuid

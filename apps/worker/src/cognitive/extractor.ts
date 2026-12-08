@@ -1,8 +1,8 @@
 import type {
+  ChunkExtractionJobData,
   CognitiveExtractionPayload,
-  EpisodeExtractionJobData,
 } from "@whimsync/core";
-import { db, eq, schema } from "@whimsync/db";
+import { and, db, eq, schema } from "@whimsync/db";
 import {
   fetchCandidateClaims,
   persistPendingClaims,
@@ -13,61 +13,67 @@ import { executeStructuredExtraction } from "../services/llmService";
 /**
  * Single-Call LLM Extraction Engine Seam
  *
- * 1. Verifies episode existence in Postgres.
- * 2. Generates query vector embedding for the incoming \`episode.rawText\`.
- * 3. Retrieves up to 15 active candidate prior claims from Postgres (\`memory_claims\`) using hybrid vector + recency.
- * 4. Executes single structured LLM call (\`gemini-2.5-flash\`) proposing new claims, edges, quintuplets, and mutations.
- * 5. Generates vector embeddings (\`pgvector\`) for each new claim and durably buffers them in Postgres (\`status = pending_review\`).
+ * 1. Verifies the chunk exists in its workspace and loads the source metadata.
+ * 2. Generates the query embedding for the chunk text.
+ * 3. Retrieves up to 10 active candidate prior claims in the workspace by vector similarity.
+ * 4. Executes a single structured LLM call proposing new claims, edges, quintuplets, and mutations.
+ * 5. Embeds each new claim and durably buffers it in Postgres (`status = pending_review`).
  */
-export async function extractEpisodeClaims(
-  data: EpisodeExtractionJobData,
+export async function extractChunkClaims(
+  data: ChunkExtractionJobData,
 ): Promise<CognitiveExtractionPayload> {
   const startTime = Date.now();
 
-  // 1. Verify episode existence in Postgres
-  const [episode] = await db
-    .select()
-    .from(schema.episodes)
-    .where(eq(schema.episodes.id, data.episodeId))
+  // 1. Verify the chunk exists in this workspace and read its source metadata
+  const [row] = await db
+    .select({
+      chunkId: schema.chunks.id,
+      sourceMetadata: schema.sources.metadata,
+    })
+    .from(schema.chunks)
+    .innerJoin(schema.sources, eq(schema.sources.id, schema.chunks.sourceId))
+    .where(
+      and(
+        eq(schema.chunks.id, data.chunkId),
+        eq(schema.chunks.workspaceId, data.workspaceId),
+      ),
+    )
     .limit(1);
 
-  if (!episode) {
+  if (!row) {
     throw new Error(
-      `Episode not found in Postgres: ${data.episodeId} (tenant: ${data.tenantId}, namespace: ${data.namespace})`,
+      `Chunk not found in Postgres: ${data.chunkId} (org: ${data.orgId}, workspace: ${data.workspaceId})`,
     );
   }
 
-  // 2. Generate vector embedding for incoming episode query text
+  // 2. Generate vector embedding for incoming chunk text
   const queryEmbedding = await generateTextEmbedding(data.rawText);
 
-  // 3. Retrieve up to 10 active candidate prior claims using vector recency ordering
+  // 3. Retrieve up to 10 active candidate prior claims by vector similarity
   const candidateClaims = await fetchCandidateClaims({
-    tenantId: data.tenantId,
-    namespace: data.namespace,
-    userId: data.userId,
+    workspaceId: data.workspaceId,
     queryEmbedding,
     limit: 10,
   });
 
-  // 4. Execute single structured LLM call with `gemini-2.5-flash`
+  // 4. Execute single structured LLM call
   const result = await executeStructuredExtraction(
     data.rawText,
     candidateClaims,
   );
 
-  // 5. Generate vector embeddings for new claims & durably write `pending_review` buffer
+  // 5. Embed new claims & durably write the `pending_review` buffer
   const extractedClaims = await persistPendingClaims({
-    tenantId: data.tenantId,
-    namespace: data.namespace,
-    userId: data.userId,
-    entityKey: data.entityKey ?? null,
-    sessionId: data.sessionId ?? null,
+    orgId: data.orgId,
+    workspaceId: data.workspaceId,
+    sourceId: data.sourceId,
+    sourceMetadata: row.sourceMetadata,
     claims: result.claims,
   });
 
   const elapsedMs = Date.now() - startTime;
   console.log(
-    `[Extractor Seam] Extracted ${extractedClaims.length} claims and evaluated ${result.mutations.length} mutations for episode ${episode.id} in ${elapsedMs}ms.`,
+    `[Extractor Seam] Extracted ${extractedClaims.length} claims and evaluated ${result.mutations.length} mutations for chunk ${data.chunkId} in ${elapsedMs}ms.`,
   );
 
   const evidenceWithOffsets = result.evidence.map((ev) => {
@@ -81,12 +87,12 @@ export async function extractEpisodeClaims(
 
   // 6. Return typed payload for atomic transaction evaluation
   return {
-    episodeId: data.episodeId,
-    tenantId: data.tenantId,
-    namespace: data.namespace,
-    userId: data.userId,
-    entityKey: data.entityKey,
-    sessionId: data.sessionId,
+    chunkId: data.chunkId,
+    ingestionId: data.ingestionId,
+    sourceId: data.sourceId,
+    orgId: data.orgId,
+    workspaceId: data.workspaceId,
+    sourceMetadata: row.sourceMetadata,
     rawText: data.rawText,
     candidateClaims,
     extractedClaims,

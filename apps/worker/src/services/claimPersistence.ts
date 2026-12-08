@@ -4,21 +4,40 @@ import type {
   CognitiveExtractionResult,
   ExtractedClaimWithEmbedding,
 } from "@whimsync/core";
-import { and, db, desc, eq, schema, sql } from "@whimsync/db";
+import { and, db, eq, isNotNull, schema, sql } from "@whimsync/db";
 import { generateTextEmbeddingsBatch } from "./embeddingService";
 
+/** SHA-256 of the trimmed, lowercased claim text (dedup key). */
+export function claimContentHash(content: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(content.trim().toLowerCase())
+    .digest("hex");
+}
+
+/** Parses an LLM-provided ISO date; anything unparseable becomes null. */
+export function parseOccurredAt(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Nearest active claims in the workspace by cosine distance.
+ * The predicate mirrors the partial HNSW index
+ * (`status = 'active' AND embedding IS NOT NULL`) and the ORDER BY uses the
+ * bare `<=>` expression so the planner can serve it from that index.
+ */
 export async function fetchCandidateClaims(params: {
-  tenantId: string;
-  namespace: string;
-  userId: string;
+  workspaceId: string;
   queryEmbedding: number[];
   limit?: number;
 }): Promise<CandidateClaim[]> {
   const limit = params.limit ?? 10;
+  const query = JSON.stringify(params.queryEmbedding);
 
-  // Uses pgvector cosine distance (<=>) for vector similarity search.
   // Note: BM25/FTS search is slated for Phase 4 (Hybrid Retrieval).
-  const candidateRows = await db
+  return db
     .select({
       id: schema.memoryClaims.id,
       content: schema.memoryClaims.content,
@@ -26,94 +45,68 @@ export async function fetchCandidateClaims(params: {
       recordedAt: schema.memoryClaims.recordedAt,
     })
     .from(schema.memoryClaims)
-    .leftJoin(
-      schema.vectors,
-      and(
-        eq(schema.vectors.entityId, schema.memoryClaims.id),
-        eq(schema.vectors.entityType, "memory_claim"),
-      ),
-    )
     .where(
       and(
-        eq(schema.memoryClaims.tenantId, params.tenantId),
-        eq(schema.memoryClaims.namespace, params.namespace),
+        eq(schema.memoryClaims.workspaceId, params.workspaceId),
         eq(schema.memoryClaims.status, "active"),
+        isNotNull(schema.memoryClaims.embedding),
       ),
     )
-    .orderBy(
-      sql`COALESCE(${schema.vectors.embedding} <=> ${JSON.stringify(params.queryEmbedding)}::vector, 1.0) ASC`,
-      desc(schema.memoryClaims.recordedAt),
-    )
+    .orderBy(sql`${schema.memoryClaims.embedding} <=> ${query}::vector`)
     .limit(limit);
-
-  return candidateRows.map((row) => ({
-    id: row.id,
-    content: row.content,
-    kind: row.kind,
-    recordedAt: row.recordedAt,
-  }));
 }
 
+/**
+ * Embeds the proposed claims in one batch call and writes them as
+ * `pending_review` rows of the source, with inline embeddings and the
+ * source's metadata.
+ */
 export async function persistPendingClaims(params: {
-  tenantId: string;
-  namespace: string;
-  userId: string;
-  entityKey: string | null;
-  sessionId: string | null;
+  orgId: string;
+  workspaceId: string;
+  sourceId: string;
+  sourceMetadata: Record<string, unknown>;
   claims: CognitiveExtractionResult["claims"];
 }): Promise<ExtractedClaimWithEmbedding[]> {
-  const extractedClaims: ExtractedClaimWithEmbedding[] = [];
+  if (params.claims.length === 0) {
+    return [];
+  }
 
-  // 1. Batch generate vector embeddings for all claims in one API call
-  const claimContents = params.claims.map((c) => c.content);
-  const embeddings = await generateTextEmbeddingsBatch(claimContents);
+  const embeddings = await generateTextEmbeddingsBatch(
+    params.claims.map((c) => c.content),
+  );
 
-  // 2. Iterate through claims and insert them with their pre-fetched embeddings
-  for (let i = 0; i < params.claims.length; i++) {
-    const claim = params.claims[i];
-    const embedding = embeddings[i];
-    const claimId = crypto.randomUUID();
-    const contentHash = crypto
-      .createHash("sha256")
-      .update(claim.content.trim().toLowerCase())
-      .digest("hex");
-
-    // Write durable `pending_review` claim row
-    await db.insert(schema.memoryClaims).values({
-      id: claimId,
-      tenantId: params.tenantId,
-      namespace: params.namespace,
-      userId: params.userId,
-      entityKey: params.entityKey ?? null,
-      sessionId: params.sessionId ?? null,
-      content: claim.content,
-      kind: claim.kind,
-      status: "pending_review",
-      confidence: claim.confidence,
-      categories: claim.categories,
-      contentHash,
-      metadata: {},
-      occurredAt: new Date(),
-    });
-
-    // Save vector row for the new claim
-    await db.insert(schema.vectors).values({
-      entityType: "memory_claim",
-      entityId: claimId,
-      embedding,
-    });
-
-    extractedClaims.push({
-      id: claimId,
+  const extractedClaims: ExtractedClaimWithEmbedding[] = params.claims.map(
+    (claim, i) => ({
+      id: crypto.randomUUID(),
       tempId: claim.tempId,
       content: claim.content,
       kind: claim.kind,
       confidence: claim.confidence,
       categories: claim.categories,
-      contentHash,
-      embedding,
-    });
-  }
+      contentHash: claimContentHash(claim.content),
+      occurredAt: parseOccurredAt(claim.occurredAt),
+      embedding: embeddings[i],
+    }),
+  );
+
+  await db.insert(schema.memoryClaims).values(
+    extractedClaims.map((claim) => ({
+      id: claim.id,
+      orgId: params.orgId,
+      workspaceId: params.workspaceId,
+      sourceId: params.sourceId,
+      content: claim.content,
+      kind: claim.kind,
+      status: "pending_review" as const,
+      confidence: claim.confidence,
+      categories: claim.categories,
+      contentHash: claim.contentHash,
+      metadata: params.sourceMetadata,
+      embedding: claim.embedding,
+      occurredAt: claim.occurredAt,
+    })),
+  );
 
   return extractedClaims;
 }

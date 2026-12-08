@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     LLAMAPARSE_POLL_SECONDS: float = 2.0
     LLAMAPARSE_JOB_TIMEOUT_SECONDS: float = 600.0
     LLAMAPARSE_COST_PER_PAGE: float = 0.0045  # USD, for usage logs only
-    # Comma-separated "<tenant_id>" or "<tenant_id>/<namespace>" entries whose
+    # Comma-separated "<org_id>" or "<org_id>/<workspace_id>" entries whose
     # documents must never be sent to LlamaParse.
     LLAMAPARSE_DISABLED_SCOPES: str = ""
 

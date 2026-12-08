@@ -13,7 +13,7 @@ export type ValidatedContext<
   { Variables: AppVariables },
   string,
   {
-    in: { [K in Target]: z.infer<Schema> };
+    in: { [K in Target]: z.input<Schema> };
     out: { [K in Target]: z.infer<Schema> };
   }
 >;

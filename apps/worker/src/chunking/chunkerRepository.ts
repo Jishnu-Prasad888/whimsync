@@ -1,12 +1,6 @@
-import { db } from "@whimsync/db";
-import { episodes, ingestionRecords } from "@whimsync/db/schema";
-import { eq } from "drizzle-orm";
-import { v4 as uuidv4 } from "uuid";
-import type {
-  ChunkItem,
-  IngestionJobMetadata,
-  InsertedEpisodeRecord,
-} from "./types";
+import type { IngestionJobScope } from "@whimsync/core";
+import { db, eq, schema } from "@whimsync/db";
+import type { ChunkItem, InsertedChunkRecord } from "./types";
 
 /**
  * Data Access Repository for Chunking Pipeline.
@@ -17,72 +11,95 @@ export class ChunkerRepository {
    * Updates ingestion status to 'chunking'.
    */
   async markStatusChunking(ingestionId: string): Promise<void> {
+    // Clears terminal fields left by an earlier attempt of the same job
     await db
-      .update(ingestionRecords)
-      .set({ status: "chunking", updatedAt: new Date() })
-      .where(eq(ingestionRecords.id, ingestionId));
+      .update(schema.ingestions)
+      .set({
+        status: "chunking",
+        errorMessage: null,
+        completedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.ingestions.id, ingestionId));
   }
 
   /**
    * Marks ingestion as completed with 0 chunks (empty document).
    */
   async markCompletedEmpty(ingestionId: string): Promise<void> {
+    const now = new Date();
     await db
-      .update(ingestionRecords)
+      .update(schema.ingestions)
       .set({
         status: "completed",
         totalChunks: 0,
         processedChunks: 0,
         failedChunks: 0,
-        updatedAt: new Date(),
+        updatedAt: now,
+        completedAt: now,
       })
-      .where(eq(ingestionRecords.id, ingestionId));
+      .where(eq(schema.ingestions.id, ingestionId));
   }
 
   /**
-   * Marks ingestion as failed.
+   * Marks ingestion as failed and records the reason.
    */
-  async markFailed(ingestionId: string): Promise<void> {
+  async markFailed(ingestionId: string, errorMessage: string): Promise<void> {
+    const now = new Date();
     await db
-      .update(ingestionRecords)
-      .set({ status: "failed", updatedAt: new Date() })
-      .where(eq(ingestionRecords.id, ingestionId));
+      .update(schema.ingestions)
+      .set({ status: "failed", errorMessage, updatedAt: now, completedAt: now })
+      .where(eq(schema.ingestions.id, ingestionId));
   }
 
   /**
    * Executes an atomic transaction:
-   * 1. Batch inserts all generated episodes.
-   * 2. Updates ingestion_records: status = 'extracting', total_chunks = N.
+   * 1. Batch inserts all chunks of the ingestion.
+   * 2. Advances the ingestion to 'indexing' with total_chunks = N.
+   *
+   * Offsets come from calculateChunkOffsets. A chunk without offsets (a
+   * caller that skipped it) is placed after the previous chunk and flagged
+   * `offsetsApproximate`, keeping offsets monotonic and non-null.
    */
-  async persistEpisodesAndAdvance(
-    ingestionId: string,
+  async persistChunksAndAdvance(
+    scope: IngestionJobScope,
     chunks: ChunkItem[],
-    metadata: IngestionJobMetadata,
-  ): Promise<InsertedEpisodeRecord[]> {
-    const recordsToInsert: InsertedEpisodeRecord[] = [];
-
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      recordsToInsert.push({
-        id: uuidv4(),
+  ): Promise<InsertedChunkRecord[]> {
+    let previousEnd = 0;
+    const records: InsertedChunkRecord[] = chunks.map((chunk, index) => {
+      const located =
+        chunk.chunkStartOffset != null && chunk.chunkEndOffset != null;
+      const start = chunk.chunkStartOffset ?? previousEnd;
+      const end = Math.max(
+        start,
+        chunk.chunkEndOffset ?? start + chunk.text.length,
+      );
+      previousEnd = end;
+      return {
+        id: crypto.randomUUID(),
+        ...scope,
         rawText: chunk.text,
-        userId: metadata.userId,
-        sessionId: metadata.sessionId || null,
-        sourceIngestionId: ingestionId,
-        chunkIndex: i,
-        chunkStartOffset: chunk.chunkStartOffset ?? null,
-        chunkEndOffset: chunk.chunkEndOffset ?? null,
+        chunkIndex: index,
+        chunkStartOffset: start,
+        chunkEndOffset: end,
+        offsetsApproximate: !located || Boolean(chunk.offsetsApproximate),
         headingPath: chunk.headingPath || null,
-        status: "pending",
-      });
-    }
-
-    await db.transaction(async (tx) => {
-      // 1. Batch insert episodes
-      await tx.insert(episodes).values(recordsToInsert);
+      };
     });
 
-    return recordsToInsert;
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.chunks).values(records);
+      await tx
+        .update(schema.ingestions)
+        .set({
+          status: "indexing",
+          totalChunks: records.length,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.ingestions.id, scope.ingestionId));
+    });
+
+    return records;
   }
 }
 

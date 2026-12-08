@@ -1,16 +1,17 @@
 import {
+  CHUNK_EXTRACTION_QUEUE,
   CHUNKING_QUEUE,
+  type ChunkExtractionJobData,
   type ChunkingJobData,
-  EPISODE_EXTRACTION_QUEUE,
-  type EpisodeExtractionJobData,
 } from "@whimsync/core";
 import { storageService } from "@whimsync/core/services";
 import { type Job, Queue, Worker } from "bullmq";
 import { type ChunkItem, chunkerEngine, chunkerRepository } from "../chunking";
 import { redisConnection } from "../config/redis";
+import { isFinalAttempt } from "../services/jobAttempts";
 
-const episodeQueue = new Queue<EpisodeExtractionJobData>(
-  EPISODE_EXTRACTION_QUEUE,
+const chunkExtractionQueue = new Queue<ChunkExtractionJobData>(
+  CHUNK_EXTRACTION_QUEUE,
   {
     // biome-ignore lint/suspicious/noExplicitAny: BullMQ Redis connection typing
     connection: redisConnection as any,
@@ -24,15 +25,15 @@ const episodeQueue = new Queue<EpisodeExtractionJobData>(
  * 1. Update status -> 'chunking' via repository.
  * 2. Fetch raw text (MinIO or inline).
  * 3. Route, split, and compute character offsets via chunkerEngine.
- * 4. Atomically persist episodes & update status -> 'extracting' via repository.
+ * 4. Atomically persist chunks & update status -> 'indexing' via repository.
  * 5. Optional fan-out to extraction queue (currently paused).
  */
 async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
   const {
+    orgId,
+    workspaceId,
+    sourceId,
     ingestionId,
-    tenantId,
-    userId,
-    sessionId,
     sourceType,
     storageKey,
     rawTextInline,
@@ -40,7 +41,7 @@ async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
   } = job.data;
 
   console.log(
-    `[ChunkerConsumer] Received job ${job.id} | ingestion=${ingestionId} | tenant=${tenantId} | source=${sourceType} | ext=${fileExtension || "none"}`,
+    `[ChunkerConsumer] Received job ${job.id} | ingestion=${ingestionId} | org=${orgId} | workspace=${workspaceId} | source=${sourceType} | ext=${fileExtension || "none"}`,
   );
 
   try {
@@ -81,55 +82,58 @@ async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
       return;
     }
 
-    // 4. Atomically persist episodes
-    const insertedEpisodes = await chunkerRepository.persistEpisodesAndAdvance(
-      ingestionId,
+    // 4. Atomically persist chunks
+    const insertedChunks = await chunkerRepository.persistChunksAndAdvance(
+      { orgId, workspaceId, sourceId, ingestionId },
       chunks,
-      { ingestionId, userId, sessionId },
     );
 
     console.log(
-      `[ChunkerConsumer] Atomically persisted ${insertedEpisodes.length} episodes to database for ingestion ${ingestionId}`,
+      `[ChunkerConsumer] Atomically persisted ${insertedChunks.length} chunks to database for ingestion ${ingestionId}`,
     );
 
     // 5. Extraction queue dispatch (Disabled for now)
-    // Note: Enqueuing chunks to EPISODE_EXTRACTION_QUEUE is paused per configuration.
+    // Note: Enqueuing chunks to CHUNK_EXTRACTION_QUEUE is paused per configuration.
     /*
-    const extractionJobs = insertedEpisodes.map((ep) => ({
+    const extractionJobs = insertedChunks.map((chunk) => ({
       name: "extract",
       data: {
-        episodeId: ep.id,
+        orgId,
+        workspaceId,
+        sourceId,
         ingestionId,
-        tenantId,
-        namespace,
-        userId,
-        entityKey: entityKey || null,
-        sessionId: sessionId || null,
-        rawText: ep.rawText,
-        chunkIndex: ep.chunkIndex ?? 0,
-        chunkStartOffset: ep.chunkStartOffset ?? 0,
-        chunkEndOffset: ep.chunkEndOffset ?? 0,
-        headingPath: ep.headingPath || null,
-      } satisfies EpisodeExtractionJobData,
+        chunkId: chunk.id,
+        rawText: chunk.rawText,
+        chunkIndex: chunk.chunkIndex,
+        chunkStartOffset: chunk.chunkStartOffset,
+        chunkEndOffset: chunk.chunkEndOffset,
+        headingPath: chunk.headingPath,
+      } satisfies ChunkExtractionJobData,
     }));
 
-    await episodeQueue.addBulk(extractionJobs);
+    await chunkExtractionQueue.addBulk(extractionJobs);
     */
 
     console.log(
-      `[ChunkerConsumer] Ingestion ${ingestionId} chunking completed (${insertedEpisodes.length} episodes saved in DB). Enqueuing to extraction queue is disabled for now.`,
+      `[ChunkerConsumer] Ingestion ${ingestionId} chunking completed (${insertedChunks.length} chunks saved in DB). Enqueuing to extraction queue is disabled for now.`,
     );
   } catch (err) {
     console.error(
-      `[ChunkerConsumer] Chunking failed for ingestion ${ingestionId}:`,
+      `[ChunkerConsumer] Chunking failed for ingestion ${ingestionId} (attempt ${job.attemptsMade + 1}/${job.opts.attempts ?? 1}):`,
       err,
     );
-    await chunkerRepository.markFailed(ingestionId).catch((dbErr) => {
-      console.error(
-        `[ChunkerConsumer] Failed to update ingestion ${ingestionId} to 'failed':`,
-        dbErr,
-      );
-    });
+    // Retries keep the ingestion in flight; only the last attempt fails it
+    if (!isFinalAttempt(job, err)) {
+      throw err;
+    }
+    await chunkerRepository
+      .markFailed(ingestionId, err instanceof Error ? err.message : String(err))
+      .catch((dbErr) => {
+        console.error(
+          `[ChunkerConsumer] Failed to update ingestion ${ingestionId} to 'failed':`,
+          dbErr,
+        );
+      });
     throw err;
   }
 }
@@ -173,6 +177,6 @@ chunkerWorker.on("error", (err) => {
 export async function closeChunkerWorker(): Promise<void> {
   console.log("[ChunkerWorker] Closing worker connection...");
   await chunkerWorker.close();
-  await episodeQueue.close();
+  await chunkExtractionQueue.close();
   console.log("[ChunkerWorker] Worker closed cleanly.");
 }

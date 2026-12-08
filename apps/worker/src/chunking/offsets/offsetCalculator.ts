@@ -3,7 +3,11 @@ import type { ChunkItem } from "../types";
 /**
  * Sequential monotonic character offset calculator.
  * Scans forward through sourceText to find chunk boundaries.
- * Guarantees chunkStartOffset and chunkEndOffset never leap backwards.
+ *
+ * Every chunk gets non-null offsets within `[0, sourceText.length]`, and start
+ * offsets never decrease. Chunks found verbatim get exact spans. Chunks found
+ * only by a text prefix, or not found at all (chunkers can rewrite code or
+ * pretty-print JSON), get an estimated span and `offsetsApproximate: true`.
  */
 export function calculateChunkOffsets(
   sourceText: string,
@@ -16,6 +20,7 @@ export function calculateChunkOffsets(
     // 1. Try finding exact chunk text (or CRLF-aligned if sourceText uses \r\n)
     let start = sourceText.indexOf(chunk.text, currentSearchIndex);
     let matchedLength = chunk.text.length;
+    let approximate = false;
 
     if (start === -1 && sourceText.includes("\r\n")) {
       const crlfText = chunk.text.replace(/\r?\n/g, "\r\n");
@@ -36,6 +41,8 @@ export function calculateChunkOffsets(
 
       if (prefix.length >= 10) {
         start = sourceText.indexOf(prefix, currentSearchIndex);
+        // Only the start was found; the end is estimated from the chunk length
+        approximate = start !== -1;
       }
     }
 
@@ -47,6 +54,7 @@ export function calculateChunkOffsets(
         ...chunk,
         chunkStartOffset: start,
         chunkEndOffset: end,
+        offsetsApproximate: approximate,
       };
     }
 
@@ -54,8 +62,11 @@ export function calculateChunkOffsets(
       ...chunk,
       chunkStartOffset: null,
       chunkEndOffset: null,
+      offsetsApproximate: true,
     };
   });
+
+  estimateMissingOffsets(sourceText.length, result);
 
   if (chunks.length > 0) {
     console.log(
@@ -64,4 +75,36 @@ export function calculateChunkOffsets(
   }
 
   return result;
+}
+
+/**
+ * Places chunks that were not found between their neighbours: from the
+ * previous chunk's end (never before its start) up to the next located
+ * chunk's start, clamped to the document. Mutates `chunks` in place.
+ */
+function estimateMissingOffsets(sourceLength: number, chunks: ChunkItem[]) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    if (chunk.chunkStartOffset != null) {
+      continue;
+    }
+
+    const previous = chunks[i - 1];
+    // Later chunks still without offsets are filled on later iterations
+    const nextLocated = chunks
+      .slice(i + 1)
+      .find((c) => c.chunkStartOffset != null);
+    const lowerBound = previous?.chunkStartOffset ?? 0;
+    const upperBound = nextLocated?.chunkStartOffset ?? sourceLength;
+
+    const start = Math.max(
+      lowerBound,
+      Math.min(previous?.chunkEndOffset ?? 0, upperBound),
+    );
+    chunk.chunkStartOffset = start;
+    chunk.chunkEndOffset = Math.max(
+      start,
+      Math.min(start + chunk.text.length, sourceLength),
+    );
+  }
 }

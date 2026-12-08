@@ -1,10 +1,14 @@
 import { getAuth } from "@clerk/hono";
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import { z } from "zod";
 import {
   ForbiddenError,
+  NotFoundError,
   UnauthorizedError,
   ValidationError,
 } from "../lib/errors";
+import { WorkspaceSelectorSchema } from "../schemas/workspace";
 import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
 
@@ -44,7 +48,7 @@ export const authGuard = () =>
  * Organization Scope Guard (`tenantGuard`):
  * 1. Strictly requires `x-tenant-id` header on all tenant-scoped endpoints.
  * 2. Verifies the user is actually a member of the requested tenant.
- * 3. Attaches `c.set("tenantId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
+ * 3. Attaches `c.set("orgId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
  */
 export const tenantGuard = () =>
   createMiddleware<{ Variables: AppVariables }>(async (c, next) => {
@@ -61,6 +65,9 @@ export const tenantGuard = () =>
         "x-tenant-id header is required for tenant-scoped endpoints.",
       );
     }
+    if (!z.uuid().safeParse(requestedTenantId).success) {
+      throw new ValidationError("x-tenant-id header must be an org UUID.");
+    }
 
     const membership = await tenantService.verifyTenantMembership(
       user.id,
@@ -73,7 +80,7 @@ export const tenantGuard = () =>
       );
     }
 
-    c.set("tenantId", membership.orgId);
+    c.set("orgId", membership.orgId);
     c.set("orgRole", membership.role);
     c.set("orgMembership", membership);
 
@@ -81,38 +88,70 @@ export const tenantGuard = () =>
   });
 
 /**
- * Namespace access permission check (`can_read` / `can_write`).
- * Owners (`role: owner`) and Admins (`role: admin`) automatically bypass this check.
+ * Reads the raw `workspace` value from the query/path parameter or the
+ * `workspace` field of a JSON or multipart body (undefined when absent). Hono
+ * caches parsed bodies, so the validator downstream reads the same body
+ * without re-consuming it.
  */
-export const namespaceAuthGuard = (requiredPermission: "read" | "write") =>
+async function readWorkspaceField(
+  c: Context<{ Variables: AppVariables }>,
+): Promise<unknown> {
+  const fromUrl = c.req.query("workspace") ?? c.req.param("workspace");
+  if (fromUrl !== undefined) {
+    return fromUrl;
+  }
+
+  if (c.req.method !== "POST" && c.req.method !== "PUT") {
+    return undefined;
+  }
+
+  const contentType = c.req.header("content-type") ?? "";
+  try {
+    if (contentType.includes("application/json")) {
+      const body = await c.req.json();
+      return body?.workspace ?? undefined;
+    }
+    if (contentType.includes("multipart/form-data")) {
+      return (await c.req.formData()).get("workspace") ?? undefined;
+    }
+  } catch {
+    // Malformed bodies are rejected by the route validator
+  }
+  return undefined;
+}
+
+/**
+ * Workspace Scope Guard (`workspaceAuthGuard`):
+ * 1. Resolves the target workspace by slug within the active org, or the org's
+ *    default workspace when no slug is given (404 if it does not exist).
+ * 2. Checks the caller's access level. Org owners and admins bypass explicit
+ *    grants; members need a workspace role (`viewer` reads, `editor`/`admin` write).
+ * 3. Attaches `c.set("workspace")`.
+ */
+export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
   createMiddleware<{ Variables: AppVariables }>(async (c, next) => {
-    const tenantId = c.get("tenantId");
+    const orgId = c.get("orgId");
     const user = c.get("user");
     const orgRole = c.get("orgRole");
 
-    if (!tenantId || !user || !orgRole) {
+    if (!orgId || !user || !orgRole) {
       throw new UnauthorizedError("Unauthorized or missing tenant context");
     }
 
-    let namespace = "default";
-    const nsParam = c.req.query("namespace") || c.req.param("namespace");
-    if (nsParam) {
-      namespace = nsParam;
-    } else if (c.req.method === "POST" || c.req.method === "PUT") {
-      try {
-        const clone = c.req.raw.clone();
-        const body = await clone.json();
-        if (body && typeof body.namespace === "string") {
-          namespace = body.namespace;
-        }
-      } catch {
-        // Body is not JSON or has no namespace property
-      }
+    // Validated here, before any lookup, so a malformed slug is a 400 rather
+    // than a 404 and an empty one never falls back to the default workspace
+    const { workspace: slug } = WorkspaceSelectorSchema.parse({
+      workspace: await readWorkspaceField(c),
+    });
+    const workspace = await tenantService.resolveWorkspace(orgId, slug);
+    if (!workspace) {
+      throw new NotFoundError(
+        slug ? `Workspace '${slug}'` : "Default workspace",
+      );
     }
 
-    const hasAccess = await tenantService.hasNamespacePermission(
-      tenantId,
-      namespace,
+    const hasAccess = await tenantService.hasWorkspacePermission(
+      workspace.id,
       user.id,
       orgRole,
       requiredPermission,
@@ -120,9 +159,10 @@ export const namespaceAuthGuard = (requiredPermission: "read" | "write") =>
 
     if (!hasAccess) {
       throw new ForbiddenError(
-        `Forbidden: Missing '${requiredPermission}' permission on namespace '${namespace}'`,
+        `Forbidden: Missing '${requiredPermission}' permission on workspace '${workspace.slug}'`,
       );
     }
 
+    c.set("workspace", workspace);
     await next();
   });

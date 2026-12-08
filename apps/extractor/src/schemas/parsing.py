@@ -27,9 +27,9 @@ class PageComplexity(BaseModel):
 class ParseOptions(BaseModel):
     """Per-document parse settings decided by the caller (tenant policy)."""
 
-    # False when the tenant/namespace opted out of sending documents to LlamaParse.
+    # False when the org/workspace opted out of sending documents to LlamaParse.
     allow_llamaparse: bool = True
-    # Storage prefix for this ingestion (uploads/{tenant}/{namespace}/{ingestion});
+    # Storage prefix for this ingestion (uploads/{org}/{workspace}/{ingestion});
     # paid per-page results are cached under it so a job retry doesn't pay twice.
     # None disables caching (e.g. local eval runs).
     cache_prefix: str | None = None

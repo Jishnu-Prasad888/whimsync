@@ -11,19 +11,43 @@ import {
   isTextLike,
   matchesMagicBytes,
 } from "../lib/fileValidation";
+import { WorkspaceSlugSchema } from "./workspace";
 
-export const CreateMemorySchema = z.object({
-  text: z
-    .string()
-    .min(1, "Memory text cannot be empty")
-    .max(
-      50000,
-      "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
-    ),
-  namespace: z.string().default("default"),
-  entityKey: z.string().nullable().optional(),
-  sessionId: z.string().nullable().optional(),
-});
+/**
+ * Target source of an ingestion. Give `sourceId` or `customId` to append to (or
+ * replace) an existing source; with neither, a new source is created. A
+ * `customId` that does not exist yet creates a source with that ID.
+ */
+const SourceTargetFields = {
+  // Omitted means the org's default workspace
+  workspace: WorkspaceSlugSchema.optional(),
+  sourceId: z.uuid().optional(),
+  customId: z.string().trim().min(1).max(255).optional(),
+  mode: z.enum(["append", "replace"]).default("append"),
+  title: z.string().trim().min(1).max(500).optional(),
+};
+
+const SourceMetadataSchema = z.record(z.string(), z.unknown());
+
+const exclusiveSourceTarget = {
+  check: (v: { sourceId?: string; customId?: string }) =>
+    !(v.sourceId && v.customId),
+  message: { message: "Provide either sourceId or customId, not both" },
+};
+
+export const CreateMemorySchema = z
+  .object({
+    text: z
+      .string()
+      .refine((text) => text.trim().length > 0, "Memory text cannot be empty")
+      .max(
+        50000,
+        "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
+      ),
+    ...SourceTargetFields,
+    metadata: SourceMetadataSchema.optional(),
+  })
+  .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message);
 
 export type CreateMemoryInput = z.infer<typeof CreateMemorySchema>;
 
@@ -59,26 +83,41 @@ const SingleFileSchema = z
     { message: "File claims to be text but is not valid UTF-8" },
   );
 
-export const UploadMemorySchema = z.object({
-  file: z
-    .union([SingleFileSchema, z.array(SingleFileSchema)])
-    .transform((f) => (Array.isArray(f) ? f : [f]))
-    .refine((files) => files.length > 0, {
-      message: "At least one file is required",
-    })
-    .refine((files) => files.length <= MAX_FILES_PER_REQUEST, {
-      message: `Cannot upload more than ${MAX_FILES_PER_REQUEST} files at once`,
-    })
-    .refine(
-      (files) => files.reduce((sum, f) => sum + f.size, 0) <= MAX_TOTAL_BYTES,
-      {
-        message: `Combined upload size exceeds ${MAX_TOTAL_BYTES / (1024 * 1024)}MB`,
-      },
-    ),
-  namespace: z.string().default("default"),
-  entityKey: z.string().nullable().optional(),
-  sessionId: z.string().nullable().optional(),
-  tier: z.enum(["balanced", "max"]).default("balanced"),
-});
+export const UploadMemorySchema = z
+  .object({
+    file: z
+      .union([SingleFileSchema, z.array(SingleFileSchema)])
+      .transform((f) => (Array.isArray(f) ? f : [f]))
+      .refine((files) => files.length > 0, {
+        message: "At least one file is required",
+      })
+      .refine((files) => files.length <= MAX_FILES_PER_REQUEST, {
+        message: `Cannot upload more than ${MAX_FILES_PER_REQUEST} files at once`,
+      })
+      .refine(
+        (files) => files.reduce((sum, f) => sum + f.size, 0) <= MAX_TOTAL_BYTES,
+        {
+          message: `Combined upload size exceeds ${MAX_TOTAL_BYTES / (1024 * 1024)}MB`,
+        },
+      ),
+    ...SourceTargetFields,
+    // Multipart fields are strings: metadata is a JSON-encoded object
+    metadata: z
+      .string()
+      .transform((raw, ctx) => {
+        try {
+          return SourceMetadataSchema.parse(JSON.parse(raw));
+        } catch {
+          ctx.addIssue({
+            code: "custom",
+            message: "metadata must be a JSON object",
+          });
+          return z.NEVER;
+        }
+      })
+      .optional(),
+    tier: z.enum(["balanced", "max"]).default("balanced"),
+  })
+  .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message);
 
 export type UploadMemoryInput = z.infer<typeof UploadMemorySchema>;

@@ -25,23 +25,30 @@ export class StorageService {
     });
   }
 
+  /** Object storage prefix holding every artifact of one ingestion. */
+  static ingestionPrefix(scope: {
+    orgId: string;
+    workspaceId: string;
+    ingestionId: string;
+  }): string {
+    return `uploads/${scope.orgId}/${scope.workspaceId}/${scope.ingestionId}/`;
+  }
+
   /**
-   * Uploads file buffer to MinIO / S3 and returns the object key.
+   * Uploads a raw ingestion file to MinIO / S3 and returns the object key
+   * (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
    */
   async uploadFile(
     buffer: Buffer | ArrayBuffer,
     originalName: string,
-    options?: {
-      tenantId?: string;
-      namespace?: string;
-      ingestionId?: string;
+    scope: {
+      orgId: string;
+      workspaceId: string;
+      ingestionId: string;
     },
   ): Promise<string> {
     const ext = originalName.split(".").pop() || "bin";
-    const storageKey =
-      options?.tenantId && options?.namespace && options?.ingestionId
-        ? `uploads/${options.tenantId}/${options.namespace}/${options.ingestionId}/raw.${ext}`
-        : `uploads/${crypto.randomUUID()}.${ext}`;
+    const storageKey = `${StorageService.ingestionPrefix(scope)}raw.${ext}`;
 
     const fileBuffer = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
 
@@ -75,6 +82,25 @@ export class StorageService {
         error,
       );
       throw error;
+    }
+  }
+
+  /** Lists every object key under `prefix` (recursively). */
+  async listKeys(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    const stream = this.client.listObjectsV2(this.bucket, prefix, true);
+    for await (const item of stream) {
+      if (item.name) {
+        keys.push(item.name);
+      }
+    }
+    return keys;
+  }
+
+  /** Deletes objects by key. Missing keys are not an error. */
+  async deleteObjects(keys: string[]): Promise<void> {
+    if (keys.length > 0) {
+      await this.client.removeObjects(this.bucket, keys);
     }
   }
 }

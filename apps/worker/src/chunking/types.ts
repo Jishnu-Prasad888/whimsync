@@ -5,6 +5,8 @@ export interface ChunkItem {
   headingPath?: string | null;
   chunkStartOffset?: number | null;
   chunkEndOffset?: number | null;
+  // Set by calculateChunkOffsets when the span is estimated, not matched exactly
+  offsetsApproximate?: boolean;
 }
 
 export interface HeaderSplitSection {
@@ -12,21 +14,16 @@ export interface HeaderSplitSection {
   headingPath: string | null;
 }
 
-export interface IngestionJobMetadata {
-  ingestionId: string;
-  userId: string;
-  sessionId?: string | null;
-}
-
-export interface InsertedEpisodeRecord {
+export interface InsertedChunkRecord {
   id: string;
+  orgId: string;
+  workspaceId: string;
+  sourceId: string;
+  ingestionId: string;
   rawText: string;
-  userId: string;
-  sessionId: string | null;
-  sourceIngestionId: string;
   chunkIndex: number;
-  chunkStartOffset: number | null;
-  chunkEndOffset: number | null;
+  chunkStartOffset: number;
+  chunkEndOffset: number;
+  offsetsApproximate: boolean;
   headingPath: string | null;
-  status: "pending";
 }

@@ -5,71 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1784111298131,
-      "tag": "0000_bizarre_shocker",
+      "when": 1796665025163,
+      "tag": "0000_initial_schema",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1784301899267,
-      "tag": "0001_silent_blur",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1784895042013,
-      "tag": "0002_pretty_the_anarchist",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1785508489207,
-      "tag": "0003_magical_mantis",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1785509897122,
-      "tag": "0004_calm_sway",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1785947622752,
-      "tag": "0005_tired_colonel_america",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1788881244030,
-      "tag": "0006_chilly_dagger",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1788940169219,
-      "tag": "0007_eminent_clint_barton",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1795682019107,
-      "tag": "0008_cloudy_randall_flagg",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1796201257991,
-      "tag": "0009_crazy_carlie_cooper",
+      "when": 1796728782582,
+      "tag": "0001_chunk_offsets_approximate",
       "breakpoints": true
     }
   ]

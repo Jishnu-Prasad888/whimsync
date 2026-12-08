@@ -21,9 +21,9 @@ type AppContext = Context<{ Variables: AppVariables }>;
 
 ## 2. Layered Authentication & Scope Guards (`middleware/`)
 Every authenticated route mounts `clerkAuth` (identity extraction) followed by our domain guards:
-1. `authGuard()`: Auto-provisions `users`, personal `org`, and `"default"` namespace on first login (`findOrProvisionUser`), attaching `c.set("user", user)`.
-2. `tenantGuard()`: Resolves active tenant strictly from `x-tenant-id` request header (no fallbacks), verifying membership in Postgres and setting `c.set("tenantId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
-3. `namespaceAuthGuard("read" | "write")`: Checks access permissions for non-owners/admins (`namespace_permissions`).
+1. `authGuard()`: Auto-provisions `users`, personal `org`, and its default workspace on first login (`findOrProvisionUser`), attaching `c.set("user", user)`.
+2. `tenantGuard()`: Resolves active tenant strictly from `x-tenant-id` request header (no fallbacks), verifying membership in Postgres and setting `c.set("orgId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
+3. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug (default workspace if omitted), 404s if missing, checks `workspace_permissions` roles for non-owners/admins, and sets `c.set("workspace")`.
 
 ### Route Setup Example:
 ```typescript

@@ -16,12 +16,12 @@ Shared TypeScript contracts, queue definitions, cognitive schemas, and object st
 - **Queue Names:**
   - `DOCUMENT_PARSING_QUEUE` (`"document-parsing"`): Dispatched to Python extractor.
   - `CHUNKING_QUEUE` (`"chunking"`): Dispatched to TS chunker.
-  - `EPISODE_EXTRACTION_QUEUE` (`"episode-extraction"`): Dispatched to cognitive extractor.
+  - `CHUNK_EXTRACTION_QUEUE` (`"chunk-extraction"`): Dispatched to cognitive extractor.
   - `CITATION_BBOX_QUEUE` (`"citation-bbox"`): Reserved for bounding-box citation alignment.
 - **Job Payload Interfaces:**
   - `DocumentParsingJobData`
   - `ChunkingJobData`
-  - `EpisodeExtractionJobData`
+  - `ChunkExtractionJobData` (all jobs extend `IngestionJobScope`: `orgId`, `workspaceId`, `sourceId`, `ingestionId`)
   - `CitationBBoxJobData`
 - **File Validation Constants:** `MAX_FILE_SIZE_BYTES` (15 MB), `MAX_FILES_PER_REQUEST` (10), `MAX_TOTAL_BYTES` (150 MB), `BINARY_EXTENSIONS` (`.pdf`, `.docx`, `.pptx`), `BLOCKED_EXTENSIONS`.
 

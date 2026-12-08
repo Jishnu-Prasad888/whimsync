@@ -44,6 +44,11 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
      - Inserts edges into `memory_relationships` (skipping duplicate active edges) and upserts entities by `normalized_name` before inserting quintuplets into `entity_relationships`.
      - Marks the chunk `completed` and advances the ingestion's counters; the ingestion becomes `completed` once every chunk is settled. Jobs that exhaust their retries mark the chunk `failed`.
 
+### 3. Storage Sweep (`storageSweepConsumer.ts`)
+- **Queue:** `storage-sweep`, fed by a BullMQ job scheduler (one per cluster, every `STORAGE_SWEEP_INTERVAL_MS`).
+- **Why:** `replace` releases a deleted ingestion's objects right after its request commits (`releaseIngestionArtifacts` in `apps/api`), but some objects are written or left behind afterwards: a parser still running for the deleted ingestion, a failed best-effort delete, or an upload whose request died before its row was inserted.
+- **Workflow (`storage/storageSweep.ts`):** Streams every key under `uploads/`, groups keys by ingestion ID (`uploads/{orgId}/{workspaceId}/{ingestionId}/...`), and for ingestions whose row no longer exists deletes the objects that are older than `STORAGE_SWEEP_GRACE_MS` and not referenced by any remaining ingestion (the parse cache shares keys). Keys outside that layout are left alone.
+
 ---
 
 ## 3. Environment Variables
@@ -60,6 +65,8 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
 | `MINIO_ACCESS_KEY` | MinIO access key | `whimsync` |
 | `MINIO_SECRET_KEY` | MinIO secret key | `whimsync_dev_pass` |
 | `MINIO_BUCKET` | S3 bucket name | `whimsync-cold` |
+| `STORAGE_SWEEP_INTERVAL_MS` | How often the orphaned-artifact sweep runs (`0` disables it) | `21600000` (6 h) |
+| `STORAGE_SWEEP_GRACE_MS` | Minimum age of an object before the sweep may delete it | `3600000` (1 h) |
 
 ---
 

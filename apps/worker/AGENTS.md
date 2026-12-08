@@ -39,6 +39,12 @@ bun run lint                                              # Lint with Biome
 
 ---
 
+## 3a. Storage Sweep (`src/storage/storageSweep.ts`)
+- Only delete objects whose ingestion row is gone, that are older than the grace period (uploads happen before their row is committed), and that no remaining ingestion references (`raw_storage_key`, `converted_pdf_storage_key`, `markdown_storage_key`).
+- Never load the whole bucket listing into memory: stream it and check ingestions in batches.
+
+---
+
 ## 4. Cognitive Extraction Rules (`src/cognitive/`)
 - **Candidate Prior Retrieval:** Retrieve active candidate claims of the job's `workspace_id` by cosine distance (`<=>` on the inline `memory_claims.embedding`). Repeat the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) and order by the bare distance expression so the index is used.
 - **Single-Call Inference:** Prompts `LLM_MODEL` with candidate claims and chunk text using `responseJsonSchema: CognitiveExtractionResultJsonSchema` (from `@whimsync/core`). Never split claim generation and mutation proposals into separate LLM calls.

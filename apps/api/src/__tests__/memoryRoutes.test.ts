@@ -94,6 +94,31 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(json.error.code).toBe("VALIDATION_ERROR");
   });
 
+  test("POST /v1/memories with a non-UUID x-tenant-id should return 400", async () => {
+    const res = await app.request("/v1/memories", {
+      method: "POST",
+      headers: {
+        "x-test-clerk-user-id": testClerkId,
+        "x-tenant-id": "not-a-uuid",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: "Valid memory text" }),
+    });
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as Json;
+    expect(json.error.code).toBe("VALIDATION_ERROR");
+    expect(json.error.message).toContain("x-tenant-id");
+  });
+
+  test("POST /v1/memories with a malformed or empty workspace slug should return 400, not 404 or the default workspace", async () => {
+    for (const workspace of ["", "Not A Slug", 42]) {
+      const res = await postMemory({ text: "Hello.", workspace });
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as Json;
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+    }
+  });
+
   test("POST /v1/memories with valid payload should create a source, ingestion and chunk, enqueue extraction, and return 202 Accepted", async () => {
     const textContent =
       "We decided to migrate our background worker to Bun and BullMQ.";

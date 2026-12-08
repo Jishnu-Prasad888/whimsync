@@ -52,6 +52,7 @@ Place code strictly in its designated directory to maintain clean separation of 
   - `throw new NotFoundError(resource)` -> `404 NOT_FOUND`
   - `throw new ValidationError(message, details)` -> `400 VALIDATION_ERROR`
   - `throw new ConflictError(message)` -> `409 CONFLICT`
+- Postgres errors are mapped by SQLSTATE in `lib/pgErrorMap.ts`; read the code with `getPgErrorCode(err)`, because Drizzle wraps driver errors and puts the code on `err.cause`.
 - The global error handler (`middleware/errorHandler.ts`) intercepts exceptions and wraps them in `{ success: false, error: { code, message, details? } }`.
 
 ---
@@ -60,8 +61,8 @@ Place code strictly in its designated directory to maintain clean separation of 
 Every authenticated route must apply the proper guard chain:
 1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`).
 2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and its default workspace (`findOrProvisionUser`).
-3. `tenantGuard()`: Strictly validates `x-tenant-id` header against user memberships. Sets `orgId` and `orgRole` in context.
-4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.
+3. `tenantGuard()`: Strictly validates the `x-tenant-id` header (must be a UUID, else 400) against user memberships. Sets `orgId` and `orgRole` in context.
+4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace; a present but malformed or empty slug is a 400, validated with `WorkspaceSelectorSchema` from `schemas/workspace.ts`), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.
 
 ---
 

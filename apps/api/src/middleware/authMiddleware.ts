@@ -1,12 +1,14 @@
 import { getAuth } from "@clerk/hono";
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import { z } from "zod";
 import {
   ForbiddenError,
   NotFoundError,
   UnauthorizedError,
   ValidationError,
 } from "../lib/errors";
+import { WorkspaceSelectorSchema } from "../schemas/workspace";
 import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
 
@@ -63,6 +65,9 @@ export const tenantGuard = () =>
         "x-tenant-id header is required for tenant-scoped endpoints.",
       );
     }
+    if (!z.uuid().safeParse(requestedTenantId).success) {
+      throw new ValidationError("x-tenant-id header must be an org UUID.");
+    }
 
     const membership = await tenantService.verifyTenantMembership(
       user.id,
@@ -83,36 +88,36 @@ export const tenantGuard = () =>
   });
 
 /**
- * Reads the target workspace slug from the `workspace` query/path parameter or
- * the `workspace` field of a JSON or multipart body. Hono caches parsed bodies,
- * so the validator downstream reads the same body without re-consuming it.
+ * Reads the raw `workspace` value from the query/path parameter or the
+ * `workspace` field of a JSON or multipart body (undefined when absent). Hono
+ * caches parsed bodies, so the validator downstream reads the same body
+ * without re-consuming it.
  */
-async function readWorkspaceSlug(
+async function readWorkspaceField(
   c: Context<{ Variables: AppVariables }>,
-): Promise<string | null> {
-  const fromUrl = c.req.query("workspace") || c.req.param("workspace");
-  if (fromUrl) {
+): Promise<unknown> {
+  const fromUrl = c.req.query("workspace") ?? c.req.param("workspace");
+  if (fromUrl !== undefined) {
     return fromUrl;
   }
 
   if (c.req.method !== "POST" && c.req.method !== "PUT") {
-    return null;
+    return undefined;
   }
 
   const contentType = c.req.header("content-type") ?? "";
   try {
     if (contentType.includes("application/json")) {
       const body = await c.req.json();
-      return typeof body?.workspace === "string" ? body.workspace : null;
+      return body?.workspace ?? undefined;
     }
     if (contentType.includes("multipart/form-data")) {
-      const value = (await c.req.formData()).get("workspace");
-      return typeof value === "string" ? value : null;
+      return (await c.req.formData()).get("workspace") ?? undefined;
     }
   } catch {
     // Malformed bodies are rejected by the route validator
   }
-  return null;
+  return undefined;
 }
 
 /**
@@ -133,7 +138,11 @@ export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
       throw new UnauthorizedError("Unauthorized or missing tenant context");
     }
 
-    const slug = await readWorkspaceSlug(c);
+    // Validated here, before any lookup, so a malformed slug is a 400 rather
+    // than a 404 and an empty one never falls back to the default workspace
+    const { workspace: slug } = WorkspaceSelectorSchema.parse({
+      workspace: await readWorkspaceField(c),
+    });
     const workspace = await tenantService.resolveWorkspace(orgId, slug);
     if (!workspace) {
       throw new NotFoundError(

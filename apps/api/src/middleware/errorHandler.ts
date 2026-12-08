@@ -3,7 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { errorResponse } from "../lib/apiResponse";
 import { AppError } from "../lib/errors";
-import { pgErrorMap } from "../lib/pgErrorMap";
+import { getPgErrorCode, pgErrorMap } from "../lib/pgErrorMap";
 import type { AppVariables } from "../types";
 
 /**
@@ -27,7 +27,7 @@ export const errorHandler: ErrorHandler<{ Variables: AppVariables }> = (
   }
 
   // Handle Postgres driver errors (e.g. unique constraint, check violation, foreign key)
-  const pgErrCode = (err as { code?: string }).code;
+  const pgErrCode = getPgErrorCode(err);
   if (pgErrCode && pgErrorMap[pgErrCode]) {
     const { status, code, message } = pgErrorMap[pgErrCode];
     return errorResponse(c, status as ContentfulStatusCode, code, message);

@@ -11,14 +11,7 @@ import {
   isTextLike,
   matchesMagicBytes,
 } from "../lib/fileValidation";
-
-/** Workspace slug; omitted means the org's default workspace. */
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, "Invalid workspace slug")
-  .optional();
+import { WorkspaceSlugSchema } from "./workspace";
 
 /**
  * Target source of an ingestion. Give `sourceId` or `customId` to append to (or
@@ -26,7 +19,8 @@ const WorkspaceSlugSchema = z
  * `customId` that does not exist yet creates a source with that ID.
  */
 const SourceTargetFields = {
-  workspace: WorkspaceSlugSchema,
+  // Omitted means the org's default workspace
+  workspace: WorkspaceSlugSchema.optional(),
   sourceId: z.uuid().optional(),
   customId: z.string().trim().min(1).max(255).optional(),
   mode: z.enum(["append", "replace"]).default("append"),

@@ -11,7 +11,6 @@ import {
 } from "bun:test";
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
-import { redisConnection } from "../config/redis";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { memoryIngestService } from "../services/memoryIngestService";
 import { storageService } from "../services/storageService";
@@ -110,10 +109,9 @@ describe("memoryIngestService.ingestFiles", () => {
   });
 
   afterAll(async () => {
+    // Queues are stubbed; the shared Redis connection is closed by the
+    // route tests that use it
     await cleanupUsersAndOrgs([testClerkId]);
-    await chunkingQueue.close();
-    await documentParsingQueue.close();
-    await redisConnection.quit();
   });
 
   test("titles a new source with the file name; appends keep the title", async () => {

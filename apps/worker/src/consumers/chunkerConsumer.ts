@@ -8,6 +8,7 @@ import { storageService } from "@whimsync/core/services";
 import { type Job, Queue, Worker } from "bullmq";
 import { type ChunkItem, chunkerEngine, chunkerRepository } from "../chunking";
 import { redisConnection } from "../config/redis";
+import { isFinalAttempt } from "../services/jobAttempts";
 
 const chunkExtractionQueue = new Queue<ChunkExtractionJobData>(
   CHUNK_EXTRACTION_QUEUE,
@@ -118,9 +119,13 @@ async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
     );
   } catch (err) {
     console.error(
-      `[ChunkerConsumer] Chunking failed for ingestion ${ingestionId}:`,
+      `[ChunkerConsumer] Chunking failed for ingestion ${ingestionId} (attempt ${job.attemptsMade + 1}/${job.opts.attempts ?? 1}):`,
       err,
     );
+    // Retries keep the ingestion in flight; only the last attempt fails it
+    if (!isFinalAttempt(job, err)) {
+      throw err;
+    }
     await chunkerRepository
       .markFailed(ingestionId, err instanceof Error ? err.message : String(err))
       .catch((dbErr) => {

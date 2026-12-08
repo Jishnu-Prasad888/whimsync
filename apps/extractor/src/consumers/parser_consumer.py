@@ -11,6 +11,7 @@ from ..services.db_service import db_service
 from ..services.llamaparse_service import scope_allowed
 from ..services.office_converter import office_converter
 from ..services.storage_service import storage_service
+from ..utils.job_attempts import is_final_attempt
 from ..utils.logger import get_logger
 from ..utils.temp_manager import TempDirectoryManager
 
@@ -43,9 +44,9 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
         f"ext={ext} tier={tier} org={data.org_id} workspace={data.workspace_id}"
     )
 
-    # 2. Update status in database to 'parsing'
+    # 2. Update status in database to 'parsing' (clearing an earlier attempt's failure)
     try:
-        await db_service.update_status(ingestion_id, "parsing")
+        await db_service.mark_parsing(ingestion_id)
     except Exception as e:
         logger.warning(f"Failed to update status to 'parsing' in database: {e}")
 
@@ -157,6 +158,9 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
         logger.error(
             f"Stage 2 parsing failed for ingestion {ingestion_id}: {e}\n{traceback.format_exc()}"
         )
+        # Retries keep the ingestion in flight; only the last attempt fails it
+        if not is_final_attempt(job, e):
+            raise
         try:
             await db_service.mark_failed(ingestion_id, str(e) or type(e).__name__)
         except Exception as db_err:

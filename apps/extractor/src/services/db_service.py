@@ -27,20 +27,22 @@ class DatabaseService:
             await self._pool.close()
             self._pool = None
 
-    async def update_status(self, ingestion_id: str, status: str) -> None:
-        """Updates the status of an ingestion."""
+    async def mark_parsing(self, ingestion_id: str) -> None:
+        """Moves an ingestion to 'parsing', clearing an earlier attempt's failure."""
         pool = await self.get_pool()
         async with pool.acquire() as conn:
             await conn.execute(
                 """
                 UPDATE ingestions
-                SET status = $1::ingestion_status, updated_at = NOW()
-                WHERE id = $2::uuid
+                SET status = 'parsing'::ingestion_status,
+                    error_message = NULL,
+                    completed_at = NULL,
+                    updated_at = NOW()
+                WHERE id = $1::uuid
                 """,
-                status,
                 ingestion_id,
             )
-        logger.info(f"Updated ingestion {ingestion_id} status -> {status}")
+        logger.info(f"Updated ingestion {ingestion_id} status -> parsing")
 
     async def mark_failed(self, ingestion_id: str, error_message: str) -> None:
         """Marks an ingestion failed, recording the reason and completion time."""

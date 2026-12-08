@@ -42,8 +42,8 @@ def env(monkeypatch):
             metadata={"strategy": "router_v2", "cost_guard_degraded_pages": [3]},
         )
 
-    async def update_status(ingestion_id, status):
-        state.statuses.append(status)
+    async def mark_parsing(ingestion_id):
+        state.statuses.append("parsing")
 
     async def mark_failed(ingestion_id, error_message):
         state.statuses.append("failed")
@@ -60,7 +60,7 @@ def env(monkeypatch):
     monkeypatch.setattr(parser_consumer.storage_service, "download_file", download_file)
     monkeypatch.setattr(parser_consumer.storage_service, "upload_bytes", lambda *a, **k: "key")
     monkeypatch.setattr(parser_consumer.parsing_engine, "parse", parse)
-    monkeypatch.setattr(parser_consumer.db_service, "update_status", update_status)
+    monkeypatch.setattr(parser_consumer.db_service, "mark_parsing", mark_parsing)
     monkeypatch.setattr(parser_consumer.db_service, "mark_failed", mark_failed)
     monkeypatch.setattr(
         parser_consumer.db_service, "update_parsing_complete", update_parsing_complete
@@ -71,9 +71,11 @@ def env(monkeypatch):
     return state
 
 
-def _job(org="o1", workspace="w1"):
+def _job(org="o1", workspace="w1", attempts_made=0, attempts=1):
     return SimpleNamespace(
         id="job-1",
+        attemptsMade=attempts_made,
+        opts={"attempts": attempts},
         data={
             "orgId": org,
             "workspaceId": workspace,
@@ -132,3 +134,22 @@ async def test_parse_failure_records_error_message(env, monkeypatch):
     assert env.statuses[-1] == "failed"
     assert env.error_message == "layout engine crashed"
     assert not FakeQueue.added
+
+
+async def test_retried_failure_leaves_the_ingestion_in_flight(env, monkeypatch):
+    async def failing_parse(*_args, **_kwargs):
+        raise RuntimeError("temporary outage")
+
+    monkeypatch.setattr(parser_consumer.parsing_engine, "parse", failing_parse)
+
+    with pytest.raises(RuntimeError):
+        await parser_consumer.process_parsing_job(_job(attempts_made=0, attempts=3))
+
+    assert "failed" not in env.statuses
+    assert env.error_message is None
+
+    with pytest.raises(RuntimeError):
+        await parser_consumer.process_parsing_job(_job(attempts_made=2, attempts=3))
+
+    assert env.statuses[-1] == "failed"
+    assert env.error_message == "temporary outage"

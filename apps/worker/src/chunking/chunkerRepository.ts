@@ -11,9 +11,15 @@ export class ChunkerRepository {
    * Updates ingestion status to 'chunking'.
    */
   async markStatusChunking(ingestionId: string): Promise<void> {
+    // Clears terminal fields left by an earlier attempt of the same job
     await db
       .update(schema.ingestions)
-      .set({ status: "chunking", updatedAt: new Date() })
+      .set({
+        status: "chunking",
+        errorMessage: null,
+        completedAt: null,
+        updatedAt: new Date(),
+      })
       .where(eq(schema.ingestions.id, ingestionId));
   }
 

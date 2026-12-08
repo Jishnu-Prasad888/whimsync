@@ -75,4 +75,16 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     expect(ingestion.errorMessage).toBe("storage unavailable");
     expect(ingestion.completedAt).not.toBeNull();
   });
+
+  test("a retry clears the failure left by an earlier attempt", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    await chunkerRepository.markFailed(ingestionId, "transient");
+
+    await chunkerRepository.markStatusChunking(ingestionId);
+
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.status).toBe("chunking");
+    expect(ingestion.errorMessage).toBeNull();
+    expect(ingestion.completedAt).toBeNull();
+  });
 });

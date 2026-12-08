@@ -39,7 +39,7 @@ export const CreateMemorySchema = z
   .object({
     text: z
       .string()
-      .min(1, "Memory text cannot be empty")
+      .refine((text) => text.trim().length > 0, "Memory text cannot be empty")
       .max(
         50000,
         "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",

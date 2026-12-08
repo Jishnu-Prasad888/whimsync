@@ -58,6 +58,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
       [12, 22],
       [30, 36],
     ]);
+    expect(rows.map((r) => r.offsetsApproximate)).toEqual([false, true, false]);
     expect(rows.every((r) => r.sourceId === scope.sourceId)).toBe(true);
 
     const ingestion = await getIngestion(ingestionId);

@@ -134,6 +134,7 @@ Splitting **`sources`** from **`ingestions`** enables Supermemory-style incremen
 - **Fixed missing scope & nullable parent:** Made `org_id`, `workspace_id`, `source_id`, and `ingestion_id` (`formerly source_ingestion_id`) all `NOT NULL` with composite FKs guaranteeing `chunks` match their `ingestion` and `source` within the same workspace.
 - **Removed redundant `user_id` & `session_id`:** Inherited via `source_id` / `ingestion_id`.
 - **Added `error_message` & `updated_at`**, plus non-negative offset bounds `CHECK`.
+- **Added `offsets_approximate`** *(during implementation)*: offsets are `NOT NULL`, but the chunker cannot always find a chunk's exact text in the source (reformatted code or JSON). Such chunks get an estimated, in-bounds span and this flag, so citation highlighting can tell exact spans from estimates.
 
 #### `memory_claims`
 - **Source ownership (`source_id [delete: cascade]`):** Every claim belongs to an owning `source` (`(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]`), so deleting a `source` cleanly cascades and deletes all its claims, edges, evidence, and embeddings.

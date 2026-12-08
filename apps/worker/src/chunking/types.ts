@@ -5,6 +5,8 @@ export interface ChunkItem {
   headingPath?: string | null;
   chunkStartOffset?: number | null;
   chunkEndOffset?: number | null;
+  // Set by calculateChunkOffsets when the span is estimated, not matched exactly
+  offsetsApproximate?: boolean;
 }
 
 export interface HeaderSplitSection {
@@ -22,5 +24,6 @@ export interface InsertedChunkRecord {
   chunkIndex: number;
   chunkStartOffset: number;
   chunkEndOffset: number;
+  offsetsApproximate: boolean;
   headingPath: string | null;
 }

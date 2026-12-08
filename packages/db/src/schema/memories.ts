@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -43,6 +44,9 @@ export const chunks = pgTable(
     chunkIndex: integer("chunk_index").notNull(),
     chunkStartOffset: integer("chunk_start_offset").notNull().default(0),
     chunkEndOffset: integer("chunk_end_offset").notNull(),
+    // True when the chunker could not locate the chunk's exact text in the
+    // source (e.g. reformatted code/JSON) and estimated its span
+    offsetsApproximate: boolean("offsets_approximate").notNull().default(false),
     rawText: text("raw_text").notNull(),
     headingPath: text("heading_path"),
     status: chunkStatusEnum("status").notNull().default("pending"),

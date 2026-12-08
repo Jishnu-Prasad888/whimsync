@@ -275,6 +275,7 @@ Table chunks {
   chunk_index integer [not null]
   chunk_start_offset integer [not null, default: 0]
   chunk_end_offset integer [not null]
+  offsets_approximate boolean [not null, default: false, note: 'True when the chunker estimated the span because the exact text was not found in the source']
   raw_text text [not null]
   heading_path text
   status chunk_status [not null, default: 'pending']

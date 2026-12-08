@@ -57,8 +57,9 @@ export class ChunkerRepository {
    * 1. Batch inserts all chunks of the ingestion.
    * 2. Advances the ingestion to 'indexing' with total_chunks = N.
    *
-   * Chunks whose text could not be located in the source (null offsets) are
-   * placed directly after the previous chunk, keeping offsets monotonic.
+   * Offsets come from calculateChunkOffsets. A chunk without offsets (a
+   * caller that skipped it) is placed after the previous chunk and flagged
+   * `offsetsApproximate`, keeping offsets monotonic and non-null.
    */
   async persistChunksAndAdvance(
     scope: IngestionJobScope,
@@ -66,6 +67,8 @@ export class ChunkerRepository {
   ): Promise<InsertedChunkRecord[]> {
     let previousEnd = 0;
     const records: InsertedChunkRecord[] = chunks.map((chunk, index) => {
+      const located =
+        chunk.chunkStartOffset != null && chunk.chunkEndOffset != null;
       const start = chunk.chunkStartOffset ?? previousEnd;
       const end = Math.max(
         start,
@@ -79,6 +82,7 @@ export class ChunkerRepository {
         chunkIndex: index,
         chunkStartOffset: start,
         chunkEndOffset: end,
+        offsetsApproximate: !located || Boolean(chunk.offsetsApproximate),
         headingPath: chunk.headingPath || null,
       };
     });

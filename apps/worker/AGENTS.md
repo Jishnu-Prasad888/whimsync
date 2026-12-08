@@ -32,7 +32,8 @@ bun run lint                                              # Lint with Biome
   - Code: Split by language AST function and class boundaries.
   - JSON: Split along top-level object/array boundaries.
   - Plain Text: Split along paragraph and sentence boundaries.
-- **Monotonic Offsets:** `calculateChunkOffsets()` must guarantee forward-only character progression (`chunkStartOffset`, `chunkEndOffset`). Chunk offsets must never leap backwards.
+- **Monotonic Offsets:** `calculateChunkOffsets()` must guarantee forward-only character progression (`chunkStartOffset`, `chunkEndOffset`). Chunk offsets must never leap backwards and stay within the source text.
+- **Approximate Offsets:** Chunks not found verbatim (prefix-only match, or not found because a splitter rewrote the text) get an estimated span and `offsetsApproximate: true`, persisted as `chunks.offsets_approximate`. Never present such spans as exact citations.
 - **Retries:** Mark an ingestion `failed` only on the job's final attempt (`isFinalAttempt` in `src/services/jobAttempts.ts`); `markStatusChunking` clears an earlier attempt's `error_message` and `completed_at`.
 - **Atomic Batch Insert:** Chunks must be batch-persisted to the `chunks` table, together with the ingestion's move to `indexing` and its `total_chunks`, inside a single database transaction (`chunkerRepository.ts`). Chunk offsets are non-null.
 

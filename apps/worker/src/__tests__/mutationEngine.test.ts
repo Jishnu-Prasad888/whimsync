@@ -6,17 +6,14 @@ mock.module("../services/embeddingService", () => ({
     texts.map(() => Array(768).fill(0.3)),
 }));
 
-import type {
-  ChunkExtractionJobData,
-  ClaimKind,
-  CognitiveExtractionPayload,
-} from "@whimsync/core";
+import type { ClaimKind, CognitiveExtractionPayload } from "@whimsync/core";
 import { and, db, eq, schema } from "@whimsync/db";
 import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
 import { claimContentHash } from "../services/claimPersistence";
 import {
   cleanupWorkerScopes,
   getIngestion,
+  type SeededChunk,
   seedChunk,
   seedWorkerScope,
   type WorkerTestScope,
@@ -48,17 +45,15 @@ async function insertClaim(
 }
 
 function buildPayload(
-  job: ChunkExtractionJobData,
+  job: SeededChunk,
   overrides: Partial<CognitiveExtractionPayload>,
 ): CognitiveExtractionPayload {
   return {
-    chunkId: job.chunkId,
-    ingestionId: job.ingestionId,
+    chunkIds: [job.chunkId],
     sourceId: job.sourceId,
     orgId: job.orgId,
     workspaceId: job.workspaceId,
     sourceMetadata: {},
-    rawText: job.rawText,
     candidateClaims: [],
     extractedClaims: [],
     memoryRelationships: [],
@@ -95,7 +90,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     await cleanupWorkerScopes([scope, otherScope]);
   });
 
-  test("flips `pending_review` to `active`, links evidence, and completes the chunk and ingestion", async () => {
+  test("flips `pending_review` to `active`, links evidence, and marks the chunk consolidated", async () => {
     const content = "User loves Postgres and pgvector.";
     const job = await seedChunk(scope, content);
     const pendingId = await insertClaim(scope, content, "pending_review");
@@ -106,6 +101,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
         evidence: [
           {
             claimTempId: "claim_1",
+            chunkId: job.chunkId,
             startOffset: 0,
             endOffset: content.length,
             excerpt: content,
@@ -131,12 +127,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .select()
       .from(schema.chunks)
       .where(eq(schema.chunks.id, job.chunkId));
-    expect(chunk.status).toBe("completed");
-
-    const ingestion = await getIngestion(job.ingestionId);
-    expect(ingestion.processedChunks).toBe(1);
-    expect(ingestion.status).toBe("completed");
-    expect(ingestion.completedAt).not.toBeNull();
+    expect(chunk.dreamStatus).toBe("consolidated");
   });
 
   test("applies `update` mutations: supersedes the candidate and adds an embedded replacement with an UPDATES edge", async () => {
@@ -215,6 +206,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
         evidence: [
           {
             claimTempId: "claim_dup",
+            chunkId: job.chunkId,
             startOffset: 0,
             endOffset: content.length,
             excerpt: content,
@@ -291,8 +283,11 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .where(eq(schema.memoryRelationships.sourceClaimId, a));
     expect(edges.length).toBe(1);
 
-    const ingestion = await getIngestion(job.ingestionId);
-    expect(ingestion.status).toBe("completed");
+    const [chunk] = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.id, job.chunkId));
+    expect(chunk.dreamStatus).toBe("consolidated");
   });
 
   test("upserts entities case-insensitively and stores quintuplet context and reason", async () => {

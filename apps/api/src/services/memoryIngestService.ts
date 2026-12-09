@@ -1,8 +1,6 @@
 import {
   BINARY_EXTENSIONS,
-  CHUNK_EXTRACTION_QUEUE,
   CHUNKING_QUEUE,
-  type ChunkExtractionJobData,
   type ChunkingJobData,
   DOCUMENT_PARSING_QUEUE,
   type DocumentParsingJobData,
@@ -13,11 +11,7 @@ import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { FAST_PATH_CHAR_LIMIT } from "../config/constants";
 import { NotFoundError } from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
-import {
-  chunkExtractionQueue,
-  chunkingQueue,
-  documentParsingQueue,
-} from "../lib/queue";
+import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import {
   discardUploads,
   type ReleasedIngestion,
@@ -53,6 +47,9 @@ export interface SourceTarget {
   mode: "append" | "replace";
   title?: string;
   metadata?: Record<string, unknown>;
+  // Stage 4 behaviour, persisted on the ingestion (defaults: memory, dynamic)
+  taskType?: "memory" | "only_rag";
+  dreaming?: "dynamic" | "instant";
 }
 
 export interface IngestTextInput extends SourceTarget {
@@ -82,7 +79,8 @@ export interface IngestTextResult {
 export class MemoryIngestService {
   /**
    * Ingest plain text into a source. Enforces the fast-path threshold:
-   * - <= FAST_PATH_CHAR_LIMIT chars: one chunk, straight to extraction
+   * - <= FAST_PATH_CHAR_LIMIT chars: one chunk inserted here; the chunker
+   *   only embeds it and schedules dreaming (`preChunked`)
    * - longer text: sent to the chunker
    */
   async ingestText(input: IngestTextInput): Promise<IngestTextResult> {
@@ -106,6 +104,8 @@ export class MemoryIngestService {
           rawText: input.text,
           status: isFastPath ? "indexing" : "queued",
           totalChunks: isFastPath ? 1 : 0,
+          taskType: input.taskType ?? "memory",
+          dreaming: input.dreaming ?? "dynamic",
         })
         .returning({ id: schema.ingestions.id });
 
@@ -128,6 +128,9 @@ export class MemoryIngestService {
           chunkStartOffset: 0,
           chunkEndOffset: input.text.length,
           rawText: input.text,
+          // Not dreamable until the chunker has indexed it and set the task's
+          // dream status, so a running consolidation cannot claim it early
+          dreamStatus: "skipped",
         })
         .returning({ id: schema.chunks.id });
 
@@ -137,26 +140,15 @@ export class MemoryIngestService {
     await releaseIngestionArtifacts(released);
 
     // Jobs are enqueued only after the rows they reference are committed
-    if (chunkId) {
-      const jobPayload: ChunkExtractionJobData = {
-        ...scope,
-        chunkId,
-        rawText: input.text,
-        chunkIndex: 0,
-        chunkStartOffset: 0,
-        chunkEndOffset: input.text.length,
-        headingPath: null,
-      };
-      await chunkExtractionQueue.add(CHUNK_EXTRACTION_QUEUE, jobPayload);
-    } else {
-      const jobPayload: ChunkingJobData = {
-        ...scope,
-        sourceType: "inline_text",
-        rawTextInline: input.text,
-        fileExtension: ".txt",
-      };
-      await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
-    }
+    const jobPayload: ChunkingJobData = chunkId
+      ? { ...scope, sourceType: "inline_text", preChunked: true }
+      : {
+          ...scope,
+          sourceType: "inline_text",
+          rawTextInline: input.text,
+          fileExtension: ".txt",
+        };
+    await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
 
     return {
       sourceId: scope.sourceId,
@@ -384,6 +376,8 @@ export class MemoryIngestService {
               ? { ...(cached?.parseMetadata ?? {}), parseCacheHit: true }
               : {},
             parsingTier: tier,
+            taskType: input.taskType ?? "memory",
+            dreaming: input.dreaming ?? "dynamic",
           });
 
           return {

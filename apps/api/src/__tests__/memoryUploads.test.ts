@@ -11,6 +11,7 @@ import {
 } from "bun:test";
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
+import { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { memoryIngestService } from "../services/memoryIngestService";
 import { storageService } from "../services/storageService";
@@ -128,6 +129,48 @@ describe("memoryIngestService.ingestFiles", () => {
       title: "Renamed",
     });
     expect((await getSource(first.sourceId)).title).toBe("Renamed");
+  });
+
+  test("persists taskType and dreaming for each uploaded file (service)", async () => {
+    const [defaults] = await ingest([textFile("default.md", "# Defaults")]);
+    expect((await getIngestion(defaults.ingestionId)).taskType).toBe("memory");
+    expect((await getIngestion(defaults.ingestionId)).dreaming).toBe("dynamic");
+
+    const [rag] = await ingest([textFile("rag.md", "# Search only")], {
+      taskType: "only_rag",
+      dreaming: "instant",
+    });
+    const ingestion = await getIngestion(rag.ingestionId);
+    expect(ingestion.taskType).toBe("only_rag");
+    expect(ingestion.dreaming).toBe("instant");
+  });
+
+  test("POST /v1/memories/upload accepts taskType and dreaming form fields", async () => {
+    const form = new FormData();
+    form.append("file", textFile("form.md", "# Form upload"));
+    form.append("taskType", "only_rag");
+    form.append("dreaming", "instant");
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      body: form,
+    });
+    expect(res.status).toBe(202);
+    // biome-ignore lint/suspicious/noExplicitAny: Test JSON payload inspection
+    const json = (await res.json()) as any;
+    const ingestion = await getIngestion(json.data.results[0].ingestionId);
+    expect(ingestion.taskType).toBe("only_rag");
+    expect(ingestion.dreaming).toBe("instant");
+
+    const bad = new FormData();
+    bad.append("file", textFile("bad.md", "# Bad"));
+    bad.append("taskType", "summarize");
+    const badRes = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      body: bad,
+    });
+    expect(badRes.status).toBe(400);
   });
 
   test("replace resets metadata and summary and releases old artifacts", async () => {

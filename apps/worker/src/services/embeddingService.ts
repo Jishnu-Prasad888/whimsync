@@ -1,5 +1,8 @@
 import { getAiClient } from "./aiClient";
 
+/** Texts per embedContent request (Gemini accepts up to 100). */
+const EMBED_BATCH_SIZE = 100;
+
 async function executeEmbedContent(contents: string | string[]) {
   const ai = getAiClient();
   return ai.models.embedContent({
@@ -22,14 +25,26 @@ export async function generateTextEmbedding(text: string): Promise<number[]> {
   return values;
 }
 
+/** Embeds texts in order, up to EMBED_BATCH_SIZE per request. */
 export async function generateTextEmbeddingsBatch(
   texts: string[],
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
 
-  const embeddings = await Promise.all(
-    texts.map((text) => generateTextEmbedding(text)),
-  );
-
-  return embeddings;
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += EMBED_BATCH_SIZE) {
+    const batch = texts.slice(i, i + EMBED_BATCH_SIZE);
+    const response = await executeEmbedContent(batch);
+    const vectors = response.embeddings?.map((e) => e.values) ?? [];
+    if (
+      vectors.length !== batch.length ||
+      vectors.some((v) => !v || v.length === 0)
+    ) {
+      throw new Error(
+        `Embedding batch returned ${vectors.length} vectors for ${batch.length} texts.`,
+      );
+    }
+    out.push(...(vectors as number[][]));
+  }
+  return out;
 }

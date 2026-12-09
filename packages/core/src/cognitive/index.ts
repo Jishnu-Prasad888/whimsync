@@ -169,9 +169,14 @@ export const ProposedEvidenceSchema = z.object({
 });
 export type ProposedEvidence = z.infer<typeof ProposedEvidenceSchema>;
 
+/**
+ * Evidence resolved against the consolidated chunks: `chunkId` is the chunk
+ * containing the excerpt; offsets are null when it is not verbatim there.
+ */
 export interface EvidenceWithOffsets extends ProposedEvidence {
-  startOffset: number;
-  endOffset: number;
+  chunkId: string;
+  startOffset: number | null;
+  endOffset: number | null;
 }
 
 /**
@@ -225,18 +230,18 @@ export interface ExtractedClaimWithEmbedding {
 }
 
 /**
- * Complete, typed handoff payload produced by Step 6 (`extractChunkClaims`) and consumed by
- * Step 7 (`evaluateAndApplyMutations`) inside `apps/worker`.
+ * Typed handoff for one consolidation unit (one LLM call over one or more
+ * chunks of a source), produced by the consolidation consumer and committed
+ * atomically by `evaluateAndApplyMutations` in `apps/worker`.
  */
 export interface CognitiveExtractionPayload {
-  chunkId: string;
-  ingestionId: string;
-  sourceId: string;
   orgId: string;
   workspaceId: string;
-  // Source-level metadata merged onto every claim written for this chunk
+  sourceId: string;
+  // Chunks of this unit, marked `consolidated` in the commit transaction
+  chunkIds: string[];
+  // Source-level metadata merged onto every claim written for this unit
   sourceMetadata: Record<string, unknown>;
-  rawText: string;
   candidateClaims: CandidateClaim[];
   extractedClaims: ExtractedClaimWithEmbedding[];
   memoryRelationships: ProposedMemoryRelationship[];

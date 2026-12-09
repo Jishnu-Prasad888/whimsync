@@ -1,5 +1,5 @@
 import type { IngestionJobScope } from "@whimsync/core";
-import { db, eq, schema } from "@whimsync/db";
+import { asc, db, eq, schema } from "@whimsync/db";
 import type { ChunkItem, InsertedChunkRecord } from "./types";
 
 /**
@@ -32,6 +32,7 @@ export class ChunkerRepository {
       .update(schema.ingestions)
       .set({
         status: "completed",
+        dreamingStatus: "skipped",
         totalChunks: 0,
         processedChunks: 0,
         failedChunks: 0,
@@ -52,21 +53,40 @@ export class ChunkerRepository {
       .where(eq(schema.ingestions.id, ingestionId));
   }
 
+  /** Task type and dreaming mode chosen at ingestion time. */
+  async getIngestionSettings(ingestionId: string) {
+    const [row] = await db
+      .select({
+        taskType: schema.ingestions.taskType,
+        dreaming: schema.ingestions.dreaming,
+      })
+      .from(schema.ingestions)
+      .where(eq(schema.ingestions.id, ingestionId))
+      .limit(1);
+    if (!row) throw new Error(`Ingestion not found: ${ingestionId}`);
+    return row;
+  }
+
+  /** Chunks the API already inserted for this ingestion (inline fast path). */
+  async loadIngestionChunks(ingestionId: string) {
+    return db
+      .select({ id: schema.chunks.id, rawText: schema.chunks.rawText })
+      .from(schema.chunks)
+      .where(eq(schema.chunks.ingestionId, ingestionId))
+      .orderBy(asc(schema.chunks.chunkIndex));
+  }
+
   /**
-   * Executes an atomic transaction:
-   * 1. Batch inserts all chunks of the ingestion.
-   * 2. Advances the ingestion to 'indexing' with total_chunks = N.
-   *
-   * Offsets come from calculateChunkOffsets. A chunk without offsets (a
-   * caller that skipped it) is placed after the previous chunk and flagged
-   * `offsetsApproximate`, keeping offsets monotonic and non-null.
+   * Builds chunk records with monotonic, non-null offsets. A chunk without
+   * offsets (a caller that skipped calculateChunkOffsets) is placed after the
+   * previous chunk and flagged `offsetsApproximate`.
    */
-  async persistChunksAndAdvance(
+  buildRecords(
     scope: IngestionJobScope,
     chunks: ChunkItem[],
-  ): Promise<InsertedChunkRecord[]> {
+  ): InsertedChunkRecord[] {
     let previousEnd = 0;
-    const records: InsertedChunkRecord[] = chunks.map((chunk, index) => {
+    return chunks.map((chunk, index) => {
       const located =
         chunk.chunkStartOffset != null && chunk.chunkEndOffset != null;
       const start = chunk.chunkStartOffset ?? previousEnd;
@@ -86,20 +106,72 @@ export class ChunkerRepository {
         headingPath: chunk.headingPath || null,
       };
     });
+  }
+
+  /**
+   * One transaction that makes the ingestion searchable:
+   * 1. inserts the chunk records with their embeddings (unless `existing`,
+   *    the fast path, where the rows exist and only get embeddings),
+   * 2. marks chunks indexed (`status = completed`) with `dream_status`
+   *    `pending` (memory) or `skipped` (only_rag),
+   * 3. completes the ingestion (`status = completed`, all chunks processed)
+   *    with `dreaming_status` `pending` or `skipped`, and stamps the source's
+   *    `last_ingested_at`.
+   */
+  async persistIndexedChunks(params: {
+    scope: IngestionJobScope;
+    records: { id: string; embedding: number[] }[];
+    insert?: InsertedChunkRecord[];
+    taskType: "memory" | "only_rag";
+  }): Promise<void> {
+    const { scope, records, insert, taskType } = params;
+    const dream: "skipped" | "pending" =
+      taskType === "only_rag" ? "skipped" : "pending";
+    const now = new Date();
+    const embeddings = new Map(records.map((r) => [r.id, r.embedding]));
 
     await db.transaction(async (tx) => {
-      await tx.insert(schema.chunks).values(records);
+      if (insert) {
+        if (insert.length) {
+          await tx.insert(schema.chunks).values(
+            insert.map((r) => ({
+              ...r,
+              embedding: embeddings.get(r.id),
+              status: "completed" as const,
+              dreamStatus: dream,
+            })),
+          );
+        }
+      } else {
+        for (const record of records) {
+          await tx
+            .update(schema.chunks)
+            .set({
+              embedding: record.embedding,
+              status: "completed",
+              dreamStatus: dream,
+              updatedAt: now,
+            })
+            .where(eq(schema.chunks.id, record.id));
+        }
+      }
       await tx
         .update(schema.ingestions)
         .set({
-          status: "indexing",
+          status: "completed",
           totalChunks: records.length,
-          updatedAt: new Date(),
+          processedChunks: records.length,
+          failedChunks: 0,
+          dreamingStatus: dream,
+          updatedAt: now,
+          completedAt: now,
         })
         .where(eq(schema.ingestions.id, scope.ingestionId));
+      await tx
+        .update(schema.sources)
+        .set({ lastIngestedAt: now })
+        .where(eq(schema.sources.id, scope.sourceId));
     });
-
-    return records;
   }
 }
 

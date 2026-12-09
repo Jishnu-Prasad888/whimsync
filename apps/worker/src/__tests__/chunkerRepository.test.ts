@@ -34,19 +34,25 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     await cleanupWorkerScopes([scope]);
   });
 
-  test("persists chunks with monotonic offsets and advances the ingestion to `indexing`", async () => {
+  test("persists embedded chunks with monotonic offsets and completes the ingestion (memory)", async () => {
     const ingestionId = await seedQueuedIngestion();
+    const chunkScope = { ...scope, ingestionId };
+    const records = chunkerRepository.buildRecords(chunkScope, [
+      { text: "First chunk.", chunkStartOffset: 0, chunkEndOffset: 12 },
+      // Unlocated chunk: placed directly after the previous one
+      { text: "Rewritten.", chunkStartOffset: null, chunkEndOffset: null },
+      { text: "Third.", chunkStartOffset: 30, chunkEndOffset: 36 },
+    ]);
 
-    const records = await chunkerRepository.persistChunksAndAdvance(
-      { ...scope, ingestionId },
-      [
-        { text: "First chunk.", chunkStartOffset: 0, chunkEndOffset: 12 },
-        // Unlocated chunk: placed directly after the previous one
-        { text: "Rewritten.", chunkStartOffset: null, chunkEndOffset: null },
-        { text: "Third.", chunkStartOffset: 30, chunkEndOffset: 36 },
-      ],
-    );
-    expect(records.length).toBe(3);
+    await chunkerRepository.persistIndexedChunks({
+      scope: chunkScope,
+      insert: records,
+      records: records.map((r) => ({
+        id: r.id,
+        embedding: Array(768).fill(0.2),
+      })),
+      taskType: "memory",
+    });
 
     const rows = await db
       .select()
@@ -60,10 +66,50 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     ]);
     expect(rows.map((r) => r.offsetsApproximate)).toEqual([false, true, false]);
     expect(rows.every((r) => r.sourceId === scope.sourceId)).toBe(true);
+    expect(rows.every((r) => r.embedding?.length === 768)).toBe(true);
+    expect(
+      rows.every(
+        (r) => r.status === "completed" && r.dreamStatus === "pending",
+      ),
+    ).toBe(true);
 
     const ingestion = await getIngestion(ingestionId);
-    expect(ingestion.status).toBe("indexing");
+    expect(ingestion.status).toBe("completed");
+    expect(ingestion.dreamingStatus).toBe("pending");
     expect(ingestion.totalChunks).toBe(3);
+    expect(ingestion.processedChunks).toBe(3);
+
+    const [source] = await db
+      .select()
+      .from(schema.sources)
+      .where(eq(schema.sources.id, scope.sourceId));
+    expect(source.lastIngestedAt).not.toBeNull();
+  });
+
+  test("only_rag ingestions skip dreaming", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    const chunkScope = { ...scope, ingestionId };
+    const records = chunkerRepository.buildRecords(chunkScope, [
+      { text: "Only indexed.", chunkStartOffset: 0, chunkEndOffset: 13 },
+    ]);
+    await chunkerRepository.persistIndexedChunks({
+      scope: chunkScope,
+      insert: records,
+      records: records.map((r) => ({
+        id: r.id,
+        embedding: Array(768).fill(0.2),
+      })),
+      taskType: "only_rag",
+    });
+
+    const [row] = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.ingestionId, ingestionId));
+    expect(row.dreamStatus).toBe("skipped");
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.status).toBe("completed");
+    expect(ingestion.dreamingStatus).toBe("skipped");
   });
 
   test("records the failure reason and completion time when chunking fails", async () => {

@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import type { CognitiveExtractionPayload } from "@whimsync/core";
 import { and, db, eq, schema, sql } from "@whimsync/db";
 import { claimContentHash } from "../services/claimPersistence";
+import { markChunksConsolidated } from "../services/dreamProgress";
 import { generateTextEmbedding } from "../services/embeddingService";
-import { markChunkCompleted } from "../services/ingestionProgress";
 
 /**
  * Mutation Evaluation & Atomic Status Transition
@@ -11,7 +11,8 @@ import { markChunkCompleted } from "../services/ingestionProgress";
  * Executes a single atomic database transaction applying proposed mutations against candidate claims,
  * deduplicating new claims against the source's active claims by `contentHash`, atomically flipping
  * `pending_review` claims to `active` (and superseded claims to `superseded`), linking
- * `evidence`, `memory_relationships`, and `entity_relationships`, and settling the chunk.
+ * `evidence`, `memory_relationships`, and `entity_relationships`, and marking the unit's
+ * chunks `consolidated`.
  */
 export async function evaluateAndApplyMutations(
   payload: CognitiveExtractionPayload,
@@ -137,14 +138,14 @@ export async function evaluateAndApplyMutations(
       }
     }
 
-    // 3. Evidence citations linking active claims to the chunk
+    // 3. Evidence citations linking active claims to the chunk holding each excerpt
     const evidenceToInsert = [];
     for (const ev of payload.evidence) {
       const targetUUID = tempIdToUUID.get(ev.claimTempId);
       if (targetUUID) {
         evidenceToInsert.push({
           claimId: targetUUID,
-          chunkId: payload.chunkId,
+          chunkId: ev.chunkId,
           startOffset: ev.startOffset,
           endOffset: ev.endOffset,
           excerpt: ev.excerpt,
@@ -216,11 +217,11 @@ export async function evaluateAndApplyMutations(
       });
     }
 
-    // 6. Settle the chunk and advance the ingestion's progress
-    await markChunkCompleted(tx, payload.chunkId);
+    // 6. Mark the unit's chunks consolidated
+    await markChunksConsolidated(tx, payload.chunkIds);
   });
 
   console.log(
-    `[MutationEngine] Successfully committed atomic transaction for chunk ${payload.chunkId}.`,
+    `[MutationEngine] Committed atomic transaction for ${payload.chunkIds.length} chunk(s) of source ${payload.sourceId}.`,
   );
 }

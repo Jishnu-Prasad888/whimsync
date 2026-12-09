@@ -1,32 +1,28 @@
 import {
-  CHUNK_EXTRACTION_QUEUE,
   CHUNKING_QUEUE,
-  type ChunkExtractionJobData,
   type ChunkingJobData,
+  resolveDreamingConfig,
 } from "@whimsync/core";
 import { storageService } from "@whimsync/core/services";
-import { type Job, Queue, Worker } from "bullmq";
+import { type Job, Worker } from "bullmq";
 import { type ChunkItem, chunkerEngine, chunkerRepository } from "../chunking";
+import { consolidationQueue } from "../config/queues";
 import { redisConnection } from "../config/redis";
+import { scheduleConsolidation } from "../services/dreamScheduler";
+import { generateTextEmbeddingsBatch } from "../services/embeddingService";
 import { isFinalAttempt } from "../services/jobAttempts";
 
-const chunkExtractionQueue = new Queue<ChunkExtractionJobData>(
-  CHUNK_EXTRACTION_QUEUE,
-  {
-    // biome-ignore lint/suspicious/noExplicitAny: BullMQ Redis connection typing
-    connection: redisConnection as any,
-  },
-);
-
 /**
- * BullMQ Job Processor for Stage 3 Chunking Pipeline.
+ * BullMQ Job Processor for Stage 3 Chunking & Immediate Indexing (no LLM).
  *
  * Flow:
  * 1. Update status -> 'chunking' via repository.
- * 2. Fetch raw text (MinIO or inline).
- * 3. Route, split, and compute character offsets via chunkerEngine.
- * 4. Atomically persist chunks & update status -> 'indexing' via repository.
- * 5. Optional fan-out to extraction queue (currently paused).
+ * 2. Split the text (MinIO or inline) with chunkerEngine, or, for the inline
+ *    fast path (`preChunked`), load the chunk the API already inserted.
+ * 3. Embed every chunk (before any write, so a retry never half-persists).
+ * 4. One transaction: chunks + embeddings, ingestion `completed` (chunks are
+ *    searchable now), `dream_status` pending (memory) or skipped (only_rag).
+ * 5. memory: schedule Stage 4 consolidation (instant or dynamic debounce).
  */
 async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
   const {
@@ -38,85 +34,93 @@ async function processChunking(job: Job<ChunkingJobData>): Promise<void> {
     storageKey,
     rawTextInline,
     fileExtension,
+    preChunked,
   } = job.data;
+  const scope = { orgId, workspaceId, sourceId, ingestionId };
 
   console.log(
-    `[ChunkerConsumer] Received job ${job.id} | ingestion=${ingestionId} | org=${orgId} | workspace=${workspaceId} | source=${sourceType} | ext=${fileExtension || "none"}`,
+    `[ChunkerConsumer] Received job ${job.id} | ingestion=${ingestionId} | org=${orgId} | workspace=${workspaceId} | source=${sourceType} | ext=${fileExtension || "none"}${preChunked ? " | pre-chunked" : ""}`,
   );
 
   try {
-    // 1. Worker-driven state transition: update status to 'chunking'
-    await chunkerRepository.markStatusChunking(ingestionId);
+    const settings = await chunkerRepository.getIngestionSettings(ingestionId);
 
-    // 2. Fetch Document Content
-    let sourceText = "";
-    if (sourceType === "inline_text") {
-      sourceText = rawTextInline || "";
-    } else if (storageKey) {
-      sourceText = await storageService.getObjectAsString(storageKey);
-    }
-
-    if (!sourceText.trim()) {
-      console.log(
-        `[ChunkerConsumer] Ingestion ${ingestionId} is empty. Marking completed with 0 chunks.`,
+    if (preChunked) {
+      const existing = await chunkerRepository.loadIngestionChunks(ingestionId);
+      const embeddings = await generateTextEmbeddingsBatch(
+        existing.map((c) => c.rawText),
       );
-      await chunkerRepository.markCompletedEmpty(ingestionId);
-      return;
+      await chunkerRepository.persistIndexedChunks({
+        scope,
+        records: existing.map((c, i) => ({
+          id: c.id,
+          embedding: embeddings[i] as number[],
+        })),
+        taskType: settings.taskType,
+      });
+    } else {
+      // 1. Worker-driven state transition: update status to 'chunking'
+      await chunkerRepository.markStatusChunking(ingestionId);
+
+      // 2. Fetch Document Content
+      let sourceText = "";
+      if (sourceType === "inline_text") {
+        sourceText = rawTextInline || "";
+      } else if (storageKey) {
+        sourceText = await storageService.getObjectAsString(storageKey);
+      }
+
+      if (!sourceText.trim()) {
+        console.log(
+          `[ChunkerConsumer] Ingestion ${ingestionId} is empty. Marking completed with 0 chunks.`,
+        );
+        await chunkerRepository.markCompletedEmpty(ingestionId);
+        return;
+      }
+
+      // 3. Route, split, and compute offsets
+      const chunks: ChunkItem[] = await chunkerEngine.process(sourceText, {
+        fileExtension,
+      });
+      console.log(
+        `[ChunkerConsumer] Split ${sourceText.length} characters into ${chunks.length} chunks for ingestion ${ingestionId}`,
+      );
+      if (chunks.length === 0) {
+        await chunkerRepository.markCompletedEmpty(ingestionId);
+        return;
+      }
+
+      // 4. Embed, then persist chunks and complete the ingestion atomically
+      const records = chunkerRepository.buildRecords(scope, chunks);
+      const embeddings = await generateTextEmbeddingsBatch(
+        records.map((r) => r.rawText),
+      );
+      await chunkerRepository.persistIndexedChunks({
+        scope,
+        insert: records,
+        records: records.map((r, i) => ({
+          id: r.id,
+          embedding: embeddings[i] as number[],
+        })),
+        taskType: settings.taskType,
+      });
     }
 
-    console.log(
-      `[ChunkerConsumer] Fetched source document for ingestion ${ingestionId} (${sourceText.length} characters)`,
-    );
-
-    // 3. Route, split, and compute offsets
-    const chunks: ChunkItem[] = await chunkerEngine.process(sourceText, {
-      fileExtension,
-    });
-
-    console.log(
-      `[ChunkerConsumer] Split into ${chunks.length} chunks with offsets for ingestion ${ingestionId}`,
-    );
-
-    if (chunks.length === 0) {
-      await chunkerRepository.markCompletedEmpty(ingestionId);
-      return;
+    // 5. Hand off to Stage 4 (memory) or finish (only_rag)
+    if (settings.taskType === "memory") {
+      const { delayMs } = await scheduleConsolidation(
+        consolidationQueue,
+        { orgId, workspaceId, sourceId, ingestionId, mode: settings.dreaming },
+        resolveDreamingConfig(process.env).schedule,
+      );
+      console.log(
+        `[ChunkerConsumer] Ingestion ${ingestionId} indexed; ${settings.dreaming} consolidation scheduled in ${delayMs}ms.`,
+      );
+    } else {
+      console.log(
+        `[ChunkerConsumer] Ingestion ${ingestionId} indexed (only_rag, no dreaming).`,
+      );
     }
-
-    // 4. Atomically persist chunks
-    const insertedChunks = await chunkerRepository.persistChunksAndAdvance(
-      { orgId, workspaceId, sourceId, ingestionId },
-      chunks,
-    );
-
-    console.log(
-      `[ChunkerConsumer] Atomically persisted ${insertedChunks.length} chunks to database for ingestion ${ingestionId}`,
-    );
-
-    // 5. Extraction queue dispatch (Disabled for now)
-    // Note: Enqueuing chunks to CHUNK_EXTRACTION_QUEUE is paused per configuration.
-    /*
-    const extractionJobs = insertedChunks.map((chunk) => ({
-      name: "extract",
-      data: {
-        orgId,
-        workspaceId,
-        sourceId,
-        ingestionId,
-        chunkId: chunk.id,
-        rawText: chunk.rawText,
-        chunkIndex: chunk.chunkIndex,
-        chunkStartOffset: chunk.chunkStartOffset,
-        chunkEndOffset: chunk.chunkEndOffset,
-        headingPath: chunk.headingPath,
-      } satisfies ChunkExtractionJobData,
-    }));
-
-    await chunkExtractionQueue.addBulk(extractionJobs);
-    */
-
-    console.log(
-      `[ChunkerConsumer] Ingestion ${ingestionId} chunking completed (${insertedChunks.length} chunks saved in DB). Enqueuing to extraction queue is disabled for now.`,
-    );
   } catch (err) {
     console.error(
       `[ChunkerConsumer] Chunking failed for ingestion ${ingestionId} (attempt ${job.attemptsMade + 1}/${job.opts.attempts ?? 1}):`,
@@ -177,6 +181,5 @@ chunkerWorker.on("error", (err) => {
 export async function closeChunkerWorker(): Promise<void> {
   console.log("[ChunkerWorker] Closing worker connection...");
   await chunkerWorker.close();
-  await chunkExtractionQueue.close();
   console.log("[ChunkerWorker] Worker closed cleanly.");
 }

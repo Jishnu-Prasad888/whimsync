@@ -3,11 +3,15 @@ import { getAiClient } from "./aiClient";
 /** Texts per embedContent request (Gemini accepts up to 100). */
 const EMBED_BATCH_SIZE = 100;
 
-async function executeEmbedContent(contents: string | string[]) {
+/**
+ * One Content per text. A bare string array is sent as a single multimodal
+ * input by newer models (gemini-embedding-2), which then return one vector.
+ */
+async function executeEmbedContent(texts: string[]) {
   const ai = getAiClient();
   return ai.models.embedContent({
     model: process.env.EMBEDDING_MODEL as string,
-    contents,
+    contents: texts.map((text) => ({ role: "user", parts: [{ text }] })),
     config: {
       outputDimensionality: 768,
     },
@@ -15,7 +19,7 @@ async function executeEmbedContent(contents: string | string[]) {
 }
 
 export async function generateTextEmbedding(text: string): Promise<number[]> {
-  const response = await executeEmbedContent(text);
+  const response = await executeEmbedContent([text]);
 
   // @ts-expect-error Compatibility with different versions of @google/genai EmbedContentResponse
   const values = response.embedding?.values || response.embeddings?.[0]?.values;

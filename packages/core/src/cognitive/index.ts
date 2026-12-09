@@ -49,6 +49,12 @@ export const ProposedClaimSchema = z.object({
     .describe(
       "ISO-8601 date or timestamp at which the claim became true, only when the episode text states or clearly implies it (e.g. '2024-03-01'). Null otherwise.",
     ),
+  forgetAfter: z
+    .string()
+    .nullable()
+    .describe(
+      "ISO-8601 timestamp after which this claim stops being useful, only for temporary events or states (e.g. an exam tomorrow, a trip next week). Null for durable claims.",
+    ),
 });
 export type ProposedClaim = z.infer<typeof ProposedClaimSchema>;
 
@@ -214,6 +220,7 @@ export interface ExtractedClaimWithEmbedding {
   categories: string[];
   contentHash: string;
   occurredAt: Date | null;
+  forgetAfter: Date | null;
   embedding: number[]; // 768-dim vector embedding (`text-embedding-004`)
 }
 

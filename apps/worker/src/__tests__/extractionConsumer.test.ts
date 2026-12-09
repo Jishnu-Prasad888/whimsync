@@ -15,6 +15,7 @@ mock.module("../services/llmService", () => {
               confidence: 1.0,
               categories: ["test"],
               occurredAt: null,
+              forgetAfter: null,
             },
           ],
           memoryRelationships: [],

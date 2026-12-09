@@ -16,6 +16,7 @@ mock.module("../services/llmService", () => {
               confidence: 1.0,
               categories: ["tech", "backend"],
               occurredAt: "2026-03-01",
+              forgetAfter: null,
             },
           ],
           memoryRelationships: [],

@@ -79,6 +79,7 @@ function extracted(id: string, tempId: string, content: string) {
     categories: [],
     contentHash: claimContentHash(content),
     occurredAt: null,
+    forgetAfter: null,
     embedding: Array(768).fill(0.1),
   };
 }

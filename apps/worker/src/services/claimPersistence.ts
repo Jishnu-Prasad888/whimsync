@@ -86,6 +86,7 @@ export async function persistPendingClaims(params: {
       categories: claim.categories,
       contentHash: claimContentHash(claim.content),
       occurredAt: parseOccurredAt(claim.occurredAt),
+      forgetAfter: parseOccurredAt(claim.forgetAfter),
       embedding: embeddings[i],
     }),
   );

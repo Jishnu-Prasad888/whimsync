@@ -17,7 +17,7 @@ export type FilterStrategy = (typeof FILTER_STRATEGIES)[number];
 export const FILTER_WINDOWS = ["curr", "prev_curr", "prev_curr_next"] as const;
 export type FilterWindow = (typeof FILTER_WINDOWS)[number];
 
-export const JEV_PROVIDERS = ["cloudflare", "aiml"] as const;
+export const JEV_PROVIDERS = ["cloudflare", "aiml", "typesafe"] as const;
 export type JevProvider = (typeof JEV_PROVIDERS)[number];
 
 /** Step 4c: how candidate prior claims are found. */

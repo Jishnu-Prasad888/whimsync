@@ -8,6 +8,9 @@ import type { JevProvider } from "@whimsync/core";
  *   (`CLOUDFLARE_API_TOKEN`), body `{ model, input: { state, questions } }`.
  * - aiml: POST https://api.aimlapi.com/v1/decisions (`AIML_API_KEY`),
  *   body `{ model, state, questions }`; model ids drop the patch version.
+ * - typesafe: TypeSafe's own API, POST {TYPESAFE_BASE_URL}/v1/systemone
+ *   (`TYPESAFE_API_KEY`, default base https://api.typesafe.ai), body
+ *   `{ model, state, questions }`; model ids drop the `typesafe/` prefix.
  */
 
 export interface NoulQuestion {
@@ -36,13 +39,26 @@ export type JevCaller = (request: JevRequest) => Promise<JevResponse>;
 
 /** AIML names pinned builds without the patch (`jev-1.14.0` -> `jev-1.14`). */
 export function jevModelFor(provider: JevProvider, model: string): string {
-  return provider === "aiml" ? model.replace(/(\d+\.\d+)\.\d+$/, "$1") : model;
+  if (provider === "aiml") return model.replace(/(\d+\.\d+)\.\d+$/, "$1");
+  if (provider === "typesafe") return model.replace(/^typesafe\//, "");
+  return model;
 }
 
 function endpoint(
   provider: JevProvider,
   env: Record<string, string | undefined>,
 ) {
+  if (provider === "typesafe") {
+    const key = env.TYPESAFE_API_KEY;
+    if (!key) {
+      throw new Error("TYPESAFE_API_KEY environment variable is missing.");
+    }
+    const base = (env.TYPESAFE_BASE_URL || "https://api.typesafe.ai").replace(
+      /\/+$/,
+      "",
+    );
+    return { url: `${base}/v1/systemone`, token: key };
+  }
   if (provider === "aiml") {
     const key = env.AIML_API_KEY;
     if (!key) throw new Error("AIML_API_KEY environment variable is missing.");
@@ -97,7 +113,7 @@ export function createJevClient(
     const { url, token } = endpoint(request.provider, env);
     const model = jevModelFor(request.provider, request.model);
     const payload =
-      request.provider === "aiml"
+      request.provider !== "cloudflare"
         ? { model, state: request.state, questions: request.questions }
         : {
             model,

@@ -200,6 +200,7 @@ describe("evidence and jev client", () => {
     expect(jevModelFor("aiml", "typesafe/jev-1.14.0")).toBe(
       "typesafe/jev-1.14",
     );
+    expect(jevModelFor("typesafe", "typesafe/jev-1.14.0")).toBe("jev-1.14.0");
   });
 });
 

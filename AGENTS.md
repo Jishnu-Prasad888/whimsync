@@ -59,7 +59,7 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
   - **TypeScript on Bun:** For HTTP API ([`apps/api`](apps/api/AGENTS.md)), background workers ([`apps/worker`](apps/worker/AGENTS.md)), database schemas ([`packages/db`](packages/db/AGENTS.md)), and shared contracts ([`packages/core`](packages/core/AGENTS.md)).
   - **Python 3.12 with `uv`:** Exclusively for binary document layout parsing and LibreOffice conversion in [`apps/extractor`](apps/extractor/AGENTS.md).
 - **Primary Database:** **PostgreSQL + `pgvector`** for relational facts, evidence citations, entity relationships, and vector embeddings (HNSW 768-dim index). Never introduce SQLite per-space files, Qdrant, Neo4j, or Mongo.
-- **Queue Engine:** **Redis + BullMQ** for asynchronous job queues (`document-parsing`, `chunking`, `chunk-extraction`). Redis is purely transient queue plumbing and must never store persistent memory data.
+- **Queue Engine:** **Redis + BullMQ** for asynchronous job queues (`document-parsing`, `chunking`, `consolidation`). Redis is purely transient queue plumbing and must never store persistent memory data.
 - **Object Storage:** **S3-compatible Object Storage** (local MinIO in dev; R2/S3 in cloud) for raw files, converted PDFs, and parsed Markdown following the Claim Check Pattern.
 
 ---

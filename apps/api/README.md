@@ -17,7 +17,7 @@ For coding standards, file placement rules, and validation conventions, see [AGE
 5. **Workspace Guard (`workspaceAuthGuard`):** Resolves the target workspace by slug (or the org's default workspace), returns `404` if it does not exist, and enforces default-deny workspace roles for members (`viewer` reads; `editor`/`admin` write) while `owner` and `admin` bypass.
 
 ### Why Ingestion Routes Split by Size & Type
-- **Fast Path (Plain text <= `FAST_PATH_CHAR_LIMIT` / 1500 chars):** Short conversational turns are stored as a single chunk and sent straight to `chunk-extraction`, skipping the chunking engine and object storage for minimal latency.
+- **Fast Path (Plain text <= `FAST_PATH_CHAR_LIMIT` / 1500 chars):** Short conversational turns are stored as a single chunk and sent to `chunking` as a `preChunked` job (embed + schedule dreaming only), skipping the splitter and object storage for minimal latency.
 - **Full Path (Plain text > 1500 chars):** Long articles or large conversational contexts require AST/syntax chunking and monotonic offset calculation before extraction.
 - **Binary Uploads (.pdf, .docx, .pptx):** Handled via MinIO S3 storage using the Claim Check Pattern, avoiding memory exhaustion on the API server and offloading layout parsing to `apps/extractor`.
 

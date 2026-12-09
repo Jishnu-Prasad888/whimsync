@@ -68,7 +68,7 @@ Every authenticated route must apply the proper guard chain:
 
 ## 6. Ingestion Routing Rules (`services/memoryIngestService.ts`)
 - **Sources First:** Every request resolves its target `source` (`sourceId`, `customId`, or a new source) and inserts an `ingestions` row in one transaction. Enqueue jobs only after that transaction commits.
-- **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts`, currently 1500 chars): Insert one `chunks` row (`chunkIndex = 0`, ingestion status `indexing`) and enqueue to `CHUNK_EXTRACTION_QUEUE`.
+- **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts`, currently 1500 chars): Insert one `chunks` row (`chunkIndex = 0`, `dream_status = skipped` until indexed, ingestion status `indexing`) and enqueue a `preChunked` job to `CHUNKING_QUEUE`, which embeds it and schedules dreaming. `taskType` (`memory` | `only_rag`) and `dreaming` (`dynamic` | `instant`) are persisted on every ingestion.
 - **Plain Text > `FAST_PATH_CHAR_LIMIT`**: Insert the ingestion (`queued`) and enqueue to `CHUNKING_QUEUE`.
 - **Uploaded Files:** Compute SHA-256. Bytes already in the target source return `existing`. Bytes elsewhere in the workspace reuse the stored raw file and, for binary documents, the parsed Markdown (Stage 2 parse cache via `ingestions_ws_file_hash_cache_idx`). Otherwise upload to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
   - Never await object storage inside `db.transaction`: upload first, and discard the object (`discardUploads`) if the transaction does not commit. Reused cache rows are read `FOR KEY SHARE` inside the transaction.

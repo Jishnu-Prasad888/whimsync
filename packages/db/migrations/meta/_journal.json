@@ -15,6 +15,20 @@
       "when": 1796728782582,
       "tag": "0001_chunk_offsets_approximate",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796840824854,
+      "tag": "0002_dreaming_pipeline",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796840829057,
+      "tag": "0003_paradedb_bm25",
+      "breakpoints": true
     }
   ]
 }

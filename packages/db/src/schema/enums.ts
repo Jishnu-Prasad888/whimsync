@@ -28,6 +28,28 @@ export const parsingTierEnum = pgEnum("parsing_tier", ["balanced", "max"]);
 
 export const dreamingModeEnum = pgEnum("dreaming_mode", ["dynamic", "instant"]);
 
+// `only_rag` stops after chunk indexing; `memory` also dreams claims
+export const taskTypeEnum = pgEnum("task_type", ["memory", "only_rag"]);
+
+// Background consolidation, independent of indexing readiness (`status`)
+export const dreamingStatusEnum = pgEnum("dreaming_status", [
+  "pending",
+  "queued",
+  "dreaming",
+  "completed",
+  "skipped",
+  "failed",
+]);
+
+export const chunkDreamStatusEnum = pgEnum("chunk_dream_status", [
+  "pending",
+  "queued",
+  "filtered",
+  "consolidated",
+  "skipped",
+  "failed",
+]);
+
 export const ingestionStatusEnum = pgEnum("ingestion_status", [
   "queued",
   "parsing",
@@ -69,5 +91,8 @@ export const memoryRelationEnum = pgEnum("memory_relation", [
 export type OrgRole = (typeof orgRoleEnum.enumValues)[number];
 export type WorkspaceRole = (typeof workspaceRoleEnum.enumValues)[number];
 export type IngestionStatus = (typeof ingestionStatusEnum.enumValues)[number];
+export type TaskType = (typeof taskTypeEnum.enumValues)[number];
+export type DreamingStatus = (typeof dreamingStatusEnum.enumValues)[number];
+export type ChunkDreamStatus = (typeof chunkDreamStatusEnum.enumValues)[number];
 export type ClaimKind = (typeof claimKindEnum.enumValues)[number];
 export type MemoryRelation = (typeof memoryRelationEnum.enumValues)[number];

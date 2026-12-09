@@ -16,6 +16,7 @@ import {
   vector,
 } from "drizzle-orm/pg-core";
 import {
+  chunkDreamStatusEnum,
   chunkStatusEnum,
   claimKindEnum,
   claimStatusEnum,
@@ -51,6 +52,13 @@ export const chunks = pgTable(
     headingPath: text("heading_path"),
     status: chunkStatusEnum("status").notNull().default("pending"),
     errorMessage: text("error_message"),
+    // Indexed at chunking time for semantic chunk recall
+    embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }),
+    dreamStatus: chunkDreamStatusEnum("dream_status")
+      .notNull()
+      .default("pending"),
+    // Stage 4a noise-filter score (null: not scored or filter failed open)
+    dreamScore: real("dream_score"),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -70,6 +78,14 @@ export const chunks = pgTable(
       table.workspaceId,
       table.status,
     ),
+    // Consolidation claims a source's pending chunks
+    index("chunks_source_dream_status_idx").on(
+      table.sourceId,
+      table.dreamStatus,
+    ),
+    index("chunks_embedding_hnsw_idx")
+      .using("hnsw", table.embedding.op("vector_cosine_ops"))
+      .where(sql`${table.embedding} IS NOT NULL`),
     foreignKey({
       name: "fk_chunks_ingestion",
       columns: [table.ingestionId, table.sourceId],
@@ -117,6 +133,8 @@ export const memoryClaims = pgTable(
 
     // Real-world occurrence time, when the source text states one
     occurredAt: timestamp("occurred_at", { withTimezone: true }),
+    // Temporary claims stop being retrievable after this time
+    forgetAfter: timestamp("forget_after", { withTimezone: true }),
     recordedAt: timestamp("recorded_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

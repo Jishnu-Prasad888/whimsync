@@ -1,6 +1,7 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    # ParadeDB PG16 bundles pgvector and pg_search (BM25)
+    image: paradedb/paradedb:latest-pg16
     container_name: whimsync-postgres
     restart: unless-stopped
     environment:

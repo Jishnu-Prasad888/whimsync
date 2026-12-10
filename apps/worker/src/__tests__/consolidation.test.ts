@@ -18,7 +18,7 @@ import {
   claimContentHash,
   fetchCandidateClaims,
 } from "../services/claimPersistence";
-import { dynamicDelayMs } from "../services/dreamScheduler";
+import { computeScheduleDelayMs } from "../services/dreamScheduler";
 import type { JevCaller } from "../services/jevClient";
 import {
   cleanupWorkerScopes,
@@ -292,10 +292,43 @@ describe("Consolidation run (`runConsolidation`)", () => {
   });
 });
 
-describe("dynamic debounce delay", () => {
-  test("uses the long delay for small buffers and the short one for large", () => {
+describe("bounded scheduling delay", () => {
+  test("flushes immediately at threshold or maxWait and waits inactivityDelayMs otherwise", () => {
     const schedule = DEFAULT_DREAMING_CONFIG.schedule;
-    expect(dynamicDelayMs(3, schedule)).toBe(900_000);
-    expect(dynamicDelayMs(15, schedule)).toBe(120_000);
+    const now = new Date("2026-12-11T00:15:00Z");
+    expect(
+      computeScheduleDelayMs(
+        {
+          mode: "dynamic",
+          pending: { count: 3, approxTokens: 150, oldestPendingAt: now },
+          now,
+        },
+        schedule,
+      ),
+    ).toBe(180_000);
+    expect(
+      computeScheduleDelayMs(
+        {
+          mode: "dynamic",
+          pending: { count: 15, approxTokens: 500, oldestPendingAt: now },
+          now,
+        },
+        schedule,
+      ),
+    ).toBe(0);
+    expect(
+      computeScheduleDelayMs(
+        {
+          mode: "dynamic",
+          pending: {
+            count: 2,
+            approxTokens: 100,
+            oldestPendingAt: new Date("2026-12-11T00:00:00Z"),
+          },
+          now,
+        },
+        schedule,
+      ),
+    ).toBe(0);
   });
 });

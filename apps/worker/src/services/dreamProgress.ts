@@ -28,14 +28,32 @@ export interface ClaimedChunk {
   rawText: string;
 }
 
-/** Pending chunks of a source (debounce sizing). */
-export async function countPendingDreamChunks(
+export interface PendingDreamStats {
+  count: number;
+  approxTokens: number;
+  oldestPendingAt: Date | null;
+  hasInstant: boolean;
+}
+
+/** Pending chunk stats of a source (flush thresholds, max-wait age, and mode). */
+export async function getPendingDreamStats(
   workspaceId: string,
   sourceId: string,
-): Promise<number> {
+): Promise<PendingDreamStats> {
   const [row] = await db
-    .select({ n: sql<number>`count(*)::int` })
+    .select({
+      count: sql<number>`count(*)::int`,
+      approxTokens: sql<number>`COALESCE(SUM(CEIL(char_length(${schema.chunks.rawText}) / 4.0)), 0)::int`,
+      oldestPendingAt: sql<
+        Date | string | null
+      >`MIN(${schema.chunks.createdAt})`,
+      hasInstant: sql<boolean>`COALESCE(BOOL_OR(${schema.ingestions.dreaming} = 'instant'), false)`,
+    })
     .from(schema.chunks)
+    .innerJoin(
+      schema.ingestions,
+      eq(schema.ingestions.id, schema.chunks.ingestionId),
+    )
     .where(
       and(
         eq(schema.chunks.workspaceId, workspaceId),
@@ -43,17 +61,32 @@ export async function countPendingDreamChunks(
         eq(schema.chunks.dreamStatus, "pending"),
       ),
     );
-  return row?.n ?? 0;
+  return {
+    count: row?.count ?? 0,
+    approxTokens: row?.approxTokens ?? 0,
+    oldestPendingAt: row?.oldestPendingAt
+      ? new Date(row.oldestPendingAt)
+      : null,
+    hasInstant: Boolean(row?.hasInstant),
+  };
 }
 
 export async function markDreamingQueued(ingestionId: string): Promise<void> {
   await db
     .update(schema.ingestions)
-    .set({ dreamingStatus: "queued", updatedAt: new Date() })
+    .set({
+      dreamingStatus: "queued",
+      errorMessage: null,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(schema.ingestions.id, ingestionId),
-        inArray(schema.ingestions.dreamingStatus, ["pending", "queued"]),
+        inArray(schema.ingestions.dreamingStatus, [
+          "pending",
+          "queued",
+          "failed",
+        ]),
       ),
     );
 }

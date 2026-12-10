@@ -53,10 +53,29 @@ export class ChunkerRepository {
       .where(eq(schema.ingestions.id, ingestionId));
   }
 
-  /** Task type and dreaming mode chosen at ingestion time. */
+  /**
+   * Marks Stage 4 scheduling as failed after chunk indexing already succeeded,
+   * preserving `status = 'completed'` so chunks remain searchable.
+   */
+  async markDreamingScheduleFailed(
+    ingestionId: string,
+    errorMessage: string,
+  ): Promise<void> {
+    await db
+      .update(schema.ingestions)
+      .set({
+        dreamingStatus: "failed",
+        errorMessage,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.ingestions.id, ingestionId));
+  }
+
+  /** Status, task type and dreaming mode chosen at ingestion time. */
   async getIngestionSettings(ingestionId: string) {
     const [row] = await db
       .select({
+        status: schema.ingestions.status,
         taskType: schema.ingestions.taskType,
         dreaming: schema.ingestions.dreaming,
       })
@@ -163,6 +182,7 @@ export class ChunkerRepository {
           processedChunks: records.length,
           failedChunks: 0,
           dreamingStatus: dream,
+          errorMessage: null,
           updatedAt: now,
           completedAt: now,
         })

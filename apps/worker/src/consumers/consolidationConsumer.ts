@@ -1,60 +1,44 @@
 import {
   CONSOLIDATION_QUEUE,
   type ConsolidationJobData,
-  consolidationJobId,
   resolveDreamingConfig,
 } from "@whimsync/core";
-import { type Job, Worker } from "bullmq";
+import { Worker } from "bullmq";
 import { runConsolidation } from "../cognitive/dreamRun";
 import { consolidationQueue } from "../config/queues";
 import { redisConnection } from "../config/redis";
-import { countPendingDreamChunks } from "../services/dreamProgress";
+import {
+  CONSOLIDATION_LOCK_DURATION_MS,
+  handleConsolidationJob,
+} from "../services/consolidationHandler";
+import { getPendingDreamStats } from "../services/dreamProgress";
 import { scheduleConsolidation } from "../services/dreamScheduler";
-import { isFinalAttempt } from "../services/jobAttempts";
-
-/**
- * Stage 4 consolidation (dreaming) for one source per job.
- * After a successful run, chunks that arrived while it ran are scheduled again
- * (the run's debounce key may still be live, so it is cleared first).
- */
-async function processConsolidation(
-  job: Job<ConsolidationJobData>,
-): Promise<void> {
-  const { workspaceId, sourceId, mode } = job.data;
-  console.log(
-    `[ConsolidationConsumer] Job ${job.id} | source=${sourceId} | workspace=${workspaceId} | mode=${mode}`,
-  );
-  const config = resolveDreamingConfig(process.env);
-  const finalAttempt = isFinalAttempt(job);
-
-  const summary = await runConsolidation(job.data, { finalAttempt, config });
-  console.log(
-    `[ConsolidationConsumer] Source ${sourceId}: claimed=${summary.claimed} filtered=${summary.filtered} units=${summary.units} committed=${summary.committedUnits}`,
-  );
-
-  if ((await countPendingDreamChunks(workspaceId, sourceId)) > 0) {
-    await consolidationQueue.removeDeduplicationKey(
-      consolidationJobId(workspaceId, sourceId),
-    );
-    await scheduleConsolidation(
-      consolidationQueue,
-      { ...job.data, ingestionId: undefined },
-      config.schedule,
-    );
-  }
-}
+import { acquireSourceLock } from "../services/sourceLock";
 
 export const consolidationWorker = new Worker<
   ConsolidationJobData,
   void,
   string
->(CONSOLIDATION_QUEUE, processConsolidation, {
-  // biome-ignore lint/suspicious/noExplicitAny: Required for BullMQ connection compatibility
-  connection: redisConnection as any,
-  concurrency: 5,
-  // A run covers a whole source: filter + one LLM call per unit
-  lockDuration: 300_000,
-});
+>(
+  CONSOLIDATION_QUEUE,
+  (job, token) =>
+    handleConsolidationJob(job, token, {
+      acquireLock: (workspaceId, sourceId, ttlMs) =>
+        acquireSourceLock(redisConnection, workspaceId, sourceId, ttlMs),
+      run: runConsolidation,
+      getPendingStats: getPendingDreamStats,
+      schedule: scheduleConsolidation,
+      queue: consolidationQueue,
+      config: resolveDreamingConfig(process.env),
+    }),
+  {
+    // biome-ignore lint/suspicious/noExplicitAny: Required for BullMQ connection compatibility
+    connection: redisConnection as any,
+    concurrency: 5,
+    // A run covers a whole source: filter + one LLM call per unit
+    lockDuration: CONSOLIDATION_LOCK_DURATION_MS,
+  },
+);
 
 consolidationWorker.on("completed", (job) => {
   console.log(

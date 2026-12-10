@@ -26,11 +26,11 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
      - Plain Text: Paragraph and sentence fallback splitting.
   3. Computes sequential monotonic character offsets (`chunkStartOffset`, `chunkEndOffset`). Chunks that cannot be located are placed directly after the previous chunk.
   4. Embeds every chunk (768-dim, batched) before writing anything, then in one transaction inserts the chunks with their embeddings and completes the ingestion (`status = completed`: chunks are searchable). `dream_status` is `pending` for `memory` ingestions and `skipped` for `only_rag`. Failures record `error_message` and `completed_at`.
-  5. For `memory` ingestions, schedules consolidation: `instant` enqueues now; `dynamic` adds one delayed job per source in BullMQ debounce mode (15 min below 15 pending chunks, 2 min at or above; see `DreamingConfig.schedule`).
-  - `preChunked` jobs (the API's inline fast path) skip steps 1-3 and only embed the existing chunk.
+  5. For `memory` ingestions, schedules consolidation per source (`dream:{workspaceId}:{sourceId}`): `instant` (or buffers hitting `15` pending chunks / `3000` approx tokens) runs or promotes immediately; smaller `dynamic` buffers debounce for `3 min` inactivity, clamped by a `15 min` max-wait ceiling from the oldest pending chunk (`DreamingConfig.schedule`). Retries skip splitting/inserting if the ingestion is already `completed`.
+- `preChunked` jobs (the API's inline fast path) skip steps 1-3 and only embed the existing chunk.
 
 ### 2. Consolidation Consumer (`consolidationConsumer.ts`)
-- **Queue:** `consolidation`
+- **Queue:** `consolidation` (serialized per source via a Redis lease + `DelayedError` backoff on contention)
 - **Payload:** `ConsolidationJobData` (`orgId`, `workspaceId`, `sourceId`, `mode`, optional `ingestionId`)
 - **Config:** `resolveDreamingConfig(process.env)` (`DREAM_*` env vars, see `.env.example`); whimsync-evals drives the same pipeline with per-run overrides.
 - **Workflow** (`cognitive/dreamRun.ts` around the pure `runDreamPipeline`):

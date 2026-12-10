@@ -9,17 +9,6 @@ import { z } from "zod";
  * on the same fixtures without touching code.
  */
 
-/** Step 4a: how noisy chunks are dropped before the LLM. */
-export const FILTER_STRATEGIES = ["none", "jev", "llm"] as const;
-export type FilterStrategy = (typeof FILTER_STRATEGIES)[number];
-
-/** Which neighbouring chunks the filter sees around the scored chunk. */
-export const FILTER_WINDOWS = ["curr", "prev_curr", "prev_curr_next"] as const;
-export type FilterWindow = (typeof FILTER_WINDOWS)[number];
-
-export const JEV_PROVIDERS = ["cloudflare", "aiml", "typesafe"] as const;
-export type JevProvider = (typeof JEV_PROVIDERS)[number];
-
 /** Step 4c: how candidate prior claims are found. */
 export const RETRIEVAL_STRATEGIES = [
   "none",
@@ -43,19 +32,15 @@ export type DreamingMode = (typeof DREAMING_MODES)[number];
 
 export const DreamingConfigSchema = z.object({
   filter: z.object({
-    strategy: z.enum(FILTER_STRATEGIES),
     /** Chunks scoring below this are marked `filtered`. */
     threshold: z.number().min(0).max(1),
-    window: z.enum(FILTER_WINDOWS),
-    /** Chunks scored per filter request. */
+    /** Chunks scored per TypeSafe Jev request. */
     batchSize: z.number().int().min(1).max(64),
     /** Per-request timeout; on timeout/error the batch passes (fail-open). */
     timeoutMs: z.number().int().min(100),
     failOpen: z.boolean(),
-    jevProvider: z.enum(JEV_PROVIDERS),
+    /** TypeSafe Jev model name (e.g. `jev-latest`). */
     jevModel: z.string().min(1),
-    /** Model for the `llm` filter strategy. */
-    llmModel: z.string().min(1),
   }),
   context: z.object({
     /** Prefix each extraction unit with the source title. */
@@ -100,15 +85,11 @@ export type DreamingConfigOverrides = DeepPartial<DreamingConfig>;
 
 export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
   filter: {
-    strategy: "jev",
     threshold: 0.35,
-    window: "prev_curr_next",
     batchSize: 8,
     timeoutMs: 3000,
     failOpen: true,
-    jevProvider: "cloudflare",
-    jevModel: "typesafe/jev-1.14.0",
-    llmModel: "gemini-3.5-flash-lite",
+    jevModel: "jev-latest",
   },
   context: {
     includeTopic: true,
@@ -178,15 +159,11 @@ export function dreamingOverridesFromEnv(
 ): DreamingConfigOverrides {
   return {
     filter: {
-      strategy: env.DREAM_FILTER as FilterStrategy | undefined,
       threshold: num(env.DREAM_FILTER_THRESHOLD),
-      window: env.DREAM_FILTER_WINDOW as FilterWindow | undefined,
       batchSize: num(env.DREAM_FILTER_BATCH_SIZE),
       timeoutMs: num(env.DREAM_FILTER_TIMEOUT_MS),
       failOpen: bool(env.DREAM_FILTER_FAIL_OPEN),
-      jevProvider: env.JEV_PROVIDER as JevProvider | undefined,
       jevModel: env.JEV_MODEL || undefined,
-      llmModel: env.DREAM_FILTER_LLM_MODEL || undefined,
     },
     context: {
       includeTopic: bool(env.DREAM_CONTEXT_TOPIC),

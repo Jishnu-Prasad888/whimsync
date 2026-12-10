@@ -1,16 +1,15 @@
-import type { DreamingConfig, FilterWindow, ModelUsage } from "@whimsync/core";
-import { getAiClient } from "../services/aiClient";
-import { createJevClient, type JevCaller } from "../services/jevClient";
+import type { DreamingConfig, ModelUsage } from "@whimsync/core";
+import {
+  createJevClient,
+  type JevCaller,
+  type NoulQuestion,
+} from "../services/jevClient";
 
 /**
- * Step 4a: drop noisy chunks before the consolidation LLM.
+ * Step 4a: drop noisy chunks before consolidation using TypeSafe Jev.
  *
- * Strategies (`config.filter.strategy`):
- * - none: every chunk passes, no model call.
- * - jev:  one Jev request per batch; shared `state` (topic + batch chunks +
- *         one read-only anchor on each side) and one `noul` question per chunk.
- * - llm:  one structured Gemini call per batch returning a 0..1 score per chunk.
- *
+ * Each batch sends `state: { chunks, rubrics }` and one `noul` question
+ * (`chunk_0` .. `chunk_{n-1}`) referencing `chunks[i]` and `rubrics.*`.
  * A failed or timed-out batch passes all its chunks (`score = null`) when
  * `failOpen` is set, so ingestion never stalls on the filter.
  */
@@ -35,163 +34,64 @@ export interface FilterResult {
   latencyMs: number;
 }
 
-export type LlmScorer = (args: {
-  model: string;
-  prompt: string;
-  keys: string[];
-  timeoutMs: number;
-}) => Promise<{
-  scores: Record<string, number>;
-  inputTokens: number;
-  outputTokens: number;
-}>;
-
 export interface NoiseGateDeps {
   jev?: JevCaller;
-  llm?: LlmScorer;
 }
 
-const KEEP_RULE =
-  "durable information worth remembering about the user, project or topic (facts, preferences, decisions, goals, plans, or a question/setup whose answer or decision is in a neighbouring chunk)";
-const DROP_RULE =
-  "greetings, sign-offs, mic checks, filler, acknowledgements or small talk with nothing to remember";
+export const JEV_NOISE_RUBRICS = {
+  question:
+    "Does this chunk contain at least one substantive, standalone fact about a specific subject's own situation (a person, the user, a company, team, project, or product) worth storing as an atomic memory?",
+  focus:
+    "Judge by the strongest single claim, ignoring surrounding headers, footers, page numbers, or broken tables. The subject may be named explicitly or referenced in context ('I', 'the Company', 'the project'). Separate situated facts about a specific actor from general domain knowledge and document metadata.",
+  true: "States a concrete state, trait, recurring pattern, preference, decision, plan, expectation, metric, constraint, or dated event belonging to a specific subject—even without numbers (e.g., a user's tool preference, a team's launch delay, a company's seasonal sales pattern, or its financial exposure).",
+  false:
+    "Contains no entity-specific memory. General educational, scientific, or technical knowledge, definitions, tutorials, and research findings are false even if they include numbers or academic 'we' (describing a general method or result is not an entity memory). Also false: title/author blocks, garbled OCR, tables of contents, exhibit/filing indexes (even when rows list entity names and dates), legal boilerplate, and chat filler.",
+} as const;
 
-function neighbours(window: FilterWindow) {
-  return {
-    prev: window !== "curr",
-    next: window === "prev_curr_next",
-  };
-}
-
-function questionFor(key: string, window: FilterWindow): string {
-  const { prev, next } = neighbours(window);
-  const scope = [
-    prev ? "the chunk before it" : null,
-    next ? "the chunk after it" : null,
-  ].filter(Boolean);
-  const read = scope.length
-    ? ` Read it together with ${scope.join(" and ")} for context, but judge only ${key}.`
-    : ` Judge ${key} on its own.`;
-  return `Does chunk ${key} contain ${KEEP_RULE}, rather than ${DROP_RULE}?${read}`;
-}
-
-/** Splits chunks into batches with read-only anchors per the window. */
+/** Splits sorted chunks into fixed-size batches. */
 export function planBatches(
   chunks: DreamChunk[],
   batchSize: number,
-  window: FilterWindow,
-) {
+): DreamChunk[][] {
   const sorted = [...chunks].sort((a, b) => a.index - b.index);
-  const { prev, next } = neighbours(window);
-  const batches: {
-    scored: DreamChunk[];
-    before?: DreamChunk;
-    after?: DreamChunk;
-  }[] = [];
+  const batches: DreamChunk[][] = [];
   for (let i = 0; i < sorted.length; i += batchSize) {
-    const scored = sorted.slice(i, i + batchSize);
-    batches.push({
-      scored,
-      before: prev && i > 0 ? sorted[i - 1] : undefined,
-      after: next ? sorted[i + batchSize] : undefined,
-    });
+    batches.push(sorted.slice(i, i + batchSize));
   }
   return batches;
 }
 
-const keyOf = (c: DreamChunk) => `c${c.index}`;
+const chunkKey = (index: number) => `chunk_${index}`;
 
-function stateFor(
-  topic: string | null,
-  batch: ReturnType<typeof planBatches>[number],
-) {
+/** Builds the `{ state, questions }` payload for one Jev batch request. */
+export function buildJevBatchPayload(batch: DreamChunk[]): {
+  state: { chunks: string[]; rubrics: typeof JEV_NOISE_RUBRICS };
+  questions: Record<string, NoulQuestion>;
+} {
   return {
-    topic: topic ?? "(untitled)",
-    chunks: [
-      ...(batch.before
-        ? [
-            {
-              key: keyOf(batch.before),
-              role: "context_only",
-              text: batch.before.text,
-            },
-          ]
-        : []),
-      ...batch.scored.map((c) => ({
-        key: keyOf(c),
-        role: "score",
-        text: c.text,
-      })),
-      ...(batch.after
-        ? [
-            {
-              key: keyOf(batch.after),
-              role: "context_only",
-              text: batch.after.text,
-            },
-          ]
-        : []),
-    ],
-  };
-}
-
-function llmPrompt(
-  topic: string | null,
-  batch: ReturnType<typeof planBatches>[number],
-  window: FilterWindow,
-) {
-  const state = stateFor(topic, batch);
-  return `You filter conversation/document chunks before memory extraction.
-For each chunk with role "score", return the probability (0..1) that it contains ${KEEP_RULE}, rather than ${DROP_RULE}.
-${window === "curr" ? "Judge every chunk on its own." : `Use neighbouring chunks (${window}) only as context.`}
-Chunks with role "context_only" are not scored.
-
-${JSON.stringify(state, null, 2)}`;
-}
-
-/** Default LLM scorer: Gemini structured output `{ scores: [{ key, score }] }`. */
-export const geminiScorer: LlmScorer = async ({
-  model,
-  prompt,
-  keys,
-  timeoutMs,
-}) => {
-  const response = await getAiClient().models.generateContent({
-    model,
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
-      responseJsonSchema: {
-        type: "object",
-        properties: {
-          scores: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                key: { type: "string", enum: keys },
-                score: { type: "number", minimum: 0, maximum: 1 },
-              },
-              required: ["key", "score"],
-            },
+    state: {
+      chunks: batch.map((c) => c.text),
+      rubrics: JEV_NOISE_RUBRICS,
+    },
+    questions: Object.fromEntries(
+      batch.map((_, i) => [
+        chunkKey(i),
+        {
+          type: "noul" as const,
+          instructions: {
+            question: "`rubrics.question`",
+            focus: "`rubrics.focus`",
+            chunk: `\`chunks[${i}]\``,
+          },
+          criteria: {
+            true: "`rubrics.true`",
+            false: "`rubrics.false`",
           },
         },
-        required: ["scores"],
-      },
-      temperature: 0,
-      abortSignal: AbortSignal.timeout(timeoutMs),
-    },
-  });
-  if (!response.text) throw new Error("Empty filter response from Gemini.");
-  const parsed = JSON.parse(response.text) as {
-    scores: { key: string; score: number }[];
+      ]),
+    ),
   };
-  return {
-    scores: Object.fromEntries(parsed.scores.map((s) => [s.key, s.score])),
-    inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
-    outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
-  };
-};
+}
 
 function addUsage(
   usage: ModelUsage[],
@@ -210,7 +110,7 @@ function addUsage(
 }
 
 export async function filterChunks(
-  input: { topic: string | null; chunks: DreamChunk[] },
+  input: { chunks: DreamChunk[] },
   config: DreamingConfig["filter"],
   deps: NoiseGateDeps = {},
 ): Promise<FilterResult> {
@@ -218,59 +118,34 @@ export async function filterChunks(
   const usage: ModelUsage[] = [];
   const errors: string[] = [];
 
-  if (config.strategy === "none" || input.chunks.length === 0) {
+  if (input.chunks.length === 0) {
     return {
-      decisions: input.chunks.map((c) => ({
-        chunkId: c.id,
-        score: null,
-        kept: true,
-      })),
+      decisions: [],
       usage,
       errors,
       latencyMs: performance.now() - start,
     };
   }
 
-  const batches = planBatches(input.chunks, config.batchSize, config.window);
+  const jev = deps.jev ?? createJevClient();
+  const batches = planBatches(input.chunks, config.batchSize);
+
   const results = await Promise.all(
     batches.map(async (batch) => {
-      const keys = batch.scored.map(keyOf);
       try {
-        let scores: Record<string, number>;
-        if (config.strategy === "jev") {
-          const jev = deps.jev ?? createJevClient();
-          const res = await jev({
-            provider: config.jevProvider,
-            model: config.jevModel,
-            state: stateFor(input.topic, batch),
-            questions: Object.fromEntries(
-              keys.map((k) => [
-                k,
-                {
-                  type: "noul" as const,
-                  instructions: questionFor(k, config.window),
-                },
-              ]),
-            ),
-            timeoutMs: config.timeoutMs,
-          });
-          addUsage(usage, res.model, res.inputTokens, res.outputTokens);
-          scores = res.answers;
-        } else {
-          const llm = deps.llm ?? geminiScorer;
-          const res = await llm({
-            model: config.llmModel,
-            prompt: llmPrompt(input.topic, batch, config.window),
-            keys,
-            timeoutMs: config.timeoutMs,
-          });
-          addUsage(usage, config.llmModel, res.inputTokens, res.outputTokens);
-          scores = res.scores;
-        }
-        return batch.scored.map((c) => {
-          const score = scores[keyOf(c)];
-          // A chunk the model skipped is treated like a failed score.
-          if (typeof score !== "number") {
+        const { state, questions } = buildJevBatchPayload(batch);
+        const res = await jev({
+          model: config.jevModel,
+          state,
+          questions,
+          timeoutMs: config.timeoutMs,
+        });
+        addUsage(usage, res.model, res.inputTokens, res.outputTokens);
+
+        return batch.map((c, i) => {
+          const score = res.answers[chunkKey(i)];
+          // A chunk the model skipped or returned non-finite for falls back to failOpen.
+          if (typeof score !== "number" || !Number.isFinite(score)) {
             return { chunkId: c.id, score: null, kept: config.failOpen };
           }
           return { chunkId: c.id, score, kept: score >= config.threshold };
@@ -279,7 +154,7 @@ export async function filterChunks(
         const message = err instanceof Error ? err.message : String(err);
         if (!config.failOpen) throw err;
         errors.push(message);
-        return batch.scored.map((c) => ({
+        return batch.map((c) => ({
           chunkId: c.id,
           score: null,
           kept: true,

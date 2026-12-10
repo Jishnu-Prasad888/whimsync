@@ -37,18 +37,19 @@ const QUESTION = "Should the billing ledger use Postgres or Mongo?";
 const DECISION = "Definitely the first one, strict ACID matters most.";
 const EXAM = "I have an exam tomorrow.";
 
-/** Scores chunks by content: anything with "mic check" is noise. */
+/** Scores chunks by content: anything with "mic check" or QUESTION is noise. */
 const fakeJev: JevCaller = async (req) => {
-  const state = req.state as { chunks: { key: string; text: string }[] };
-  const byKey = new Map(state.chunks.map((c) => [c.key, c.text]));
+  const state = req.state as { chunks: string[] };
   return {
     answers: Object.fromEntries(
-      Object.keys(req.questions).map((k) => [
-        k,
-        byKey.get(k)?.includes("mic check") || byKey.get(k) === QUESTION
-          ? 0.1
-          : 0.9,
-      ]),
+      Object.keys(req.questions).map((k) => {
+        const idx = Number(k.replace("chunk_", ""));
+        const text = state.chunks[idx];
+        return [
+          k,
+          text?.includes("mic check") || text === QUESTION ? 0.1 : 0.9,
+        ];
+      }),
     ),
     inputTokens: 10,
     outputTokens: 0,

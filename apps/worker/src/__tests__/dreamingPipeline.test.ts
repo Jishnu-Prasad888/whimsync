@@ -8,12 +8,18 @@ import {
 import { resolveEvidence, runDreamPipeline } from "../cognitive/consolidator";
 import { buildExtractionUnits, unitText } from "../cognitive/contextPrep";
 import {
+  buildJevBatchPayload,
   type DreamChunk,
   filterChunks,
+  JEV_NOISE_RUBRICS,
   planBatches,
 } from "../cognitive/noiseGate";
 import { bm25Rank, reciprocalRankFusion } from "../cognitive/retrieval";
-import { jevModelFor, parseJevBody } from "../services/jevClient";
+import {
+  createJevClient,
+  type JevRequest,
+  parseJevBody,
+} from "../services/jevClient";
 
 const chunks: DreamChunk[] = [
   { id: "a", index: 0, text: "Hey everyone, mic check, can you hear me?" },
@@ -29,21 +35,29 @@ const chunks: DreamChunk[] = [
   },
   { id: "d", index: 3, text: "Awesome, catch you Monday!" },
 ];
-const SCORES: Record<string, number> = {
-  c0: 0.06,
-  c1: 0.2,
-  c2: 0.95,
-  c3: 0.18,
+
+const SCORE_BY_TEXT: Record<string, number> = {
+  [chunks[0].text]: 0.06,
+  [chunks[1].text]: 0.2,
+  [chunks[2].text]: 0.95,
+  [chunks[3].text]: 0.18,
 };
 
-const fakeJev = async (req: { questions: Record<string, unknown> }) => ({
-  answers: Object.fromEntries(
-    Object.keys(req.questions).map((k) => [k, SCORES[k] ?? 0]),
-  ),
-  inputTokens: 100,
-  outputTokens: 0,
-  model: "jev-test",
-});
+const fakeJev = async (req: JevRequest) => {
+  const state = req.state as { chunks: string[] };
+  return {
+    answers: Object.fromEntries(
+      Object.keys(req.questions).map((k) => {
+        const idx = Number(k.replace("chunk_", ""));
+        const text = state.chunks[idx] ?? "";
+        return [k, SCORE_BY_TEXT[text] ?? 0];
+      }),
+    ),
+    inputTokens: 100,
+    outputTokens: 0,
+    model: "jev-test",
+  };
+};
 
 const emptyResult: CognitiveExtractionResult = {
   claims: [],
@@ -56,11 +70,15 @@ const emptyResult: CognitiveExtractionResult = {
 describe("dreaming config", () => {
   test("env and overrides layer over defaults", () => {
     const config = resolveDreamingConfig(
-      { DREAM_FILTER: "llm", DREAM_FILTER_THRESHOLD: "0.5", LLM_MODEL: "m1" },
+      {
+        DREAM_FILTER_THRESHOLD: "0.5",
+        JEV_MODEL: "jev-1.15.0",
+        LLM_MODEL: "m1",
+      },
       { retrieval: { topK: 3 } },
     );
-    expect(config.filter.strategy).toBe("llm");
     expect(config.filter.threshold).toBe(0.5);
+    expect(config.filter.jevModel).toBe("jev-1.15.0");
     expect(config.consolidation.model).toBe("m1");
     expect(config.retrieval.topK).toBe(3);
     expect(config.retrieval.strategy).toBe(
@@ -78,40 +96,68 @@ describe("dreaming config", () => {
 });
 
 describe("noise gate", () => {
-  test("batches carry read-only anchors per window", () => {
-    const batches = planBatches(chunks, 2, "prev_curr_next");
-    expect(batches[0]?.before).toBeUndefined();
-    expect(batches[0]?.after?.id).toBe("c");
-    expect(batches[1]?.before?.id).toBe("b");
-    expect(planBatches(chunks, 2, "curr")[1]?.before).toBeUndefined();
+  test("splits chunks into index-ordered batches and builds TypeSafe Jev payload", () => {
+    const batches = planBatches([chunks[2], chunks[0], chunks[1]], 2);
+    expect(batches).toHaveLength(2);
+    expect(batches[0]?.map((c) => c.id)).toEqual(["a", "b"]);
+    expect(batches[1]?.map((c) => c.id)).toEqual(["c"]);
+
+    const payload = buildJevBatchPayload(batches[0] as DreamChunk[]);
+    expect(payload.state).toEqual({
+      chunks: [chunks[0].text, chunks[1].text],
+      rubrics: JEV_NOISE_RUBRICS,
+    });
+    expect(payload.questions).toEqual({
+      chunk_0: {
+        type: "noul",
+        instructions: {
+          question: "`rubrics.question`",
+          focus: "`rubrics.focus`",
+          chunk: "`chunks[0]`",
+        },
+        criteria: {
+          true: "`rubrics.true`",
+          false: "`rubrics.false`",
+        },
+      },
+      chunk_1: {
+        type: "noul",
+        instructions: {
+          question: "`rubrics.question`",
+          focus: "`rubrics.focus`",
+          chunk: "`chunks[1]`",
+        },
+        criteria: {
+          true: "`rubrics.true`",
+          false: "`rubrics.false`",
+        },
+      },
+    });
   });
 
-  test("none keeps everything without model calls", async () => {
+  test("jev scores against the threshold across batches", async () => {
+    const seenRequests: JevRequest[] = [];
     const result = await filterChunks(
-      { topic: null, chunks },
-      { ...DEFAULT_DREAMING_CONFIG.filter, strategy: "none" },
+      { chunks },
+      { ...DEFAULT_DREAMING_CONFIG.filter, batchSize: 2 },
+      {
+        jev: async (req) => {
+          seenRequests.push(req);
+          return fakeJev(req);
+        },
+      },
     );
-    expect(result.decisions.every((d) => d.kept && d.score === null)).toBe(
-      true,
-    );
-    expect(result.usage).toHaveLength(0);
-  });
-
-  test("jev scores against the threshold", async () => {
-    const result = await filterChunks(
-      { topic: "DB choice", chunks },
-      DEFAULT_DREAMING_CONFIG.filter,
-      { jev: fakeJev },
-    );
+    expect(seenRequests).toHaveLength(2);
+    expect(seenRequests[0]?.model).toBe("jev-latest");
     expect(
       result.decisions.filter((d) => d.kept).map((d) => d.chunkId),
     ).toEqual(["c"]);
-    expect(result.usage[0]?.calls).toBe(1);
+    expect(result.usage[0]?.calls).toBe(2);
   });
 
-  test("fails open on errors", async () => {
+  test("fails open on errors and non-finite scores", async () => {
     const result = await filterChunks(
-      { topic: null, chunks },
+      { chunks },
       DEFAULT_DREAMING_CONFIG.filter,
       {
         jev: async () => {
@@ -123,6 +169,22 @@ describe("noise gate", () => {
       true,
     );
     expect(result.errors).toEqual(["timeout"]);
+
+    const nanResult = await filterChunks(
+      { chunks: [chunks[0]] },
+      { ...DEFAULT_DREAMING_CONFIG.filter, failOpen: true },
+      {
+        jev: async () => ({
+          answers: { chunk_0: Number.NaN },
+          inputTokens: 1,
+          outputTokens: 0,
+          model: "jev-latest",
+        }),
+      },
+    );
+    expect(nanResult.decisions).toEqual([
+      { chunkId: "a", score: null, kept: true },
+    ]);
   });
 });
 
@@ -190,17 +252,62 @@ describe("evidence and jev client", () => {
     expect(ev?.startOffset).toBe(chunks[2]?.text.indexOf("strict ACID"));
   });
 
-  test("parses both provider bodies", () => {
-    expect(parseJevBody({ answers: { q: { noul: 0.9 } } }).answers.q).toBe(0.9);
+  test("parses TypeSafe Jev response and posts to /v1/systemone", async () => {
     expect(
       parseJevBody({
-        result: { answers: { q: { noul: 0.2 } }, usage: { input_tokens: 5 } },
-      }).inputTokens,
-    ).toBe(5);
-    expect(jevModelFor("aiml", "typesafe/jev-1.14.0")).toBe(
-      "typesafe/jev-1.14",
+        answers: { chunk_0: { noul: 0.9 } },
+        usage: { input_tokens: 5, output_tokens: 1 },
+      }),
+    ).toEqual({
+      answers: { chunk_0: 0.9 },
+      inputTokens: 5,
+      outputTokens: 1,
+      model: undefined,
+    });
+
+    let calledUrl = "";
+    let calledInit: RequestInit | undefined;
+    const client = createJevClient(
+      {
+        TYPESAFE_API_KEY: "ts-secret",
+        TYPESAFE_BASE_URL: "https://api.typesafe.ai/",
+      },
+      (async (url: string | URL | Request, init?: RequestInit) => {
+        calledUrl = String(url);
+        calledInit = init;
+        return new Response(
+          JSON.stringify({
+            model: "jev-latest",
+            answers: { chunk_0: { noul: 0.82 } },
+            usage: { input_tokens: 12, output_tokens: 2 },
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
     );
-    expect(jevModelFor("typesafe", "typesafe/jev-1.14.0")).toBe("jev-1.14.0");
+
+    const payload = buildJevBatchPayload([chunks[2] as DreamChunk]);
+    const res = await client({
+      model: "jev-latest",
+      ...payload,
+      timeoutMs: 3000,
+    });
+
+    expect(calledUrl).toBe("https://api.typesafe.ai/v1/systemone");
+    expect(calledInit?.headers).toMatchObject({
+      Authorization: "Bearer ts-secret",
+      "Content-Type": "application/json",
+    });
+    expect(JSON.parse(String(calledInit?.body))).toEqual({
+      model: "jev-latest",
+      ...payload,
+    });
+    expect(res).toEqual({
+      answers: { chunk_0: 0.82 },
+      inputTokens: 12,
+      outputTokens: 2,
+      model: "jev-latest",
+    });
   });
 });
 

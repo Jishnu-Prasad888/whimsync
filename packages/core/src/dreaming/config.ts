@@ -38,6 +38,8 @@ export const DreamingConfigSchema = z.object({
     batchSize: z.number().int().min(1).max(64),
     /** Per-request timeout; on timeout/error the batch passes (fail-open). */
     timeoutMs: z.number().int().min(100),
+    /** Maximum concurrent Jev batch requests per consolidation run. */
+    concurrency: z.number().int().min(1).max(32),
     failOpen: z.boolean(),
     /** TypeSafe Jev model name (e.g. `jev-latest`). */
     jevModel: z.string().min(1),
@@ -86,8 +88,9 @@ export type DreamingConfigOverrides = DeepPartial<DreamingConfig>;
 export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
   filter: {
     threshold: 0.35,
-    batchSize: 8,
-    timeoutMs: 3000,
+    batchSize: 25,
+    timeoutMs: 5000,
+    concurrency: 5,
     failOpen: true,
     jevModel: "jev-latest",
   },
@@ -162,6 +165,7 @@ export function dreamingOverridesFromEnv(
       threshold: num(env.DREAM_FILTER_THRESHOLD),
       batchSize: num(env.DREAM_FILTER_BATCH_SIZE),
       timeoutMs: num(env.DREAM_FILTER_TIMEOUT_MS),
+      concurrency: num(env.DREAM_FILTER_CONCURRENCY),
       failOpen: bool(env.DREAM_FILTER_FAIL_OPEN),
       jevModel: env.JEV_MODEL || undefined,
     },

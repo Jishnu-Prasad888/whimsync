@@ -72,12 +72,14 @@ describe("dreaming config", () => {
     const config = resolveDreamingConfig(
       {
         DREAM_FILTER_THRESHOLD: "0.5",
+        DREAM_FILTER_CONCURRENCY: "3",
         JEV_MODEL: "jev-1.15.0",
         LLM_MODEL: "m1",
       },
       { retrieval: { topK: 3 } },
     );
     expect(config.filter.threshold).toBe(0.5);
+    expect(config.filter.concurrency).toBe(3);
     expect(config.filter.jevModel).toBe("jev-1.15.0");
     expect(config.consolidation.model).toBe("m1");
     expect(config.retrieval.topK).toBe(3);
@@ -184,6 +186,32 @@ describe("noise gate", () => {
     );
     expect(nanResult.decisions).toEqual([
       { chunkId: "a", score: null, kept: true },
+    ]);
+  });
+
+  test("caps concurrent Jev batch requests and preserves decision order", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const result = await filterChunks(
+      { chunks },
+      { ...DEFAULT_DREAMING_CONFIG.filter, batchSize: 1, concurrency: 2 },
+      {
+        jev: async (req) => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((r) => setTimeout(r, 10));
+          inFlight--;
+          return fakeJev(req);
+        },
+      },
+    );
+
+    expect(maxInFlight).toBe(2);
+    expect(result.decisions.map((d) => d.chunkId)).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
     ]);
   });
 });

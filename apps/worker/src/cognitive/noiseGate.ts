@@ -129,39 +129,55 @@ export async function filterChunks(
 
   const jev = deps.jev ?? createJevClient();
   const batches = planBatches(input.chunks, config.batchSize);
+  const results: FilterDecision[][] = new Array(batches.length);
+  const batchErrors: (string | undefined)[] = new Array(batches.length);
 
-  const results = await Promise.all(
-    batches.map(async (batch) => {
-      try {
-        const { state, questions } = buildJevBatchPayload(batch);
-        const res = await jev({
-          model: config.jevModel,
-          state,
-          questions,
-          timeoutMs: config.timeoutMs,
-        });
-        addUsage(usage, res.model, res.inputTokens, res.outputTokens);
+  const scoreBatch = async (batchIndex: number): Promise<FilterDecision[]> => {
+    const batch = batches[batchIndex] as DreamChunk[];
+    try {
+      const { state, questions } = buildJevBatchPayload(batch);
+      const res = await jev({
+        model: config.jevModel,
+        state,
+        questions,
+        timeoutMs: config.timeoutMs,
+      });
+      addUsage(usage, res.model, res.inputTokens, res.outputTokens);
 
-        return batch.map((c, i) => {
-          const score = res.answers[chunkKey(i)];
-          // A chunk the model skipped or returned non-finite for falls back to failOpen.
-          if (typeof score !== "number" || !Number.isFinite(score)) {
-            return { chunkId: c.id, score: null, kept: config.failOpen };
-          }
-          return { chunkId: c.id, score, kept: score >= config.threshold };
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!config.failOpen) throw err;
-        errors.push(message);
-        return batch.map((c) => ({
-          chunkId: c.id,
-          score: null,
-          kept: true,
-        }));
+      return batch.map((c, i) => {
+        const score = res.answers[chunkKey(i)];
+        // A chunk the model skipped or returned non-finite for falls back to failOpen.
+        if (typeof score !== "number" || !Number.isFinite(score)) {
+          return { chunkId: c.id, score: null, kept: config.failOpen };
+        }
+        return { chunkId: c.id, score, kept: score >= config.threshold };
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!config.failOpen) throw err;
+      batchErrors[batchIndex] = message;
+      return batch.map((c) => ({
+        chunkId: c.id,
+        score: null,
+        kept: true,
+      }));
+    }
+  };
+
+  let next = 0;
+  const workerCount = Math.min(Math.max(1, config.concurrency), batches.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < batches.length) {
+        const i = next++;
+        results[i] = await scoreBatch(i);
       }
     }),
   );
+
+  for (const err of batchErrors) {
+    if (err) errors.push(err);
+  }
 
   return {
     decisions: results.flat(),

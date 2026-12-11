@@ -240,3 +240,17 @@ def test_structured_figure_survives_inline_replacement(tmp_path):
         "Intro\n\n> **[Figure (diagram)]**: Summary.\n\n"
         '```mermaid\nflowchart LR\n    A["x"] --> B["y"]\n```\n\nOutro'
     )
+
+
+def test_format_inline_figure_keeps_mermaid_with_frontmatter_and_directives():
+    from src.parsing.image_enricher import format_inline_figure
+    from src.schemas.parsing import FigureDescription
+
+    for source in (
+        "---\ntitle: Flow\n---\nflowchart TD\nA-->B",
+        "%%{init: {'theme': 'dark'}}%%\nflowchart TD\nA-->B",
+    ):
+        desc = FigureDescription(
+            id="f", decorative=False, kind="diagram", description="d", mermaid=source
+        )
+        assert f"```mermaid\n{source}\n```" in format_inline_figure(desc)

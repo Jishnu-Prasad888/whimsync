@@ -320,10 +320,28 @@ def _data_blocks(data: str) -> list[str]:
     return ["\n".join(b) for b in blocks]
 
 
+def _mermaid_header(source: str) -> str:
+    """
+    First word of the diagram declaration, skipping a leading `---` frontmatter
+    block and `%%` comment/directive lines, which Mermaid allows before it.
+    """
+    lines = source.splitlines()
+    i = 0
+    if lines and lines[0].strip() == "---":
+        end = next((j for j in range(1, len(lines)) if lines[j].strip() == "---"), None)
+        if end is not None:
+            i = end + 1
+    for line in lines[i:]:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("%%"):
+            return stripped.split(maxsplit=1)[0]
+    return ""
+
+
 def _mermaid_block(mermaid: str) -> str | None:
     """Fenced Mermaid block, or None when the source is empty or not a supported diagram."""
     source = _unfence(mermaid)
-    if not source or not source.split(maxsplit=1)[0].startswith(_MERMAID_HEADERS):
+    if not source or not _mermaid_header(source).startswith(_MERMAID_HEADERS):
         return None
     return f"```mermaid\n{source}\n```"
 

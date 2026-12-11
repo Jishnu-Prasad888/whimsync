@@ -11,7 +11,6 @@ import {
   persistPendingClaims,
 } from "../services/claimPersistence";
 import {
-  type ClaimedChunk,
   claimPendingChunks,
   recordFilterDecisions,
   releaseQueuedChunks,
@@ -19,13 +18,14 @@ import {
 } from "../services/dreamProgress";
 import { generateTextEmbedding } from "../services/embeddingService";
 import {
+  consolidateUnit,
   type DreamDeps,
   type DreamOutcome,
-  runDreamPipeline,
   type UnitOutcome,
 } from "./consolidator";
-import type { DreamChunk } from "./noiseGate";
-import { retrievalSignals } from "./retrieval";
+import { buildExtractionUnits } from "./contextPrep";
+import { type DreamChunk, filterChunks } from "./noiseGate";
+import { meanPoolNormalized } from "./retrieval";
 
 /**
  * One consolidation run for a source (Stage 4, DB side):
@@ -48,22 +48,23 @@ export interface DreamRunSummary {
 
 export class DreamRunError extends Error {}
 
-/** Postgres retriever for runDreamPipeline. */
+/** Postgres retriever for one unit, reusing Stage 3 `chunks.embedding` when present. */
 export function postgresRetriever(
   data: Pick<ConsolidationJobData, "workspaceId" | "sourceId">,
   retrieval: DreamingConfig["retrieval"],
 ): DreamDeps["retrieve"] {
-  const signals = retrievalSignals(retrieval.strategy);
-  return async (_unit, queryText) =>
-    fetchCandidateClaims({
+  return async (unit, queryText) => {
+    const queryEmbedding =
+      meanPoolNormalized(unit.chunks.map((c) => c.embedding)) ??
+      (await generateTextEmbedding(queryText));
+    return fetchCandidateClaims({
       workspaceId: data.workspaceId,
       sourceId: data.sourceId,
       queryText,
-      queryEmbedding: signals.vector
-        ? await generateTextEmbedding(queryText)
-        : undefined,
+      queryEmbedding,
       retrieval,
     });
+  };
 }
 
 async function commitUnit(
@@ -143,38 +144,57 @@ export async function runConsolidation(
   if (claimed.length === 0) return summary;
 
   // Source order across ingestions -> one global index for the pipeline
-  const chunks: DreamChunk[] = claimed.map((c: ClaimedChunk, index) => ({
+  const chunks: DreamChunk[] = claimed.map((c, index) => ({
     id: c.id,
     index,
     text: c.rawText,
+    embedding: c.embedding,
   }));
+  const pipelineStart = performance.now();
+  const unitOutcomes: UnitOutcome[] = [];
   const failedChunkIds: string[] = [];
   let firstError: string | undefined;
 
   try {
-    const outcome = await runDreamPipeline({ chunks }, config, {
-      retrieve: postgresRetriever(data, config.retrieval),
-      ...options.deps,
-    });
-    summary.outcome = outcome;
-    summary.units = outcome.units.length;
-    summary.filtered = outcome.filter.decisions.filter((d) => !d.kept).length;
-    await recordFilterDecisions(outcome.filter.decisions);
+    const filter = await filterChunks({ chunks }, config.filter, options.deps);
+    summary.filtered = filter.decisions.filter((d) => !d.kept).length;
+    await recordFilterDecisions(filter.decisions);
 
-    // Sequential commits keep supersede/dedup decisions ordered within the source
-    for (const unit of outcome.units) {
+    const units = buildExtractionUnits(
+      { chunks, decisions: filter.decisions },
+      config.context,
+    );
+    summary.units = units.length;
+
+    const unitDeps: DreamDeps = {
+      retrieve:
+        options.deps?.retrieve ?? postgresRetriever(data, config.retrieval),
+      extract: options.deps?.extract,
+      now: options.deps?.now,
+    };
+
+    // Retrieve, extract and commit each unit before the next so unit N+1 sees unit N's claims
+    for (const unit of units) {
+      const outcome = await consolidateUnit(unit, config, unitDeps);
+      unitOutcomes.push(outcome);
       try {
-        await commitUnit(data, source.metadata, unit);
+        await commitUnit(data, source.metadata, outcome);
         summary.committedUnits++;
       } catch (err) {
         summary.failedUnits++;
         firstError ??= err instanceof Error ? err.message : String(err);
-        failedChunkIds.push(...unit.unit.chunks.map((c) => c.id));
+        failedChunkIds.push(...unit.chunks.map((c) => c.id));
       }
     }
+
+    summary.outcome = {
+      filter,
+      units: unitOutcomes,
+      latencyMs: performance.now() - pipelineStart,
+    };
   } catch (err) {
-    // The filter itself failed (fail-open disabled): release everything
-    firstError = err instanceof Error ? err.message : String(err);
+    // Filter failed with fail-open off or decision recording failed: release everything
+    firstError ??= err instanceof Error ? err.message : String(err);
     failedChunkIds.push(...chunks.map((c) => c.id));
   }
 

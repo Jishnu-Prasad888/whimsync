@@ -55,9 +55,12 @@ export function buildExtractionUnits(
   return units;
 }
 
-/** The text sent as the episode (chunks tagged so evidence can be traced). */
+/** Plain concatenation of the unit's chunks (used for retrieval queries). */
+export function unitRawText(unit: ExtractionUnit): string {
+  return unit.chunks.map((c) => c.text).join("\n\n");
+}
+
+/** The text sent as the episode (chunks always tagged `[chunk N]` for evidence). */
 export function unitText(unit: ExtractionUnit): string {
-  return unit.chunks.length === 1
-    ? (unit.chunks[0] as DreamChunk).text
-    : unit.chunks.map((c) => `[chunk ${c.index}]\n${c.text}`).join("\n\n");
+  return unit.chunks.map((c) => `[chunk ${c.index}]\n${c.text}`).join("\n\n");
 }

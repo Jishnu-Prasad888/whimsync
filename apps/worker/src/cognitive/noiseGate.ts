@@ -19,6 +19,8 @@ export interface DreamChunk {
   /** Position within the source; chunks are scored in this order. */
   index: number;
   text: string;
+  /** Pre-computed Stage 3 chunk embedding reused by Step 4c retrieval. */
+  embedding?: number[] | null;
 }
 
 export interface FilterDecision {

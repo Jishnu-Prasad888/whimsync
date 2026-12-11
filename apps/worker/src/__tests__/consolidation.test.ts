@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 
+let embedSingleCalls = 0;
 mock.module("../services/embeddingService", () => ({
-  generateTextEmbedding: async (): Promise<number[]> => Array(768).fill(0.4),
+  generateTextEmbedding: async (): Promise<number[]> => {
+    embedSingleCalls++;
+    return Array(768).fill(0.4);
+  },
   generateTextEmbeddingsBatch: async (texts: string[]): Promise<number[][]> =>
     texts.map(() => Array(768).fill(0.4)),
 }));
@@ -28,8 +32,7 @@ import {
 } from "./testUtils";
 
 const CONFIG: DreamingConfig = mergeDreamingConfig(DEFAULT_DREAMING_CONFIG, {
-  // pgvector-only retrieval so the test runs without pg_search
-  retrieval: { strategy: "vector", topK: 5 },
+  retrieval: { strategy: "hybrid_recent", topK: 5, recentK: 2 },
 });
 
 const NOISE = "Hey everyone, mic check, can you hear me?";
@@ -68,6 +71,7 @@ function decisionResult(): CognitiveExtractionResult {
         categories: ["billing"],
         occurredAt: null,
         forgetAfter: null,
+        evidence: [{ chunkIndex: 2, excerpt: "strict ACID matters most" }],
       },
       {
         tempId: "c2",
@@ -77,21 +81,19 @@ function decisionResult(): CognitiveExtractionResult {
         categories: [],
         occurredAt: null,
         forgetAfter: "2026-12-12T00:00:00Z",
+        evidence: [{ chunkIndex: 3, excerpt: "exam tomorrow" }],
       },
     ],
     memoryRelationships: [],
     entityRelationships: [],
     mutations: [],
-    evidence: [
-      { claimTempId: "c1", excerpt: "strict ACID matters most" },
-      { claimTempId: "c2", excerpt: "exam tomorrow" },
-    ],
   };
 }
 
 async function seedPendingChunks(
   scope: WorkerTestScope,
   texts: string[],
+  withEmbeddings = true,
 ): Promise<{ ingestionId: string; chunkIds: string[] }> {
   return db.transaction(async (tx) => {
     const [ingestion] = await tx
@@ -120,6 +122,7 @@ async function seedPendingChunks(
           chunkStartOffset: 0,
           chunkEndOffset: text.length,
           rawText: text,
+          embedding: withEmbeddings ? Array(768).fill(0.4) : null,
           status: "completed" as const,
           dreamStatus: "pending" as const,
         })),
@@ -149,7 +152,8 @@ describe("Consolidation run (`runConsolidation`)", () => {
     await cleanupWorkerScopes([scope]);
   });
 
-  test("filters noise, consolidates the rest and settles dreaming", async () => {
+  test("filters noise, reuses chunk embeddings, consolidates and settles dreaming", async () => {
+    embedSingleCalls = 0;
     const { ingestionId, chunkIds } = await seedPendingChunks(scope, [
       NOISE,
       QUESTION,
@@ -173,6 +177,7 @@ describe("Consolidation run (`runConsolidation`)", () => {
       },
     );
 
+    expect(embedSingleCalls).toBe(0);
     expect(summary.claimed).toBe(4);
     expect(summary.filtered).toBe(2);
     expect(summary.committedUnits).toBe(1);
@@ -225,21 +230,34 @@ describe("Consolidation run (`runConsolidation`)", () => {
       },
     };
 
-    await expect(
+    const captureError = async (
+      fn: () => Promise<unknown>,
+    ): Promise<Error | null> => {
+      try {
+        await fn();
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err : new Error(String(err));
+      }
+    };
+
+    const retryErr = await captureError(() =>
       runConsolidation(
         { ...scope, mode: "instant" },
         { finalAttempt: false, config: CONFIG, deps: failing },
       ),
-    ).rejects.toThrow("model overloaded");
+    );
+    expect(retryErr?.message).toContain("model overloaded");
     expect((await chunkRows(chunkIds))[0]?.dreamStatus).toBe("pending");
     expect((await getIngestion(ingestionId)).dreamingStatus).toBe("pending");
 
-    await expect(
+    const finalErr = await captureError(() =>
       runConsolidation(
         { ...scope, mode: "instant" },
         { finalAttempt: true, config: CONFIG, deps: failing },
       ),
-    ).rejects.toThrow();
+    );
+    expect(finalErr).toBeInstanceOf(Error);
     expect((await chunkRows(chunkIds))[0]?.dreamStatus).toBe("failed");
     expect((await getIngestion(ingestionId)).dreamingStatus).toBe("failed");
   });
@@ -289,6 +307,95 @@ describe("Consolidation run (`runConsolidation`)", () => {
     expect(ids).toContain(live?.id);
     expect(ids).not.toContain(expired?.id);
     expect(ids).not.toContain(pending?.id);
+  });
+
+  test("commits units sequentially so unit 2 retrieves claims created by unit 1", async () => {
+    await seedPendingChunks(scope, [
+      "First decision: billing uses PostgreSQL.",
+      "Second update: team confirms PostgreSQL migration.",
+    ]);
+    const seenCandidates: string[][] = [];
+    let call = 0;
+
+    const summary = await runConsolidation(
+      { ...scope, mode: "instant" },
+      {
+        finalAttempt: false,
+        config: mergeDreamingConfig(CONFIG, {
+          context: { maxGroupChunks: 1, attachPrevChunk: false },
+          retrieval: { strategy: "hybrid_recent", topK: 15, recentK: 5 },
+        }),
+        deps: {
+          jev: fakeJev,
+          extract: async (_text, candidates) => {
+            seenCandidates.push(candidates.map((c) => c.content));
+            call++;
+            if (call === 1) {
+              return {
+                claims: [
+                  {
+                    tempId: "u1_c1",
+                    content: "Unit 1 decision: billing uses PostgreSQL.",
+                    kind: "decision",
+                    confidence: 0.95,
+                    categories: ["billing"],
+                    occurredAt: null,
+                    forgetAfter: null,
+                    evidence: [
+                      {
+                        chunkIndex: 0,
+                        excerpt: "billing uses PostgreSQL",
+                      },
+                    ],
+                  },
+                ],
+                memoryRelationships: [],
+                entityRelationships: [],
+                mutations: [],
+              };
+            }
+            return {
+              claims: [],
+              memoryRelationships: [],
+              entityRelationships: [],
+              mutations: [],
+            };
+          },
+        },
+      },
+    );
+
+    expect(summary.committedUnits).toBe(2);
+    expect(seenCandidates[1]).toContain(
+      "Unit 1 decision: billing uses PostgreSQL.",
+    );
+  });
+
+  test("bm25 + hybrid retrieval via ParadeDB matches keywords and handles punctuation", async () => {
+    const [bm25Match] = await db
+      .insert(schema.memoryClaims)
+      .values({
+        orgId: scope.orgId,
+        workspaceId: scope.workspaceId,
+        sourceId: scope.sourceId,
+        content: "ParadeDB BM25 indexes active memory claims cleanly.",
+        kind: "fact",
+        status: "active",
+        contentHash: claimContentHash(
+          "ParadeDB BM25 indexes active memory claims cleanly.",
+        ),
+        embedding: Array(768).fill(-0.4),
+      })
+      .returning({ id: schema.memoryClaims.id });
+
+    const candidates = await fetchCandidateClaims({
+      workspaceId: scope.workspaceId,
+      sourceId: scope.sourceId,
+      queryText: "ParadeDB BM25 --- !!! ???",
+      queryEmbedding: Array(768).fill(0.4),
+      retrieval: { strategy: "hybrid", topK: 10, recentK: 0, rrfK: 60 },
+    });
+    expect(candidates.map((c) => c.id)).toContain(bm25Match?.id);
   });
 });
 

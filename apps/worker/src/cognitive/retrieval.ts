@@ -8,8 +8,8 @@ import type { RetrievalStrategy } from "@whimsync/core";
 
 export function retrievalSignals(strategy: RetrievalStrategy) {
   return {
-    vector: ["vector", "hybrid", "hybrid_recent"].includes(strategy),
-    bm25: ["bm25", "hybrid", "hybrid_recent"].includes(strategy),
+    vector: true,
+    bm25: true,
     recent: strategy === "hybrid_recent",
   };
 }
@@ -42,6 +42,98 @@ export function reciprocalRankFusion(
 const TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
 export const tokenize = (text: string) =>
   (text.toLowerCase().match(TOKEN_RE) ?? []).filter((t) => t.length > 1);
+
+const BM25_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "that",
+  "this",
+  "with",
+  "from",
+  "are",
+  "was",
+  "were",
+  "have",
+  "has",
+  "had",
+  "not",
+  "but",
+  "you",
+  "your",
+  "our",
+  "their",
+  "they",
+  "them",
+  "his",
+  "her",
+  "its",
+  "will",
+  "would",
+  "can",
+  "could",
+  "should",
+  "into",
+  "about",
+  "than",
+  "then",
+  "when",
+  "where",
+  "which",
+  "what",
+  "who",
+  "been",
+  "being",
+]);
+
+/**
+ * Normalizes episode text into a deduplicated, bounded term string for
+ * ParadeDB BM25 (`|||`) so punctuation or long multi-chunk units do not bloat
+ * Tantivy disjunction clauses.
+ */
+export function bm25QueryText(text: string, maxTerms = 128): string {
+  const cleaned = tokenize(text)
+    .map((t) => t.replace(/[._-]+$/g, ""))
+    .filter((t) => t.length > 1);
+  const unique = [...new Set(cleaned)];
+  if (unique.length === 0) return "";
+  const informative = unique.filter((t) => !BM25_STOPWORDS.has(t));
+  const selected = informative.length > 0 ? informative : unique;
+  return selected.slice(0, maxTerms).join(" ");
+}
+
+/**
+ * Mean-pools non-empty vectors of identical dimension and returns an
+ * L2-normalized vector, or `null` when no valid vector is present.
+ */
+export function meanPoolNormalized(
+  vectors: (number[] | null | undefined)[],
+): number[] | null {
+  const valid = vectors.filter(
+    (v): v is number[] => Array.isArray(v) && v.length > 0,
+  );
+  if (valid.length === 0) return null;
+  const dims = (valid[0] as number[]).length;
+  const sum = new Array<number>(dims).fill(0);
+  let count = 0;
+  for (const vec of valid) {
+    if (vec.length !== dims) continue;
+    count++;
+    for (let i = 0; i < dims; i++) {
+      sum[i] = (sum[i] as number) + (vec[i] as number);
+    }
+  }
+  if (count === 0) return null;
+  let normSq = 0;
+  for (let i = 0; i < dims; i++) {
+    const avg = (sum[i] as number) / count;
+    sum[i] = avg;
+    normSq += avg * avg;
+  }
+  const norm = Math.sqrt(normSq);
+  if (!Number.isFinite(norm) || norm === 0) return null;
+  return sum.map((v) => v / norm);
+}
 
 /** Okapi BM25 over in-memory documents (used where ParadeDB is not available). */
 export function bm25Rank(

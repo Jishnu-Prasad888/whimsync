@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
   type CognitiveExtractionResult,
+  CognitiveExtractionResultSchema,
   DEFAULT_DREAMING_CONFIG,
   mergeDreamingConfig,
+  ProposedMutationSchema,
   resolveDreamingConfig,
 } from "@whimsync/core";
 import { resolveEvidence, runDreamPipeline } from "../cognitive/consolidator";
-import { buildExtractionUnits, unitText } from "../cognitive/contextPrep";
+import {
+  buildExtractionUnits,
+  unitRawText,
+  unitText,
+} from "../cognitive/contextPrep";
 import {
   buildJevBatchPayload,
   type DreamChunk,
@@ -14,7 +20,13 @@ import {
   JEV_NOISE_RUBRICS,
   planBatches,
 } from "../cognitive/noiseGate";
-import { bm25Rank, reciprocalRankFusion } from "../cognitive/retrieval";
+import {
+  bm25QueryText,
+  bm25Rank,
+  meanPoolNormalized,
+  reciprocalRankFusion,
+  retrievalSignals,
+} from "../cognitive/retrieval";
 import {
   createJevClient,
   type JevRequest,
@@ -64,7 +76,6 @@ const emptyResult: CognitiveExtractionResult = {
   memoryRelationships: [],
   entityRelationships: [],
   mutations: [],
-  evidence: [],
 };
 
 describe("dreaming config", () => {
@@ -88,12 +99,18 @@ describe("dreaming config", () => {
     );
   });
 
-  test("invalid values are rejected", () => {
+  test("invalid values and removed retrieval strategies are rejected", () => {
     expect(() =>
       mergeDreamingConfig(DEFAULT_DREAMING_CONFIG, {
         filter: { threshold: 2 },
       }),
     ).toThrow();
+    expect(() =>
+      mergeDreamingConfig(DEFAULT_DREAMING_CONFIG, {
+        retrieval: { strategy: "vector" as never },
+      }),
+    ).toThrow();
+    expect(DEFAULT_DREAMING_CONFIG.consolidation.maxOutputTokens).toBe(32768);
   });
 });
 
@@ -233,6 +250,13 @@ describe("context prep", () => {
     expect(units[0]?.prevContext?.id).toBe("b");
     expect(units[0]?.chunks.map((c) => c.id)).toEqual(["c", "d"]);
     expect(unitText(units[0] as never)).toContain("[chunk 2]");
+    expect(unitRawText(units[0] as never)).not.toContain("[chunk 2]");
+
+    const single = buildExtractionUnits(
+      { chunks: [chunks[2]], decisions: [decisions[2]] },
+      { attachPrevChunk: false, maxGroupChunks: 25 },
+    );
+    expect(unitText(single[0] as never)).toBe(`[chunk 2]\n${chunks[2].text}`);
   });
 
   test("does not split on filtered chunks and batches up to maxGroupChunks", () => {
@@ -279,16 +303,127 @@ describe("retrieval", () => {
     );
     expect(fused).toEqual(["y", "x", "r"]);
   });
+
+  test("only hybrid and hybrid_recent strategies remain", () => {
+    expect(retrievalSignals("hybrid")).toEqual({
+      vector: true,
+      bm25: true,
+      recent: false,
+    });
+    expect(retrievalSignals("hybrid_recent")).toEqual({
+      vector: true,
+      bm25: true,
+      recent: true,
+    });
+  });
+
+  test("bm25QueryText sanitizes, filters stopwords, and bounds terms", () => {
+    expect(bm25QueryText("--- !!! ??? ()")).toBe("");
+    expect(
+      bm25QueryText("The billing ledger uses Postgres and the team uses ACID."),
+    ).toBe("billing ledger uses postgres team acid");
+    const manyTerms = Array.from({ length: 200 }, (_, i) => `term_${i}`).join(
+      " ",
+    );
+    expect(bm25QueryText(manyTerms, 50).split(" ")).toHaveLength(50);
+  });
+
+  test("meanPoolNormalized averages and normalizes non-null embeddings", () => {
+    expect(meanPoolNormalized([null, undefined])).toBeNull();
+    expect(meanPoolNormalized([[0, 0]])).toBeNull();
+    const pooled = meanPoolNormalized([[3, 0], null, [0, 4]]);
+    expect(pooled).not.toBeNull();
+    expect(pooled?.[0]).toBeCloseTo(1.5 / Math.hypot(1.5, 2), 6);
+    expect(pooled?.[1]).toBeCloseTo(2 / Math.hypot(1.5, 2), 6);
+  });
 });
 
 describe("evidence and jev client", () => {
-  test("resolves excerpts to their chunk and offsets", () => {
+  test("resolves nested evidence using chunkIndex even with duplicate text", () => {
+    const dupChunks: DreamChunk[] = [
+      { id: "c0", index: 0, text: "Agreed to revisit next week." },
+      { id: "c1", index: 1, text: "Decision: Agreed to revisit next week." },
+    ];
     const [ev] = resolveEvidence(
-      [{ claimTempId: "t", excerpt: "strict ACID" }],
-      chunks,
+      [
+        {
+          tempId: "t",
+          content: "Team agreed to revisit.",
+          kind: "decision",
+          confidence: 0.9,
+          categories: [],
+          occurredAt: null,
+          forgetAfter: null,
+          evidence: [
+            { chunkIndex: 1, excerpt: "Agreed to revisit next week." },
+          ],
+        },
+      ],
+      dupChunks,
     );
-    expect(ev?.chunkId).toBe("c");
-    expect(ev?.startOffset).toBe(chunks[2]?.text.indexOf("strict ACID"));
+    expect(ev?.chunkId).toBe("c1");
+    expect(ev?.startOffset).toBe(
+      dupChunks[1]?.text.indexOf("Agreed to revisit next week."),
+    );
+
+    const [nonVerbatim] = resolveEvidence(
+      [
+        {
+          tempId: "t2",
+          content: "Team agreed.",
+          kind: "fact",
+          confidence: 0.8,
+          categories: [],
+          occurredAt: null,
+          forgetAfter: null,
+          evidence: [{ chunkIndex: 1, excerpt: "paraphrased excerpt" }],
+        },
+      ],
+      dupChunks,
+    );
+    expect(nonVerbatim).toEqual({
+      claimTempId: "t2",
+      excerpt: "paraphrased excerpt",
+      chunkId: "c1",
+      startOffset: null,
+      endOffset: null,
+    });
+  });
+
+  test("shrunk schema rejects noop mutations and accepts replacementTempId", () => {
+    expect(() =>
+      ProposedMutationSchema.parse({
+        targetClaimId: "c0",
+        action: "noop",
+        reason: "unchanged",
+      }),
+    ).toThrow();
+
+    const parsed = CognitiveExtractionResultSchema.parse({
+      claims: [
+        {
+          tempId: "c1",
+          content: "User now uses Postgres.",
+          kind: "decision",
+          confidence: 0.95,
+          categories: ["db"],
+          occurredAt: null,
+          forgetAfter: null,
+          evidence: [{ chunkIndex: 0, excerpt: "uses Postgres" }],
+        },
+      ],
+      memoryRelationships: [],
+      entityRelationships: [],
+      mutations: [
+        {
+          targetClaimId: "old-id",
+          action: "update",
+          replacementTempId: "c1",
+          reason: "Switched DB",
+        },
+      ],
+    });
+    expect(parsed.mutations[0]?.replacementTempId).toBe("c1");
   });
 
   test("parses TypeSafe Jev response and posts to /v1/systemone", async () => {

@@ -18,7 +18,11 @@ import {
   schema,
   sql,
 } from "@whimsync/db";
-import { reciprocalRankFusion, retrievalSignals } from "../cognitive/retrieval";
+import {
+  bm25QueryText,
+  reciprocalRankFusion,
+  retrievalSignals,
+} from "../cognitive/retrieval";
 import { generateTextEmbeddingsBatch } from "./embeddingService";
 
 /** SHA-256 of the trimmed, lowercased claim text (dedup key). */
@@ -60,7 +64,9 @@ const candidateColumns = {
 
 /**
  * Nearest active claims by cosine distance. Repeats the partial HNSW
- * predicate and orders by the bare `<=>` expression so the index serves it.
+ * predicate and orders by the bare `<=>` expression so the index serves it,
+ * with `hnsw.iterative_scan = 'relaxed_order'` so workspace post-filtering
+ * keeps scanning past rows belonging to other tenants.
  */
 export async function vectorCandidateIds(params: {
   workspaceId: string;
@@ -68,34 +74,39 @@ export async function vectorCandidateIds(params: {
   limit: number;
 }): Promise<string[]> {
   const query = JSON.stringify(params.queryEmbedding);
-  const rows = await db
-    .select({ id: schema.memoryClaims.id })
-    .from(schema.memoryClaims)
-    .where(
-      and(
-        retrievable(params.workspaceId),
-        isNotNull(schema.memoryClaims.embedding),
-      ),
-    )
-    .orderBy(sql`${schema.memoryClaims.embedding} <=> ${query}::vector`)
-    .limit(params.limit);
+  const rows = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT NULL::vector`);
+    await tx.execute(sql`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
+    return tx
+      .select({ id: schema.memoryClaims.id })
+      .from(schema.memoryClaims)
+      .where(
+        and(
+          retrievable(params.workspaceId),
+          isNotNull(schema.memoryClaims.embedding),
+        ),
+      )
+      .orderBy(sql`${schema.memoryClaims.embedding} <=> ${query}::vector`)
+      .limit(params.limit);
+  });
   return rows.map((r) => r.id);
 }
 
-/** Active claims ranked by ParadeDB BM25 over `content`. */
+/** Active claims ranked by ParadeDB BM25 (`|||`) over `content`. */
 export async function bm25CandidateIds(params: {
   workspaceId: string;
   queryText: string;
   limit: number;
 }): Promise<string[]> {
-  if (!params.queryText.trim()) return [];
+  const query = bm25QueryText(params.queryText);
+  if (!query) return [];
   const rows = await db
     .select({ id: schema.memoryClaims.id })
     .from(schema.memoryClaims)
     .where(
       and(
         retrievable(params.workspaceId),
-        sql`${schema.memoryClaims.content} @@@ pdb.match_disjunction(${params.queryText})`,
+        sql`${schema.memoryClaims.content} ||| ${query}`,
       ),
     )
     .orderBy(sql`pdb.score(${schema.memoryClaims.id}) DESC`)
@@ -124,20 +135,20 @@ export async function recentSourceCandidateIds(params: {
 }
 
 /**
- * Candidate prior claims for one consolidation unit, per the retrieval
- * strategy: vector (HNSW), BM25 (ParadeDB), or both fused by reciprocal rank,
- * plus (`hybrid_recent`) the source's latest claims appended when missing.
+ * Candidate prior claims for one consolidation unit: vector (HNSW) and BM25
+ * (ParadeDB) fused by reciprocal rank, plus (`hybrid_recent`) the source's
+ * latest claims pinned when missing.
  */
 export async function fetchCandidateClaims(params: {
   workspaceId: string;
   sourceId: string;
   queryText: string;
-  /** Required when the strategy uses the vector signal. */
+  /** Query embedding for vector similarity search. */
   queryEmbedding?: number[];
   retrieval: DreamingConfig["retrieval"];
 }): Promise<CandidateClaim[]> {
   const { retrieval } = params;
-  if (retrieval.strategy === "none" || retrieval.topK === 0) return [];
+  if (retrieval.topK === 0) return [];
   const signals = retrievalSignals(retrieval.strategy);
   if (signals.vector && !params.queryEmbedding) {
     throw new Error(

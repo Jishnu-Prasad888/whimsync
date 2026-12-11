@@ -10,13 +10,7 @@ import { z } from "zod";
  */
 
 /** Step 4c: how candidate prior claims are found. */
-export const RETRIEVAL_STRATEGIES = [
-  "none",
-  "vector",
-  "bm25",
-  "hybrid",
-  "hybrid_recent",
-] as const;
+export const RETRIEVAL_STRATEGIES = ["hybrid", "hybrid_recent"] as const;
 export type RetrievalStrategy = (typeof RETRIEVAL_STRATEGIES)[number];
 
 /** Step 4d: system-prompt variant. */
@@ -100,7 +94,7 @@ export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
   consolidation: {
     model: "gemini-3.5-flash-lite",
     temperature: 0,
-    maxOutputTokens: 4096,
+    maxOutputTokens: 32768,
     promptVariant: "default",
   },
   schedule: {

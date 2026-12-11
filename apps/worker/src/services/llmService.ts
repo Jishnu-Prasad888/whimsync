@@ -43,7 +43,7 @@ export async function executeStructuredExtraction(
       responseMimeType: "application/json",
       responseJsonSchema: CognitiveExtractionResultJsonSchema,
       temperature: options.temperature ?? 0.0,
-      maxOutputTokens: options.maxOutputTokens ?? 2048,
+      maxOutputTokens: options.maxOutputTokens ?? 32768,
     },
   });
 

@@ -28,10 +28,10 @@ Shared TypeScript contracts, queue definitions, cognitive schemas, and object st
 ### 2. Cognitive Extraction Schemas (`@whimsync/core/cognitive`)
 - **Zod Schemas for Structured LLM Extraction:**
   - `ProposedClaimSchema` / `ProposedClaim`
+  - `ProposedClaimEvidenceSchema` / `ProposedClaimEvidence`
   - `ProposedMemoryRelationshipSchema` / `ProposedMemoryRelationship`
   - `ProposedEntityRelationshipSchema` / `ProposedEntityRelationship`
   - `ProposedMutationSchema` / `ProposedMutation`
-  - `ProposedEvidenceSchema` / `ProposedEvidence`
   - `CognitiveExtractionResultSchema` / `CognitiveExtractionResult`
 - **Internal Payload Interfaces:**
   - `CognitiveExtractionPayload`

@@ -47,7 +47,7 @@ bun run lint                                              # Lint with Biome
 
 ## 4. Cognitive Extraction Rules (`src/cognitive/`)
 - **Configurable Stage 4:** Every strategy choice (filter, context, retrieval, consolidation, schedule) comes from `DreamingConfig` (`@whimsync/core`). Keep `noiseGate`, `contextPrep`, `retrieval` and `consolidator` free of database access: whimsync-evals calls them directly.
-- **Candidate Prior Retrieval:** Retrieve active, unexpired (`forget_after`) candidate claims of the job's `workspace_id`. The vector signal orders by cosine distance (`<=>` on the inline `memory_claims.embedding`), repeating the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) with the bare distance expression; the BM25 signal uses ParadeDB (`@@@`, `pdb.score`) on the partial `status = 'active'` index; signals are fused by reciprocal rank.
+- **Candidate Prior Retrieval:** Retrieve active, unexpired (`forget_after`) candidate claims of the job's `workspace_id`. The vector signal orders by cosine distance (`<=>` on the inline `memory_claims.embedding`) with `hnsw.iterative_scan = 'relaxed_order'`, repeating the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) with the bare distance expression; the BM25 signal uses ParadeDB (`|||`, `pdb.score`) on the partial `status = 'active'` index; signals are fused by reciprocal rank (`hybrid` | `hybrid_recent`).
 - **Single-Call Inference:** Prompts the configured consolidation model (`LLM_MODEL` by default) once per extraction unit with candidate claims and unit text using `responseJsonSchema: CognitiveExtractionResultJsonSchema` (from `@whimsync/core`). Never split claim generation and mutation proposals into separate LLM calls.
 - **Pending Review Invariant:** Every extracted claim must be durably written to `memory_claims` with `status = 'pending_review'` along with its inline embedding and the source's `metadata` before mutation evaluation runs. `pending_review` claims must never be retrievable in query endpoints.
 
@@ -55,7 +55,7 @@ bun run lint                                              # Lint with Biome
 
 ## 5. Atomic Mutation Engine (`src/mutations/`)
 All mutations, deduplications, and status transitions must resolve within a **single database transaction (`db.transaction`)**:
-1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`. Updates create replacement claims (owned by the current source) with an `UPDATES` relationship edge. Embed replacement text before opening the transaction.
+1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`. Updates link the newly extracted replacement claim (`replacementTempId`, already embedded in `pending_review` and deduplicated/activated in step 2) to the superseded claim with an `UPDATES` relationship edge.
 2. **Deduplication:** Check for active claims of the same source matching SHA-256 `contentHash` (`(source_id, content_hash)`). If a duplicate exists, delete the `pending_review` row and remap relationship pointers to the existing active claim ID.
 3. **Status Transition:** Atomically flip remaining new claims from `pending_review` -> `active`.
 4. **Evidence Citations:** Insert character offset ranges (`startOffset`, `endOffset`, `excerpt`) into the `evidence` table linking active claims to the chunk (`chunk_id`).

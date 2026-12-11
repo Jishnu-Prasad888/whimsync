@@ -37,9 +37,9 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
   1. Atomically claims every `pending` chunk of the source (`dream_status = queued`); chunks arriving meanwhile wait for the next run.
   2. Step 4a (`noiseGate.ts`): scores batches of chunks (`chunks[]` + `rubrics`) with TypeSafe Jev; chunks below the threshold become `filtered` (score kept in `dream_score`). Fails open.
   3. Step 4b (`contextPrep.ts`): groups kept chunks up to `maxGroupChunks` (`25`, without splitting on filtered gaps) and attaches a filtered predecessor as read-only context when `attachPrevChunk` is enabled.
-  4. Step 4c (`claimPersistence.fetchCandidateClaims`): `vector` (HNSW) | `bm25` (ParadeDB) | `hybrid` (RRF) | `hybrid_recent` (+ latest source claims), excluding non-active and expired (`forget_after`) claims.
-  5. Step 4d (`consolidator.ts`): one structured Gemini call per unit (claims with `forgetAfter`, edges, entities, mutations, evidence).
-  6. Per unit: writes `pending_review` claims, then `mutationEngine` commits in one transaction (supersede, dedup, flip to `active`, evidence resolved to the exact chunk and offsets, edges, entities) and marks the unit's chunks `consolidated`.
+  4. Step 4c (`claimPersistence.fetchCandidateClaims`): reuses unit chunk embeddings (mean-pooled + L2-normalized across multi-chunk units) for `pgvector` HNSW (`hnsw.iterative_scan = 'relaxed_order'`) fused via RRF with ParadeDB BM25 (`|||`) and optional latest source claims (`hybrid` | `hybrid_recent`), excluding non-active and expired (`forget_after`) claims.
+  5. Step 4d (`consolidator.ts`): one structured Gemini call per unit (`maxOutputTokens: 32768`; claims with `forgetAfter` and inline `chunkIndex` evidence, semantic edges, entities, and `update`/`delete` mutations via `replacementTempId`).
+  6. Per unit (sequentially so unit N+1 retrieves unit N's fresh claims): writes `pending_review` claims, then `mutationEngine` commits in one transaction (supersede, dedup, flip to `active`, `UPDATES` edges, evidence offsets into the exact chunk, semantic edges, entities) and marks the unit's chunks `consolidated`.
   7. Settles each ingestion's `dreaming_status`. A failed unit's chunks return to `pending` for the retry, or become `failed` on the last attempt.
 
 ### 3. Storage Sweep (`storageSweepConsumer.ts`)

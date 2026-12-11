@@ -26,6 +26,7 @@ export interface ClaimedChunk {
   ingestionId: string;
   chunkIndex: number;
   rawText: string;
+  embedding: number[] | null;
 }
 
 export interface PendingDreamStats {
@@ -120,6 +121,7 @@ export async function claimPendingChunks(
         ingestionId: schema.chunks.ingestionId,
         chunkIndex: schema.chunks.chunkIndex,
         rawText: schema.chunks.rawText,
+        embedding: schema.chunks.embedding,
       })
       .from(schema.chunks)
       .innerJoin(

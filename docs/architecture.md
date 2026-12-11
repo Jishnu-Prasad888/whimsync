@@ -170,22 +170,21 @@ uploads/{orgId}/{workspaceId}/{ingestionId}/
 - **Persistence:** Batch inserts rows into `chunks` and moves the ingestion to `indexing` with `total_chunks` in one transaction.
 
 ### Stage 4: Cognitive Extraction & Mutation Engine (`apps/worker`)
-- **Candidate Prior Retrieval:** Generates a 768-dimension embedding (`text-embedding-004`) for the chunk text. Retrieves the workspace's nearest active claims by cosine distance (`<=>`) on the inline `memory_claims.embedding`, served by a partial HNSW index (`WHERE status = 'active' AND embedding IS NOT NULL`).
-- **Single Structured Call:** Prompts `gemini-2.5-flash` with candidate claims and chunk text, constrained by a JSON Schema. Proposes:
-  - `claims`: Proposed memory claims with temporary IDs, a `claim_kind` and an optional `occurredAt`.
-  - `memoryRelationships`: Semantic edges (`UPDATES`, `EXTENDS`, `SUPPORTS`, `CONTRADICTS`, `DERIVES`, `MENTIONS`).
+- **Candidate Prior Retrieval:** Reuses each unit's pre-computed chunk embeddings (mean-pooled and L2-normalized across multi-chunk units) for `pgvector` HNSW cosine search (`<=>`, `hnsw.iterative_scan = 'relaxed_order'`) fused via RRF with ParadeDB BM25 (`|||`) and optional recent same-source claims (`hybrid` | `hybrid_recent`), excluding non-active and expired (`forget_after`) claims.
+- **Single Structured Call:** Prompts the configured Gemini consolidation model (`gemini-3.5-flash-lite` by default) once per extraction unit with candidate claims and `[chunk N]`-tagged unit text, constrained by a JSON Schema (`maxOutputTokens: 32768`). Proposes:
+  - `claims`: Proposed memory claims with temporary IDs, a `claim_kind`, optional `occurredAt`/`forgetAfter`, and inline `evidence: [{ chunkIndex, excerpt }]`.
+  - `memoryRelationships`: Semantic edges (`EXTENDS`, `SUPPORTS`, `CONTRADICTS`, `DERIVES`, `MENTIONS`).
   - `entityRelationships`: Subject-predicate-object-context quintuplets with a `reason`.
-  - `mutations`: Proposed actions on prior candidate claims (`update`, `delete`, `noop`).
-  - `evidence`: Verbatim substrings from source text.
-- **Pending Review Buffer:** Inserts new claims into `memory_claims` with `status = 'pending_review'`, their inline embeddings and the source's `metadata`.
-- **Atomic Mutation Evaluation:** Inside a single database transaction (`db.transaction`):
-  1. Applies mutations: sets updated/deleted active claims of the workspace to `status = 'superseded'`. Replacement claims (owned by the current source) receive an `UPDATES` relationship edge.
-  2. Content-hash deduplication: checks for active claims of the same source matching SHA-256 `contentHash`. If a duplicate exists, the pending claim is purged and relationships are remapped.
-  3. Status transition: flips remaining new claims from `pending_review` -> `active`.
-  4. Inserts evidence citations linking active claims to the chunk.
-  5. Inserts relationship edges into `memory_relationships` (duplicate active edges are skipped).
+  - `mutations`: Proposed `update` (`replacementTempId`) or `delete` actions on superseded candidate claims (unchanged candidates omitted).
+- **Pending Review Buffer:** Inserts new claims into `memory_claims` with `status = 'pending_review'`, their batched embeddings and the source's `metadata`.
+- **Sequential Per-Unit Commit (`db.transaction`):** Units commit sequentially so unit N+1 retrieves unit N's fresh claims. Inside each transaction:
+  1. Applies mutations: sets updated/deleted active claims of the workspace to `status = 'superseded'`.
+  2. Content-hash deduplication: checks for active claims of the same source matching SHA-256 `contentHash`. If a duplicate exists, the pending claim is purged and relationships are remapped; otherwise flips `pending_review` -> `active`.
+  3. Links `UPDATES` edges for applied `update` mutations (`replacementTempId` -> `targetClaimId`).
+  4. Inserts evidence citations linking active claims to the targeted chunk and character offsets.
+  5. Inserts semantic edges into `memory_relationships` (duplicate active edges are skipped).
   6. Upserts entities by `(workspace_id, normalized_name)` and inserts quintuplets into `entity_relationships`.
-  7. Settles the chunk and advances the ingestion's counters; the ingestion becomes `completed` once every chunk is settled.
+  7. Marks the unit's chunks `consolidated`, then settles the ingestion's `dreaming_status`.
 
 ---
 

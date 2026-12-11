@@ -1,9 +1,9 @@
-import crypto from "node:crypto";
-import type { CognitiveExtractionPayload } from "@whimsync/core";
+import type {
+  CognitiveExtractionPayload,
+  ProposedMutation,
+} from "@whimsync/core";
 import { and, db, eq, schema, sql } from "@whimsync/db";
-import { claimContentHash } from "../services/claimPersistence";
-import { generateTextEmbedding } from "../services/embeddingService";
-import { markChunkCompleted } from "../services/ingestionProgress";
+import { markChunksConsolidated } from "../services/dreamProgress";
 
 /**
  * Mutation Evaluation & Atomic Status Transition
@@ -11,7 +11,8 @@ import { markChunkCompleted } from "../services/ingestionProgress";
  * Executes a single atomic database transaction applying proposed mutations against candidate claims,
  * deduplicating new claims against the source's active claims by `contentHash`, atomically flipping
  * `pending_review` claims to `active` (and superseded claims to `superseded`), linking
- * `evidence`, `memory_relationships`, and `entity_relationships`, and settling the chunk.
+ * `evidence`, `memory_relationships` (including `UPDATES` for update mutations),
+ * `entity_relationships`, and marking the unit's chunks `consolidated`.
  */
 export async function evaluateAndApplyMutations(
   payload: CognitiveExtractionPayload,
@@ -29,28 +30,10 @@ export async function evaluateAndApplyMutations(
     tempIdToUUID.set(candidate.id, candidate.id);
   }
 
-  // Embed replacement texts before opening the transaction (no network I/O inside it)
-  const replacementEmbeddings = new Map<string, number[]>();
-  for (const mutation of payload.mutations) {
-    const text = mutation.replacementContent?.trim();
-    if (mutation.action !== "update" || !text) continue;
-    const hash = claimContentHash(text);
-    const alreadyExtracted = payload.extractedClaims.some(
-      (c) => c.contentHash === hash,
-    );
-    if (!alreadyExtracted && !replacementEmbeddings.has(hash)) {
-      replacementEmbeddings.set(hash, await generateTextEmbedding(text));
-    }
-  }
-
   await db.transaction(async (tx) => {
-    // 1. Evaluate & apply mutations against active candidate claims of this workspace
+    // 1. Supersede existing active candidate claims targeted by update/delete mutations
+    const appliedUpdates: ProposedMutation[] = [];
     for (const mutation of payload.mutations) {
-      if (mutation.action === "noop") {
-        continue;
-      }
-
-      // Flip 'active' -> 'superseded' to preserve the historical audit trail
       const [superseded] = await tx
         .update(schema.memoryClaims)
         .set({ status: "superseded", updatedAt: new Date() })
@@ -63,50 +46,9 @@ export async function evaluateAndApplyMutations(
         )
         .returning({ id: schema.memoryClaims.id });
 
-      const replacementText = mutation.replacementContent?.trim();
-      if (mutation.action !== "update" || !superseded || !replacementText) {
-        continue;
+      if (mutation.action === "update" && superseded) {
+        appliedUpdates.push(mutation);
       }
-
-      const replacementHash = claimContentHash(replacementText);
-      let replacementClaimUUID = payload.extractedClaims.find(
-        (c) => c.contentHash === replacementHash,
-      )?.id;
-
-      if (!replacementClaimUUID) {
-        // Insert the replacement as an active claim of the current source
-        replacementClaimUUID = crypto.randomUUID();
-        await tx.insert(schema.memoryClaims).values({
-          id: replacementClaimUUID,
-          ...scope,
-          sourceId: payload.sourceId,
-          content: replacementText,
-          kind: "fact",
-          status: "active",
-          confidence: 1.0,
-          categories: [],
-          contentHash: replacementHash,
-          metadata: {
-            ...payload.sourceMetadata,
-            updateReason: mutation.reason,
-          },
-          embedding: replacementEmbeddings.get(replacementHash),
-        });
-      }
-
-      // Link UPDATES relationship (`replacementClaim -> targetClaim`)
-      await tx
-        .insert(schema.memoryRelationships)
-        .values({
-          ...scope,
-          sourceClaimId: replacementClaimUUID,
-          targetClaimId: mutation.targetClaimId,
-          relation: "UPDATES",
-          confidence: 1.0,
-          reason: mutation.reason,
-          validAt: new Date(),
-        })
-        .onConflictDoNothing();
     }
 
     // 2. Deduplicate against the source's active claims and flip the rest to `active`
@@ -137,14 +79,40 @@ export async function evaluateAndApplyMutations(
       }
     }
 
-    // 3. Evidence citations linking active claims to the chunk
+    // 2b. Link UPDATES relationships after dedup so tempIds resolve to surviving UUIDs
+    const updateEdges = [];
+    for (const mutation of appliedUpdates) {
+      const replacementUUID = mutation.replacementTempId
+        ? tempIdToUUID.get(mutation.replacementTempId)
+        : undefined;
+      if (!replacementUUID || replacementUUID === mutation.targetClaimId) {
+        continue;
+      }
+      updateEdges.push({
+        ...scope,
+        sourceClaimId: replacementUUID,
+        targetClaimId: mutation.targetClaimId,
+        relation: "UPDATES" as const,
+        confidence: 1.0,
+        reason: mutation.reason,
+        validAt: new Date(),
+      });
+    }
+    if (updateEdges.length > 0) {
+      await tx
+        .insert(schema.memoryRelationships)
+        .values(updateEdges)
+        .onConflictDoNothing();
+    }
+
+    // 3. Evidence citations linking active claims to the chunk holding each excerpt
     const evidenceToInsert = [];
     for (const ev of payload.evidence) {
       const targetUUID = tempIdToUUID.get(ev.claimTempId);
       if (targetUUID) {
         evidenceToInsert.push({
           claimId: targetUUID,
-          chunkId: payload.chunkId,
+          chunkId: ev.chunkId,
           startOffset: ev.startOffset,
           endOffset: ev.endOffset,
           excerpt: ev.excerpt,
@@ -216,11 +184,11 @@ export async function evaluateAndApplyMutations(
       });
     }
 
-    // 6. Settle the chunk and advance the ingestion's progress
-    await markChunkCompleted(tx, payload.chunkId);
+    // 6. Mark the unit's chunks consolidated
+    await markChunksConsolidated(tx, payload.chunkIds);
   });
 
   console.log(
-    `[MutationEngine] Successfully committed atomic transaction for chunk ${payload.chunkId}.`,
+    `[MutationEngine] Committed atomic transaction for ${payload.chunkIds.length} chunk(s) of source ${payload.sourceId}.`,
   );
 }

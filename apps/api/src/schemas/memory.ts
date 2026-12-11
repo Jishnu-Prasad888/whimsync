@@ -27,6 +27,16 @@ const SourceTargetFields = {
   title: z.string().trim().min(1).max(500).optional(),
 };
 
+/**
+ * What happens after chunking: `memory` (default) also dreams claims from the
+ * chunks, `only_rag` stops once chunks are indexed. `dreaming` picks when:
+ * `dynamic` (default) debounces per source, `instant` consolidates right away.
+ */
+const IngestionModeFields = {
+  taskType: z.enum(["memory", "only_rag"]).default("memory"),
+  dreaming: z.enum(["dynamic", "instant"]).default("dynamic"),
+};
+
 const SourceMetadataSchema = z.record(z.string(), z.unknown());
 
 const exclusiveSourceTarget = {
@@ -45,6 +55,7 @@ export const CreateMemorySchema = z
         "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
       ),
     ...SourceTargetFields,
+    ...IngestionModeFields,
     metadata: SourceMetadataSchema.optional(),
   })
   .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message);
@@ -101,6 +112,7 @@ export const UploadMemorySchema = z
         },
       ),
     ...SourceTargetFields,
+    ...IngestionModeFields,
     // Multipart fields are strings: metadata is a JSON-encoded object
     metadata: z
       .string()

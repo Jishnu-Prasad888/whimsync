@@ -1,9 +1,9 @@
 import { db } from "@whimsync/db";
 import { chunkerWorker, closeChunkerWorker } from "./consumers/chunkerConsumer";
 import {
-  closeExtractionWorker,
-  extractionWorker,
-} from "./consumers/extractionConsumer";
+  closeConsolidationWorker,
+  consolidationWorker,
+} from "./consumers/consolidationConsumer";
 import {
   closeStorageSweepWorker,
   scheduleStorageSweep,
@@ -13,8 +13,8 @@ import {
 console.log(
   "Whimsync BullMQ Worker initialized with shared DB client:",
   !!db,
-  "| Extraction Worker:",
-  extractionWorker.name,
+  "| Consolidation Worker:",
+  consolidationWorker.name,
   "| Chunker Worker:",
   chunkerWorker.name,
   "| Storage Sweep Worker:",
@@ -28,8 +28,8 @@ scheduleStorageSweep().catch((err) => {
 async function gracefulShutdown(signal: string) {
   console.log(`\n[Worker] Received ${signal}. Starting graceful shutdown...`);
   try {
-    await closeExtractionWorker();
     await closeChunkerWorker();
+    await closeConsolidationWorker();
     await closeStorageSweepWorker();
     await db.$client.end();
     console.log("[Worker] Graceful shutdown completed successfully.");

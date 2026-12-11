@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import type { ChunkExtractionJobData } from "@whimsync/core";
 import { db, eq, inArray, like, schema } from "@whimsync/db";
 
 /** IDs of a seeded user, org, default workspace and source. */
@@ -60,14 +59,26 @@ export async function seedWorkerScope(
   });
 }
 
+/** One seeded chunk with its scope. */
+export interface SeededChunk {
+  orgId: string;
+  workspaceId: string;
+  sourceId: string;
+  ingestionId: string;
+  chunkId: string;
+  rawText: string;
+}
+
 /**
- * Creates an inline-text ingestion of `text` in the scope's source with one
- * chunk covering it, and returns the matching extraction job payload.
+ * Creates an indexed inline-text ingestion of `text` in the scope's source
+ * with one chunk covering it. `dreamStatus` defaults to `queued` (claimed by
+ * a consolidation run).
  */
 export async function seedChunk(
   scope: WorkerTestScope,
   text: string,
-): Promise<ChunkExtractionJobData> {
+  dreamStatus: "pending" | "queued" = "queued",
+): Promise<SeededChunk> {
   return db.transaction(async (tx) => {
     const [ingestion] = await tx
       .insert(schema.ingestions)
@@ -77,8 +88,10 @@ export async function seedChunk(
         sourceId: scope.sourceId,
         sourceType: "inline_text",
         rawText: text,
-        status: "indexing",
+        status: "completed",
         totalChunks: 1,
+        processedChunks: 1,
+        dreamingStatus: dreamStatus === "queued" ? "dreaming" : "pending",
       })
       .returning({ id: schema.ingestions.id });
     const [chunk] = await tx
@@ -92,6 +105,8 @@ export async function seedChunk(
         chunkStartOffset: 0,
         chunkEndOffset: text.length,
         rawText: text,
+        status: "completed",
+        dreamStatus,
       })
       .returning({ id: schema.chunks.id });
 
@@ -102,9 +117,6 @@ export async function seedChunk(
       ingestionId: ingestion.id,
       chunkId: chunk.id,
       rawText: text,
-      chunkIndex: 0,
-      chunkStartOffset: 0,
-      chunkEndOffset: text.length,
     };
   });
 }

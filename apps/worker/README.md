@@ -25,24 +25,22 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
      - JSON: Object/array boundary-aware splitting.
      - Plain Text: Paragraph and sentence fallback splitting.
   3. Computes sequential monotonic character offsets (`chunkStartOffset`, `chunkEndOffset`). Chunks that cannot be located are placed directly after the previous chunk.
-  4. Atomically batch inserts rows into `chunks` and advances the ingestion to `indexing` with `total_chunks`. Failures record `error_message` and `completed_at`.
+  4. Embeds every chunk (768-dim, batched) before writing anything, then in one transaction inserts the chunks with their embeddings and completes the ingestion (`status = completed`: chunks are searchable). `dream_status` is `pending` for `memory` ingestions and `skipped` for `only_rag`. Failures record `error_message` and `completed_at`.
+  5. For `memory` ingestions, schedules consolidation per source (`dream:{workspaceId}:{sourceId}`): `instant` (or buffers hitting `15` pending chunks / `3000` approx tokens) runs or promotes immediately; smaller `dynamic` buffers debounce for `3 min` inactivity, clamped by a `15 min` max-wait ceiling from the oldest pending chunk (`DreamingConfig.schedule`). Retries skip splitting/inserting if the ingestion is already `completed`.
+- `preChunked` jobs (the API's inline fast path) skip steps 1-3 and only embed the existing chunk.
 
-### 2. Chunk Extraction Consumer (`extractionConsumer.ts`)
-- **Queue:** `chunk-extraction`
-- **Payload:** `ChunkExtractionJobData` (`orgId`, `workspaceId`, `sourceId`, `ingestionId`, `chunkId`, `rawText`, `chunkIndex`, offsets)
-- **Workflow:**
-  1. Loads the chunk (scoped to its workspace) and its source's `metadata`.
-  2. Generates a 768-dim query embedding (`text-embedding-004`) for the chunk text.
-  3. Retrieves the workspace's nearest active claims by `pgvector` cosine distance on the inline `memory_claims.embedding` (served by the partial HNSW index).
-  4. Executes a single structured call to `gemini-2.5-flash` proposing claims (with optional `occurredAt`), relationship edges, entity quintuplets, and mutations.
-  5. Durably writes proposed claims to `memory_claims` with `status = 'pending_review'`, their inline embeddings, and the source metadata.
-  6. Invokes `mutationEngine` in one transaction:
-     - Applies updates/deletes against active prior claims in the workspace (`status = 'superseded'`).
-     - Deduplicates against the source's active claims via SHA-256 `contentHash`.
-     - Flips new claims from `pending_review` -> `active`.
-     - Inserts character offset ranges into `evidence`.
-     - Inserts edges into `memory_relationships` (skipping duplicate active edges) and upserts entities by `normalized_name` before inserting quintuplets into `entity_relationships`.
-     - Marks the chunk `completed` and advances the ingestion's counters; the ingestion becomes `completed` once every chunk is settled. Jobs that exhaust their retries mark the chunk `failed`.
+### 2. Consolidation Consumer (`consolidationConsumer.ts`)
+- **Queue:** `consolidation` (serialized per source via a Redis lease + `DelayedError` backoff on contention)
+- **Payload:** `ConsolidationJobData` (`orgId`, `workspaceId`, `sourceId`, `mode`, optional `ingestionId`)
+- **Config:** `resolveDreamingConfig(process.env)` (`DREAM_*` env vars, see `.env.example`); whimsync-evals drives the same pipeline with per-run overrides.
+- **Workflow** (`cognitive/dreamRun.ts` around the pure `runDreamPipeline`):
+  1. Atomically claims every `pending` chunk of the source (`dream_status = queued`); chunks arriving meanwhile wait for the next run.
+  2. Step 4a (`noiseGate.ts`): scores batches of chunks (`chunks[]` + `rubrics`) with TypeSafe Jev; chunks below the threshold become `filtered` (score kept in `dream_score`). Fails open.
+  3. Step 4b (`contextPrep.ts`): groups kept chunks up to `maxGroupChunks` (`25`, without splitting on filtered gaps) and attaches a filtered predecessor as read-only context when `attachPrevChunk` is enabled.
+  4. Step 4c (`claimPersistence.fetchCandidateClaims`): reuses unit chunk embeddings (mean-pooled + L2-normalized across multi-chunk units) for `pgvector` HNSW (`hnsw.iterative_scan = 'relaxed_order'`) fused via RRF with ParadeDB BM25 (`|||`) and optional latest source claims (`hybrid` | `hybrid_recent`), excluding non-active and expired (`forget_after`) claims.
+  5. Step 4d (`consolidator.ts`): one structured Gemini call per unit (`maxOutputTokens: 32768`; claims with `forgetAfter` and inline `chunkIndex` evidence, semantic edges, entities, and `update`/`delete` mutations via `replacementTempId`).
+  6. Per unit (sequentially so unit N+1 retrieves unit N's fresh claims): writes `pending_review` claims, then `mutationEngine` commits in one transaction (supersede, dedup, flip to `active`, `UPDATES` edges, evidence offsets into the exact chunk, semantic edges, entities) and marks the unit's chunks `consolidated`.
+  7. Settles each ingestion's `dreaming_status`. A failed unit's chunks return to `pending` for the retry, or become `failed` on the last attempt.
 
 ### 3. Storage Sweep (`storageSweepConsumer.ts`)
 - **Queue:** `storage-sweep`, fed by a BullMQ job scheduler (one per cluster, every `STORAGE_SWEEP_INTERVAL_MS`).

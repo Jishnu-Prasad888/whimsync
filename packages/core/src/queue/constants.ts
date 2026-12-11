@@ -1,6 +1,7 @@
 export const DOCUMENT_PARSING_QUEUE = "document-parsing";
 export const CHUNKING_QUEUE = "chunking";
-export const CHUNK_EXTRACTION_QUEUE = "chunk-extraction";
+/** Stage 4 dreaming: filter, retrieve and consolidate a source's pending chunks. */
+export const CONSOLIDATION_QUEUE = "consolidation";
 export const CITATION_BBOX_QUEUE = "citation-bbox";
 export const STORAGE_SWEEP_QUEUE = "storage-sweep";
 

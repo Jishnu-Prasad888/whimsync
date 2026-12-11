@@ -16,10 +16,12 @@ import {
 import { users } from "./auth";
 import {
   dreamingModeEnum,
+  dreamingStatusEnum,
   ingestionOperationEnum,
   ingestionStatusEnum,
   parsingTierEnum,
   sourceTypeEnum,
+  taskTypeEnum,
 } from "./enums";
 import { workspaces } from "./orgs";
 
@@ -53,6 +55,8 @@ export const sources = pgTable(
       .$type<Record<string, unknown>>()
       .notNull()
       .default({}),
+    // Last time an ingestion of this source finished indexing (debounce telemetry)
+    lastIngestedAt: timestamp("last_ingested_at", { withTimezone: true }),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -114,7 +118,12 @@ export const ingestions = pgTable(
     markdownStorageKey: text("markdown_storage_key"),
 
     status: ingestionStatusEnum("status").notNull().default("queued"),
+    taskType: taskTypeEnum("task_type").notNull().default("memory"),
     dreaming: dreamingModeEnum("dreaming").notNull().default("dynamic"),
+    // Stage 4 consolidation; `status` tracks indexing readiness only
+    dreamingStatus: dreamingStatusEnum("dreaming_status")
+      .notNull()
+      .default("pending"),
     // Parser tier for binary documents; null for text/inline sources
     parsingTier: parsingTierEnum("parsing_tier"),
     // Internal parser telemetry written by apps/extractor

@@ -50,6 +50,29 @@ Enum dreaming_mode {
   instant
 }
 
+Enum task_type {
+  memory
+  only_rag
+}
+
+Enum dreaming_status {
+  pending
+  queued
+  dreaming
+  completed
+  skipped
+  failed
+}
+
+Enum chunk_dream_status {
+  pending
+  queued
+  filtered
+  consolidated
+  skipped
+  failed
+}
+
 Enum ingestion_status {
   queued
   parsing
@@ -186,6 +209,7 @@ Table sources {
   title text
   summary text [note: 'Summarizes the whole source across appends']
   metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Source-level metadata; merged onto extracted memory_claims.metadata']
+  last_ingested_at timestamptz [note: 'Last time an ingestion of this source finished indexing (debounce telemetry)']
 
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
@@ -230,7 +254,9 @@ Table ingestions {
 
   // Processing & telemetry
   status ingestion_status [not null, default: 'queued']
-  dreaming dreaming_mode [not null, default: 'dynamic', note: 'Processing mode: dynamic | instant']
+  task_type task_type [not null, default: 'memory', note: 'memory: index chunks and dream claims | only_rag: stop after chunk indexing']
+  dreaming dreaming_mode [not null, default: 'dynamic', note: 'When Stage 4 runs: dynamic (debounced per source) | instant']
+  dreaming_status dreaming_status [not null, default: 'pending', note: 'Stage 4 consolidation state, independent of indexing readiness (status)']
   parsing_tier parsing_tier [note: 'Parser tier for binary_document (balanced | max); null for text/inline']
   parse_metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Internal parser telemetry (pages per engine, figures described, cost-guard flags)']
   error_message text [note: 'Failure reason recorded when status = failed']
@@ -278,8 +304,11 @@ Table chunks {
   offsets_approximate boolean [not null, default: false, note: 'True when the chunker estimated the span because the exact text was not found in the source']
   raw_text text [not null]
   heading_path text
-  status chunk_status [not null, default: 'pending']
+  status chunk_status [not null, default: 'pending', note: 'completed once embedded and indexed (searchable)']
   error_message text
+  embedding vector(768) [note: '768-dim chunk embedding written at chunking time']
+  dream_status chunk_dream_status [not null, default: 'pending', note: 'Stage 4: pending -> queued -> filtered | consolidated (skipped for only_rag)']
+  dream_score real [note: 'Stage 4a noise-filter score; null when not scored or the filter failed open']
 
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
@@ -288,6 +317,9 @@ Table chunks {
     (ingestion_id, chunk_index) [unique, type: btree, name: 'chunks_ingestion_chunk_key']
     (source_id, created_at) [type: btree, name: 'chunks_source_created_idx']
     (org_id, workspace_id, status) [type: btree, name: 'chunks_scope_status_idx']
+    (source_id, dream_status) [type: btree, name: 'chunks_source_dream_status_idx', note: 'Consolidation claims a source pending chunks']
+    embedding [name: 'chunks_embedding_hnsw_idx', note: 'pgvector partial HNSW index: USING hnsw (embedding vector_cosine_ops) WHERE embedding IS NOT NULL']
+    raw_text [name: 'chunks_bm25_idx', note: "ParadeDB pg_search BM25 index: USING bm25 (id, workspace_id, heading_path, raw_text) WITH (key_field = 'id')"]
   }
 
   Note: '''
@@ -313,6 +345,7 @@ Table memory_claims {
   embedding vector(768) [note: '768-dim Gemini embedding stored inline (auto-TOASTed in Postgres; replaces polymorphic vectors table)']
 
   occurred_at timestamptz [note: 'Real-world occurrence timestamp']
+  forget_after timestamptz [note: 'Temporary claims stop being retrievable after this time (retrieval filters forget_after IS NULL OR forget_after > now())']
   recorded_at timestamptz [not null, default: `now()`, note: 'System ingestion timestamp']
   updated_at timestamptz [not null, default: `now()`]
 
@@ -324,6 +357,7 @@ Table memory_claims {
     metadata [name: 'memory_claims_metadata_gin_idx', note: 'PostgreSQL GIN index: USING gin (metadata jsonb_path_ops)']
     content [name: 'memory_claims_content_fts_idx', note: "PostgreSQL FTS GIN index: USING gin (to_tsvector('english', content))"]
     embedding [name: 'memory_claims_embedding_hnsw_idx', note: "pgvector partial HNSW index: USING hnsw (embedding vector_cosine_ops) WHERE status = 'active' AND embedding IS NOT NULL"]
+    content [name: 'memory_claims_bm25_idx', note: "ParadeDB pg_search partial BM25 index: USING bm25 (id, workspace_id, content) WITH (key_field = 'id') WHERE status = 'active'"]
   }
 
   Note: '''

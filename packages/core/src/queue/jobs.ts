@@ -24,6 +24,11 @@ export interface ChunkingJobData extends IngestionJobScope {
   rawTextInline?: string;
   fileName?: string;
   fileExtension?: string;
+  /**
+   * The API already inserted this ingestion's chunks (inline fast path): skip
+   * splitting and only embed, index and schedule dreaming.
+   */
+  preChunked?: boolean;
 }
 
 export interface CitationBBoxJobData {
@@ -33,11 +38,20 @@ export interface CitationBBoxJobData {
   pdfStorageKey: string;
 }
 
-export interface ChunkExtractionJobData extends IngestionJobScope {
-  chunkId: string;
-  rawText: string;
-  chunkIndex: number;
-  chunkStartOffset: number;
-  chunkEndOffset: number;
-  headingPath?: string | null;
+/**
+ * One consolidation (dreaming) run over every `pending` chunk of a source.
+ * `dynamic` jobs are debounced per source with
+ * `jobId = consolidationJobId(workspaceId, sourceId)`; `instant` jobs run now.
+ */
+export interface ConsolidationJobData {
+  orgId: string;
+  workspaceId: string;
+  sourceId: string;
+  mode: "dynamic" | "instant";
+  // Ingestion that triggered the run (telemetry only; the run covers the source)
+  ingestionId?: string;
 }
+
+/** Debounce key of a source's dynamic consolidation job. */
+export const consolidationJobId = (workspaceId: string, sourceId: string) =>
+  `dream:${workspaceId}:${sourceId}`;

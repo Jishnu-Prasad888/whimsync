@@ -6,17 +6,14 @@ mock.module("../services/embeddingService", () => ({
     texts.map(() => Array(768).fill(0.3)),
 }));
 
-import type {
-  ChunkExtractionJobData,
-  ClaimKind,
-  CognitiveExtractionPayload,
-} from "@whimsync/core";
+import type { ClaimKind, CognitiveExtractionPayload } from "@whimsync/core";
 import { and, db, eq, schema } from "@whimsync/db";
 import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
 import { claimContentHash } from "../services/claimPersistence";
 import {
   cleanupWorkerScopes,
   getIngestion,
+  type SeededChunk,
   seedChunk,
   seedWorkerScope,
   type WorkerTestScope,
@@ -48,17 +45,15 @@ async function insertClaim(
 }
 
 function buildPayload(
-  job: ChunkExtractionJobData,
+  job: SeededChunk,
   overrides: Partial<CognitiveExtractionPayload>,
 ): CognitiveExtractionPayload {
   return {
-    chunkId: job.chunkId,
-    ingestionId: job.ingestionId,
+    chunkIds: [job.chunkId],
     sourceId: job.sourceId,
     orgId: job.orgId,
     workspaceId: job.workspaceId,
     sourceMetadata: {},
-    rawText: job.rawText,
     candidateClaims: [],
     extractedClaims: [],
     memoryRelationships: [],
@@ -79,6 +74,7 @@ function extracted(id: string, tempId: string, content: string) {
     categories: [],
     contentHash: claimContentHash(content),
     occurredAt: null,
+    forgetAfter: null,
     embedding: Array(768).fill(0.1),
   };
 }
@@ -94,7 +90,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     await cleanupWorkerScopes([scope, otherScope]);
   });
 
-  test("flips `pending_review` to `active`, links evidence, and completes the chunk and ingestion", async () => {
+  test("flips `pending_review` to `active`, links evidence, and marks the chunk consolidated", async () => {
     const content = "User loves Postgres and pgvector.";
     const job = await seedChunk(scope, content);
     const pendingId = await insertClaim(scope, content, "pending_review");
@@ -105,6 +101,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
         evidence: [
           {
             claimTempId: "claim_1",
+            chunkId: job.chunkId,
             startOffset: 0,
             endOffset: content.length,
             excerpt: content,
@@ -130,15 +127,10 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .select()
       .from(schema.chunks)
       .where(eq(schema.chunks.id, job.chunkId));
-    expect(chunk.status).toBe("completed");
-
-    const ingestion = await getIngestion(job.ingestionId);
-    expect(ingestion.processedChunks).toBe(1);
-    expect(ingestion.status).toBe("completed");
-    expect(ingestion.completedAt).not.toBeNull();
+    expect(chunk.dreamStatus).toBe("consolidated");
   });
 
-  test("applies `update` mutations: supersedes the candidate and adds an embedded replacement with an UPDATES edge", async () => {
+  test("applies `update` mutations: supersedes the candidate and links replacement claim with an UPDATES edge", async () => {
     const job = await seedChunk(
       scope,
       "User no longer lives in New York, moved to Seattle.",
@@ -147,6 +139,11 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       scope,
       "User lives in New York.",
       "active",
+    );
+    const replacementId = await insertClaim(
+      scope,
+      "User lives in Seattle.",
+      "pending_review",
     );
 
     await evaluateAndApplyMutations(
@@ -159,11 +156,14 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
             recordedAt: new Date(),
           },
         ],
+        extractedClaims: [
+          extracted(replacementId, "claim_replace", "User lives in Seattle."),
+        ],
         mutations: [
           {
             targetClaimId: oldClaimId,
             action: "update",
-            replacementContent: "User lives in Seattle.",
+            replacementTempId: "claim_replace",
             reason: "User moved from New York to Seattle.",
           },
         ],
@@ -176,25 +176,64 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .where(eq(schema.memoryClaims.id, oldClaimId));
     expect(superseded.status).toBe("superseded");
 
-    const replacements = await db
+    const [replacement] = await db
       .select()
       .from(schema.memoryClaims)
-      .where(
-        and(
-          eq(schema.memoryClaims.workspaceId, scope.workspaceId),
-          eq(schema.memoryClaims.content, "User lives in Seattle."),
-          eq(schema.memoryClaims.status, "active"),
-        ),
-      );
-    expect(replacements.length).toBe(1);
-    expect(replacements[0].embedding?.length).toBe(768);
+      .where(eq(schema.memoryClaims.id, replacementId));
+    expect(replacement.status).toBe("active");
 
     const edges = await db
       .select()
       .from(schema.memoryRelationships)
       .where(
         and(
-          eq(schema.memoryRelationships.sourceClaimId, replacements[0].id),
+          eq(schema.memoryRelationships.sourceClaimId, replacementId),
+          eq(schema.memoryRelationships.targetClaimId, oldClaimId),
+          eq(schema.memoryRelationships.relation, "UPDATES"),
+        ),
+      );
+    expect(edges.length).toBe(1);
+  });
+
+  test("links UPDATES edge to surviving active claim when replacement deduplicates by contentHash", async () => {
+    const dupContent = "User works on Whimsync.";
+    const job = await seedChunk(scope, "Still working on Whimsync, not Acme.");
+    const oldClaimId = await insertClaim(
+      scope,
+      "User works at Acme.",
+      "active",
+    );
+    const existingActiveId = await insertClaim(scope, dupContent, "active");
+    const pendingDupId = await insertClaim(scope, dupContent, "pending_review");
+
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        candidateClaims: [
+          {
+            id: oldClaimId,
+            content: "User works at Acme.",
+            kind: "fact",
+            recordedAt: new Date(),
+          },
+        ],
+        extractedClaims: [extracted(pendingDupId, "claim_dup_upd", dupContent)],
+        mutations: [
+          {
+            targetClaimId: oldClaimId,
+            action: "update",
+            replacementTempId: "claim_dup_upd",
+            reason: "Changed company.",
+          },
+        ],
+      }),
+    );
+
+    const edges = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(
+        and(
+          eq(schema.memoryRelationships.sourceClaimId, existingActiveId),
           eq(schema.memoryRelationships.targetClaimId, oldClaimId),
           eq(schema.memoryRelationships.relation, "UPDATES"),
         ),
@@ -214,6 +253,7 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
         evidence: [
           {
             claimTempId: "claim_dup",
+            chunkId: job.chunkId,
             startOffset: 0,
             endOffset: content.length,
             excerpt: content,
@@ -290,8 +330,11 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .where(eq(schema.memoryRelationships.sourceClaimId, a));
     expect(edges.length).toBe(1);
 
-    const ingestion = await getIngestion(job.ingestionId);
-    expect(ingestion.status).toBe("completed");
+    const [chunk] = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.id, job.chunkId));
+    expect(chunk.dreamStatus).toBe("consolidated");
   });
 
   test("upserts entities case-insensitively and stores quintuplet context and reason", async () => {
@@ -348,16 +391,19 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     const mine = await insertClaim(scope, "Workspace A fact.", "active");
     const theirs = await insertClaim(otherScope, "Workspace B fact.", "active");
 
-    await expect(
-      (async () =>
-        db.insert(schema.memoryRelationships).values({
-          orgId: scope.orgId,
-          workspaceId: scope.workspaceId,
-          sourceClaimId: mine,
-          targetClaimId: theirs,
-          relation: "SUPPORTS",
-        }))(),
-    ).rejects.toThrow();
+    let rejection: unknown;
+    try {
+      await db.insert(schema.memoryRelationships).values({
+        orgId: scope.orgId,
+        workspaceId: scope.workspaceId,
+        sourceClaimId: mine,
+        targetClaimId: theirs,
+        relation: "SUPPORTS",
+      });
+    } catch (err) {
+      rejection = err;
+    }
+    expect(rejection).toBeInstanceOf(Error);
   });
 
   test("deleting a source cascades to its ingestions, chunks and claims", async () => {

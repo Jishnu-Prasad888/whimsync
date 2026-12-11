@@ -38,12 +38,14 @@ export class MemoryController {
       mode: body.mode,
       title: body.title,
       metadata: body.metadata,
+      taskType: body.taskType,
+      dreaming: body.dreaming,
     });
 
     return successResponse(
       c,
       result.chunkId
-        ? "Chunk ingested and queued for extraction"
+        ? "Chunk ingested and queued for indexing"
         : "Text ingestion started",
       {
         sourceId: result.sourceId,
@@ -72,6 +74,8 @@ export class MemoryController {
       title: body.title,
       metadata: body.metadata,
       tier: body.tier,
+      taskType: body.taskType,
+      dreaming: body.dreaming,
     });
 
     return successResponse(c, "Files uploaded", { results }, 202);

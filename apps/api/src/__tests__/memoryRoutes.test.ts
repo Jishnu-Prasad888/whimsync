@@ -1,9 +1,18 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
+import type { ChunkingJobData } from "@whimsync/core";
 import { db, schema } from "@whimsync/db";
 import { asc, eq } from "drizzle-orm";
 import { redisConnection } from "../config/redis";
 import { app } from "../index";
-import { chunkExtractionQueue } from "../lib/queue";
+import { chunkingQueue } from "../lib/queue";
 import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
 import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
@@ -11,6 +20,9 @@ import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
 const testClerkId = `memory-test-user-${crypto.randomUUID()}`;
 const memberClerkId = `memory-member-user-${crypto.randomUUID()}`;
 let personalOrgId: string;
+// Jobs are captured instead of reaching Redis, where a dev worker may run
+let enqueue: Mock<typeof chunkingQueue.add>;
+const lastJob = () => enqueue.mock.calls.at(-1)?.[1] as ChunkingJobData;
 
 // biome-ignore lint/suspicious/noExplicitAny: Test JSON payload inspection
 type Json = any;
@@ -40,12 +52,13 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     });
     const orgs = await tenantService.getUserOrgs(testClerkId);
     personalOrgId = orgs[0].id;
+    // biome-ignore lint/suspicious/noExplicitAny: queue stub returns no job
+    enqueue = spyOn(chunkingQueue, "add").mockResolvedValue(undefined as any);
   });
 
   afterAll(async () => {
     await cleanupUsersAndOrgs([testClerkId, memberClerkId]);
-    await chunkExtractionQueue.obliterate({ force: true });
-    await chunkExtractionQueue.close();
+    enqueue.mockRestore();
     await redisConnection.quit();
   });
 
@@ -126,7 +139,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     }
   });
 
-  test("POST /v1/memories with valid payload should create a source, ingestion and chunk, enqueue extraction, and return 202 Accepted", async () => {
+  test("POST /v1/memories with valid payload should create a source, ingestion and chunk, enqueue indexing, and return 202 Accepted", async () => {
     const textContent =
       "We decided to migrate our background worker to Bun and BullMQ.";
     const res = await postMemory({
@@ -138,7 +151,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(res.status).toBe(202);
     const json = (await res.json()) as Json;
     expect(json.success).toBe(true);
-    expect(json.message).toBe("Chunk ingested and queued for extraction");
+    expect(json.message).toBe("Chunk ingested and queued for indexing");
     expect(json.data.status).toBe("accepted");
     expect(typeof json.data.chunkId).toBe("string");
 
@@ -159,6 +172,15 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(ingestion.operation).toBe("create");
     expect(ingestion.status).toBe("indexing");
     expect(ingestion.createdByUserId).toBe(testClerkId);
+    expect(ingestion.taskType).toBe("memory");
+    expect(ingestion.dreaming).toBe("dynamic");
+    // Not claimable by consolidation until the chunker indexes it
+    expect(chunk.dreamStatus).toBe("skipped");
+    expect(lastJob()).toMatchObject({
+      ingestionId: json.data.ingestionId,
+      sourceType: "inline_text",
+      preChunked: true,
+    });
 
     const [source] = await db
       .select()
@@ -166,6 +188,57 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
       .where(eq(schema.sources.id, json.data.sourceId));
     expect(source.metadata).toEqual({ project: "whimsync" });
     expect(source.workspaceId).toBe(chunk.workspaceId);
+  });
+
+  test("POST /v1/memories persists taskType and dreaming on the ingestion", async () => {
+    const res = await postMemory({
+      text: "Index this for search only.",
+      taskType: "only_rag",
+      dreaming: "instant",
+    });
+    expect(res.status).toBe(202);
+    const json = (await res.json()) as Json;
+
+    const [ingestion] = await db
+      .select()
+      .from(schema.ingestions)
+      .where(eq(schema.ingestions.id, json.data.ingestionId));
+    expect(ingestion.taskType).toBe("only_rag");
+    expect(ingestion.dreaming).toBe("instant");
+  });
+
+  test("POST /v1/memories sends long text to the chunker with its settings", async () => {
+    const res = await postMemory({
+      text: "Long text. ".repeat(400),
+      dreaming: "instant",
+    });
+    expect(res.status).toBe(202);
+    const json = (await res.json()) as Json;
+    expect(json.data.chunkId).toBeUndefined();
+    expect(lastJob()).toMatchObject({
+      ingestionId: json.data.ingestionId,
+      fileExtension: ".txt",
+    });
+    expect(lastJob().preChunked).toBeUndefined();
+
+    const [ingestion] = await db
+      .select()
+      .from(schema.ingestions)
+      .where(eq(schema.ingestions.id, json.data.ingestionId));
+    expect(ingestion.dreaming).toBe("instant");
+    expect(ingestion.taskType).toBe("memory");
+  });
+
+  test("POST /v1/memories with an unknown taskType or dreaming mode should return 400", async () => {
+    for (const body of [
+      { text: "x", taskType: "summarize" },
+      { text: "x", dreaming: "later" },
+    ]) {
+      const res = await postMemory(body);
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as Json;
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+    }
   });
 
   test("POST /v1/memories with a customId should append later text to the same source", async () => {

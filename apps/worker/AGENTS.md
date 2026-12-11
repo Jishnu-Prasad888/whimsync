@@ -22,7 +22,7 @@ bun run lint                                              # Lint with Biome
 
 ## 2. Process Lifecycle & Graceful Shutdown
 - **Runtime:** TypeScript running natively on Bun.
-- **Graceful Shutdown:** All worker instances (`chunkerWorker`, `extractionWorker`) and database connections must be cleanly closed inside `gracefulShutdown()` in `src/index.ts`. Never exit without closing BullMQ workers.
+- **Graceful Shutdown:** All worker instances (`chunkerWorker`, `consolidationWorker`, `storageSweepWorker`) and database connections must be cleanly closed inside `gracefulShutdown()` in `src/index.ts`. Never exit without closing BullMQ workers.
 
 ---
 
@@ -35,7 +35,7 @@ bun run lint                                              # Lint with Biome
 - **Monotonic Offsets:** `calculateChunkOffsets()` must guarantee forward-only character progression (`chunkStartOffset`, `chunkEndOffset`). Chunk offsets must never leap backwards and stay within the source text.
 - **Approximate Offsets:** Chunks not found verbatim (prefix-only match, or not found because a splitter rewrote the text) get an estimated span and `offsetsApproximate: true`, persisted as `chunks.offsets_approximate`. Never present such spans as exact citations.
 - **Retries:** Mark an ingestion `failed` only on the job's final attempt (`isFinalAttempt` in `src/services/jobAttempts.ts`); `markStatusChunking` clears an earlier attempt's `error_message` and `completed_at`.
-- **Atomic Batch Insert:** Chunks must be batch-persisted to the `chunks` table, together with the ingestion's move to `indexing` and its `total_chunks`, inside a single database transaction (`chunkerRepository.ts`). Chunk offsets are non-null.
+- **Atomic Batch Insert:** Chunks are embedded first, then batch-persisted to the `chunks` table with their embeddings, together with the ingestion's move to `completed` (searchable), its `total_chunks` and `dreaming_status`, inside a single database transaction (`chunkerRepository.persistIndexedChunks`). Chunk offsets are non-null.
 
 ---
 
@@ -46,17 +46,18 @@ bun run lint                                              # Lint with Biome
 ---
 
 ## 4. Cognitive Extraction Rules (`src/cognitive/`)
-- **Candidate Prior Retrieval:** Retrieve active candidate claims of the job's `workspace_id` by cosine distance (`<=>` on the inline `memory_claims.embedding`). Repeat the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) and order by the bare distance expression so the index is used.
-- **Single-Call Inference:** Prompts `LLM_MODEL` with candidate claims and chunk text using `responseJsonSchema: CognitiveExtractionResultJsonSchema` (from `@whimsync/core`). Never split claim generation and mutation proposals into separate LLM calls.
+- **Configurable Stage 4:** Every strategy choice (filter, context, retrieval, consolidation, schedule) comes from `DreamingConfig` (`@whimsync/core`). Keep `noiseGate`, `contextPrep`, `retrieval` and `consolidator` free of database access: whimsync-evals calls them directly.
+- **Candidate Prior Retrieval:** Retrieve active, unexpired (`forget_after`) candidate claims of the job's `workspace_id`. The vector signal orders by cosine distance (`<=>` on the inline `memory_claims.embedding`) with `hnsw.iterative_scan = 'relaxed_order'`, repeating the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) with the bare distance expression; the BM25 signal uses ParadeDB (`|||`, `pdb.score`) on the partial `status = 'active'` index; signals are fused by reciprocal rank (`hybrid` | `hybrid_recent`).
+- **Single-Call Inference:** Prompts the configured consolidation model (`LLM_MODEL` by default) once per extraction unit with candidate claims and unit text using `responseJsonSchema: CognitiveExtractionResultJsonSchema` (from `@whimsync/core`). Never split claim generation and mutation proposals into separate LLM calls.
 - **Pending Review Invariant:** Every extracted claim must be durably written to `memory_claims` with `status = 'pending_review'` along with its inline embedding and the source's `metadata` before mutation evaluation runs. `pending_review` claims must never be retrievable in query endpoints.
 
 ---
 
 ## 5. Atomic Mutation Engine (`src/mutations/`)
 All mutations, deduplications, and status transitions must resolve within a **single database transaction (`db.transaction`)**:
-1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`. Updates create replacement claims (owned by the current source) with an `UPDATES` relationship edge. Embed replacement text before opening the transaction.
+1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`. Updates link the newly extracted replacement claim (`replacementTempId`, already embedded in `pending_review` and deduplicated/activated in step 2) to the superseded claim with an `UPDATES` relationship edge.
 2. **Deduplication:** Check for active claims of the same source matching SHA-256 `contentHash` (`(source_id, content_hash)`). If a duplicate exists, delete the `pending_review` row and remap relationship pointers to the existing active claim ID.
 3. **Status Transition:** Atomically flip remaining new claims from `pending_review` -> `active`.
 4. **Evidence Citations:** Insert character offset ranges (`startOffset`, `endOffset`, `excerpt`) into the `evidence` table linking active claims to the chunk (`chunk_id`).
 5. **Knowledge Graph:** Insert relationship edges into `memory_relationships` with `ON CONFLICT DO NOTHING` (duplicate active edges are rejected by a partial unique index), upsert entities by `(workspace_id, normalized_name)`, and insert quintuplets (`context`, `reason`) into `entity_relationships`.
-6. **Progress:** Settle the chunk (`markChunkCompleted`) in the same transaction so the ingestion's counters, status and `completed_at` stay consistent.
+6. **Progress:** Mark the unit's chunks `consolidated` (`markChunksConsolidated`) in the same transaction; the run then settles each ingestion's `dreaming_status` (`settleDreaming`).

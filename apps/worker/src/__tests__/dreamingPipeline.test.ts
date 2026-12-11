@@ -226,9 +226,8 @@ describe("context prep", () => {
 
   test("attaches the filtered predecessor as read-only context", () => {
     const units = buildExtractionUnits(
-      { topic: "DB", chunks, decisions },
+      { chunks, decisions },
       DEFAULT_DREAMING_CONFIG.context,
-      "batch",
     );
     expect(units).toHaveLength(1);
     expect(units[0]?.prevContext?.id).toBe("b");
@@ -236,16 +235,28 @@ describe("context prep", () => {
     expect(unitText(units[0] as never)).toContain("[chunk 2]");
   });
 
-  test("per_chunk grouping and switches", () => {
-    const units = buildExtractionUnits(
-      { topic: "DB", chunks, decisions },
-      { includeTopic: false, attachPrevChunk: false, maxGroupTokens: 3000 },
-      "per_chunk",
+  test("does not split on filtered chunks and batches up to maxGroupChunks", () => {
+    const gapDecisions = [
+      { chunkId: "a", score: 0.9, kept: true },
+      { chunkId: "b", score: 0.1, kept: false },
+      { chunkId: "c", score: 0.9, kept: true },
+      { chunkId: "d", score: 0.9, kept: true },
+    ];
+    const combined = buildExtractionUnits(
+      { chunks, decisions: gapDecisions },
+      { attachPrevChunk: false, maxGroupChunks: 25 },
     );
-    expect(units).toHaveLength(2);
-    expect(units.every((u) => u.prevContext === null && u.topic === null)).toBe(
-      true,
+    expect(combined).toHaveLength(1);
+    expect(combined[0]?.chunks.map((c) => c.id)).toEqual(["a", "c", "d"]);
+    expect(combined[0]?.prevContext).toBeNull();
+
+    const split = buildExtractionUnits(
+      { chunks, decisions: gapDecisions },
+      { attachPrevChunk: false, maxGroupChunks: 2 },
     );
+    expect(split).toHaveLength(2);
+    expect(split[0]?.chunks.map((c) => c.id)).toEqual(["a", "c"]);
+    expect(split[1]?.chunks.map((c) => c.id)).toEqual(["d"]);
   });
 });
 
@@ -343,7 +354,7 @@ describe("pipeline", () => {
   test("skips the LLM when every chunk is filtered", async () => {
     let calls = 0;
     const outcome = await runDreamPipeline(
-      { topic: null, chunks: chunks.filter((c) => c.id !== "c") },
+      { chunks: chunks.filter((c) => c.id !== "c") },
       DEFAULT_DREAMING_CONFIG,
       {
         jev: fakeJev,
@@ -358,9 +369,9 @@ describe("pipeline", () => {
     expect(calls).toBe(0);
   });
 
-  test("passes topic and prev context to the extractor", async () => {
+  test("passes prev context to the extractor", async () => {
     const seen: unknown[] = [];
-    await runDreamPipeline({ topic: "DB", chunks }, DEFAULT_DREAMING_CONFIG, {
+    await runDreamPipeline({ chunks }, DEFAULT_DREAMING_CONFIG, {
       jev: fakeJev,
       retrieve: async () => [],
       extract: async (_text, _c, options) => {
@@ -369,7 +380,6 @@ describe("pipeline", () => {
       },
     });
     expect(seen[0]).toMatchObject({
-      topic: "DB",
       prevContext: chunks[1]?.text,
     });
   });

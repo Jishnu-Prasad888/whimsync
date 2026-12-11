@@ -156,7 +156,7 @@ describe("Consolidation run (`runConsolidation`)", () => {
       DECISION,
       EXAM,
     ]);
-    const seen: { prevContext?: string | null; topic?: string | null }[] = [];
+    const seen: { prevContext?: string | null }[] = [];
 
     const summary = await runConsolidation(
       { ...scope, mode: "instant", ingestionId },
@@ -176,7 +176,6 @@ describe("Consolidation run (`runConsolidation`)", () => {
     expect(summary.claimed).toBe(4);
     expect(summary.filtered).toBe(2);
     expect(summary.committedUnits).toBe(1);
-    expect(seen[0]?.topic).toBe("Choosing DB for billing ledger");
     expect(seen[0]?.prevContext).toBe(QUESTION);
 
     const rows = new Map((await chunkRows(chunkIds)).map((r) => [r.id, r]));

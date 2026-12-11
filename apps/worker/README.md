@@ -36,7 +36,7 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
 - **Workflow** (`cognitive/dreamRun.ts` around the pure `runDreamPipeline`):
   1. Atomically claims every `pending` chunk of the source (`dream_status = queued`); chunks arriving meanwhile wait for the next run.
   2. Step 4a (`noiseGate.ts`): scores batches of chunks (`chunks[]` + `rubrics`) with TypeSafe Jev; chunks below the threshold become `filtered` (score kept in `dream_score`). Fails open.
-  3. Step 4b (`contextPrep.ts`): groups kept chunks into extraction units with the source title as topic and a filtered predecessor as read-only context.
+  3. Step 4b (`contextPrep.ts`): groups kept chunks up to `maxGroupChunks` (`25`, without splitting on filtered gaps) and attaches a filtered predecessor as read-only context when `attachPrevChunk` is enabled.
   4. Step 4c (`claimPersistence.fetchCandidateClaims`): `vector` (HNSW) | `bm25` (ParadeDB) | `hybrid` (RRF) | `hybrid_recent` (+ latest source claims), excluding non-active and expired (`forget_after`) claims.
   5. Step 4d (`consolidator.ts`): one structured Gemini call per unit (claims with `forgetAfter`, edges, entities, mutations, evidence).
   6. Per unit: writes `pending_review` claims, then `mutationEngine` commits in one transaction (supersede, dedup, flip to `active`, evidence resolved to the exact chunk and offsets, edges, entities) and marks the unit's chunks `consolidated`.

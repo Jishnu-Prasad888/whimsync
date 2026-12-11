@@ -26,8 +26,6 @@ export function systemInstructionFor(
 }
 
 export interface ExtractionPromptContext {
-  /** Source title, when the context step includes it. */
-  topic?: string | null;
   /** Filtered predecessor chunk, read-only. */
   prevContext?: string | null;
   /** Reference time for relative dates and forgetAfter. */
@@ -41,7 +39,6 @@ export function buildCognitiveExtractionPrompt(
 ): string {
   const parts: string[] = [];
   if (context.now) parts.push(`Current Time: ${context.now.toISOString()}`);
-  if (context.topic) parts.push(`Topic: ${context.topic}`);
   if (context.prevContext) {
     parts.push(
       `[Read-only context from previous chunk: do not extract claims from it]\n"${context.prevContext}"`,

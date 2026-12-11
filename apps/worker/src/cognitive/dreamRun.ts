@@ -114,7 +114,7 @@ export async function runConsolidation(
 ): Promise<DreamRunSummary> {
   const config = options.config ?? resolveDreamingConfig(process.env);
   const [source] = await db
-    .select({ title: schema.sources.title, metadata: schema.sources.metadata })
+    .select({ metadata: schema.sources.metadata })
     .from(schema.sources)
     .where(eq(schema.sources.id, data.sourceId))
     .limit(1);
@@ -152,14 +152,10 @@ export async function runConsolidation(
   let firstError: string | undefined;
 
   try {
-    const outcome = await runDreamPipeline(
-      { topic: source.title, chunks },
-      config,
-      {
-        retrieve: postgresRetriever(data, config.retrieval),
-        ...options.deps,
-      },
-    );
+    const outcome = await runDreamPipeline({ chunks }, config, {
+      retrieve: postgresRetriever(data, config.retrieval),
+      ...options.deps,
+    });
     summary.outcome = outcome;
     summary.units = outcome.units.length;
     summary.filtered = outcome.filter.decisions.filter((d) => !d.kept).length;

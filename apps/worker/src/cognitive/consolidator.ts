@@ -118,7 +118,6 @@ export async function consolidateUnit(
       temperature: config.consolidation.temperature,
       maxOutputTokens: config.consolidation.maxOutputTokens,
       promptVariant: config.consolidation.promptVariant,
-      topic: unit.topic,
       prevContext: unit.prevContext?.text ?? null,
       now: deps.now ?? new Date(),
       onUsage: (u) => {
@@ -147,7 +146,7 @@ export async function consolidateUnit(
 }
 
 export async function runDreamPipeline(
-  input: { topic: string | null; chunks: DreamChunk[] },
+  input: { chunks: DreamChunk[] },
   config: DreamingConfig,
   deps: DreamDeps,
 ): Promise<DreamOutcome> {
@@ -156,7 +155,6 @@ export async function runDreamPipeline(
   const units = buildExtractionUnits(
     { ...input, decisions: filter.decisions },
     config.context,
-    config.consolidation.grouping,
   );
 
   const outcomes: UnitOutcome[] = new Array(units.length);

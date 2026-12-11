@@ -19,10 +19,6 @@ export const RETRIEVAL_STRATEGIES = [
 ] as const;
 export type RetrievalStrategy = (typeof RETRIEVAL_STRATEGIES)[number];
 
-/** Step 4d: how kept chunks are grouped into LLM calls. */
-export const CONSOLIDATION_GROUPINGS = ["batch", "per_chunk"] as const;
-export type ConsolidationGrouping = (typeof CONSOLIDATION_GROUPINGS)[number];
-
 /** Step 4d: system-prompt variant. */
 export const PROMPT_VARIANTS = ["default", "strict"] as const;
 export type PromptVariant = (typeof PROMPT_VARIANTS)[number];
@@ -45,12 +41,10 @@ export const DreamingConfigSchema = z.object({
     jevModel: z.string().min(1),
   }),
   context: z.object({
-    /** Prefix each extraction unit with the source title. */
-    includeTopic: z.boolean(),
     /** Attach a filtered predecessor as read-only context. */
     attachPrevChunk: z.boolean(),
-    /** Upper bound for one extraction unit (approx. tokens, chars / 4). */
-    maxGroupTokens: z.number().int().min(100),
+    /** Maximum kept chunks grouped into one extraction unit. */
+    maxGroupChunks: z.number().int().min(1).max(64),
   }),
   retrieval: z.object({
     strategy: z.enum(RETRIEVAL_STRATEGIES),
@@ -64,7 +58,6 @@ export const DreamingConfigSchema = z.object({
     model: z.string().min(1),
     temperature: z.number().min(0).max(2),
     maxOutputTokens: z.number().int().min(256),
-    grouping: z.enum(CONSOLIDATION_GROUPINGS),
     promptVariant: z.enum(PROMPT_VARIANTS),
   }),
   schedule: z.object({
@@ -95,9 +88,8 @@ export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
     jevModel: "jev-latest",
   },
   context: {
-    includeTopic: true,
     attachPrevChunk: true,
-    maxGroupTokens: 3000,
+    maxGroupChunks: 25,
   },
   retrieval: {
     strategy: "hybrid_recent",
@@ -109,7 +101,6 @@ export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
     model: "gemini-3.5-flash-lite",
     temperature: 0,
     maxOutputTokens: 4096,
-    grouping: "batch",
     promptVariant: "default",
   },
   schedule: {
@@ -170,9 +161,8 @@ export function dreamingOverridesFromEnv(
       jevModel: env.JEV_MODEL || undefined,
     },
     context: {
-      includeTopic: bool(env.DREAM_CONTEXT_TOPIC),
       attachPrevChunk: bool(env.DREAM_CONTEXT_PREV_CHUNK),
-      maxGroupTokens: num(env.DREAM_CONTEXT_MAX_GROUP_TOKENS),
+      maxGroupChunks: num(env.DREAM_CONTEXT_MAX_GROUP_CHUNKS),
     },
     retrieval: {
       strategy: env.DREAM_RETRIEVAL as RetrievalStrategy | undefined,
@@ -184,9 +174,6 @@ export function dreamingOverridesFromEnv(
       model: env.DREAM_CONSOLIDATION_MODEL || env.LLM_MODEL || undefined,
       temperature: num(env.DREAM_CONSOLIDATION_TEMPERATURE),
       maxOutputTokens: num(env.DREAM_CONSOLIDATION_MAX_OUTPUT_TOKENS),
-      grouping: env.DREAM_CONSOLIDATION_GROUPING as
-        | ConsolidationGrouping
-        | undefined,
       promptVariant: env.DREAM_PROMPT_VARIANT as PromptVariant | undefined,
     },
     schedule: {

@@ -109,6 +109,58 @@ def _occurrence_for_link(link_rect: pymupdf.Rect, occurrences: list[dict[str, An
     return best
 
 
+def _min_cost_assignment(cost: list[list[float]]) -> list[int | None]:
+    """
+    Hungarian algorithm: assigns each row a distinct column minimising the total
+    cost. Rows beyond the number of columns are left unassigned (None).
+    """
+    n_rows = len(cost)
+    n_cols = len(cost[0]) if cost else 0
+    if not n_rows or not n_cols:
+        return [None] * n_rows
+    # Pad with dummy columns (cost 0 relative to a large real-column offset) so
+    # every row can be matched; a row matched to a dummy column gets nothing.
+    big = 1.0 + max(abs(c) for row in cost for c in row) * 2
+    n = n_rows
+    m = max(n_cols, n_rows)
+    a = [[0.0] * (m + 1)]
+    for row in cost:
+        a.append([0.0] + [c - big for c in row] + [0.0] * (m - n_cols))
+    u, v = [0.0] * (n + 1), [0.0] * (m + 1)
+    p, way = [0] * (m + 1), [0] * (m + 1)
+    for i in range(1, n + 1):
+        p[0], j0 = i, 0
+        minv, used = [float("inf")] * (m + 1), [False] * (m + 1)
+        while True:
+            used[j0] = True
+            i0, delta, j1 = p[j0], float("inf"), 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cur = a[i0][j] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j], way[j] = cur, j0
+                    if minv[j] < delta:
+                        delta, j1 = minv[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while j0:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+    result: list[int | None] = [None] * n_rows
+    for j in range(1, n_cols + 1):
+        if p[j]:
+            result[p[j] - 1] = j - 1
+    return result
+
+
 def inject_links_inline(page: pymupdf.Page, md_text: str) -> str:
     """
     Injects markdown links [anchor text](uri) into generated Markdown text.
@@ -145,7 +197,11 @@ def inject_links_inline(page: pymupdf.Page, md_text: str) -> str:
 
         occurrences = _page_occurrences(page, regex)
         scale = len(matches) / len(occurrences) if occurrences else 1.0
-        used: set[int] = set()
+        # Score every (link, match) pair and pick the assignment with the best
+        # total score, so a link whose own occurrence is missing from the Markdown
+        # cannot take the match that belongs to another link. Position breaks ties.
+        eps = 1.0 / ((len(matches) + 1) * (len(group) + 1))
+        cost = []
         for ordinal, link in enumerate(group):
             occ_idx = _occurrence_for_link(link["rect"], occurrences)
             if occ_idx is None:
@@ -154,24 +210,20 @@ def inject_links_inline(page: pymupdf.Page, md_text: str) -> str:
             else:
                 occ, expected = occurrences[occ_idx], occ_idx * scale
 
-            best_key, best_idx = None, None
+            row = []
             for idx, (_, _, md_before, md_after) in enumerate(matches):
-                if idx in used:
-                    continue
                 score = 0
                 if occ is not None:
                     score = _shared_prefix(occ["before"], md_before) + _shared_prefix(
                         occ["after"], md_after
                     )
-                key = (-score, abs(idx - expected), idx)
-                if best_key is None or key < best_key:
-                    best_key, best_idx = key, idx
+                row.append(-score + eps * abs(idx - expected))
+            cost.append(row)
 
-            if best_idx is None:
-                break
-            used.add(best_idx)
-            start, end = matches[best_idx][:2]
-            candidates.append((start, end, link["uri"]))
+        for ordinal, idx in enumerate(_min_cost_assignment(cost)):
+            if idx is not None:
+                start, end = matches[idx][:2]
+                candidates.append((start, end, group[ordinal]["uri"]))
 
     candidates.sort(key=lambda c: (c[0], -(c[1] - c[0])))
 

@@ -127,3 +127,14 @@ def test_repeated_anchor_text_uses_context_when_markdown_reorders_text():
         "[Docs](https://docs.example.com/v1) for version one are archived."
     )
     doc.close()
+
+
+def test_repeated_anchor_text_missing_linked_occurrence_does_not_steal_match():
+    """The first link's sentence is missing; it must not take the second link's match."""
+    doc = _repeated_anchor_page()
+
+    md = "Docs are also mirrored offline.\n\nDocs for version two are current."
+    result = inject_links_inline(doc[0], md)
+
+    assert "[Docs](https://docs.example.com/v2) for version two are current." in result
+    doc.close()

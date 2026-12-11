@@ -12,7 +12,7 @@ Whimsync is a stateful, explainable AI memory and context engine designed for AI
 ### Core Implemented Capabilities
 - **Single-Call Cognitive Extraction:** Evaluates an incoming chunk against prior candidate claims in a single structured Gemini call, proposing claims, semantic relationship edges, entity quintuplets, and mutations.
 - **Explainable Evidence Citations:** Every extracted claim links directly to immutable character offset ranges in source chunks via authoritative `evidence` records.
-- **Multi-Stage Document Ingestion:** Handles plain text (fast-path <= `FAST_PATH_CHAR_LIMIT` / 1500 chars), code/text files, and complex binary documents (PDF, DOCX, PPTX) via a Python layout parser and AST-aware chunking pipeline.
+- **Multi-Stage Document Ingestion:** Handles plain text (fast-path <= `FAST_PATH_CHAR_LIMIT` = `CHUNK_SIZE` / 1200 chars), code/text files, and complex binary documents (PDF, DOCX, PPTX) via a Python layout parser and AST-aware chunking pipeline.
 - **Unified Multi-Tenant Scoping:** Every account is an org; organizations and their workspaces form strict isolation boundaries enforced by composite foreign keys in PostgreSQL.
 - **Postgres + pgvector Knowledge Store:** Leverages PostgreSQL with `pgvector` HNSW cosine similarity indexing (`vector_cosine_ops`) for low-latency claim retrieval.
 
@@ -31,10 +31,10 @@ flowchart TD
         ResolveSource --> IngestRouter{"Payload Type"}
     end
 
-    IngestRouter -->|Plain Text <= 1500 chars| FastPath["Fast Path:<br/>Single chunk insert in DB"]
+    IngestRouter -->|Plain Text <= 1200 chars| FastPath["Fast Path:<br/>Single chunk insert in DB"]
     FastPath -->|CHUNK_EXTRACTION_QUEUE| ExtractorWorker["apps/worker: extractionConsumer"]
 
-    IngestRouter -->|Plain Text > 1500 chars| LongText["Long Text:<br/>raw text on the ingestion row"]
+    IngestRouter -->|Plain Text > 1200 chars| LongText["Long Text:<br/>raw text on the ingestion row"]
     LongText -->|CHUNKING_QUEUE| ChunkerWorker["apps/worker: chunkerConsumer"]
 
     IngestRouter -->|Binary Files: PDF, DOCX, PPTX| BinaryUpload["Store in S3/MinIO (raw)<br/>or reuse workspace parse cache"]
@@ -144,7 +144,7 @@ uploads/{orgId}/{workspaceId}/{ingestionId}/
 ```
 
 ### Stage 1: API Gateway (`apps/api`)
-- `POST /v1/memories`: Accepts plain text for a target source (`sourceId`, `customId`, or a new source) in a workspace. If <= `FAST_PATH_CHAR_LIMIT` (1500 chars), stores one row in `chunks` and enqueues to `chunk-extraction`. If > 1500 chars, stores the text on the ingestion and enqueues to `chunking`.
+- `POST /v1/memories`: Accepts plain text for a target source (`sourceId`, `customId`, or a new source) in a workspace. If <= `FAST_PATH_CHAR_LIMIT` (1200 chars), stores one row in `chunks` and enqueues to `chunk-extraction`. If > 1200 chars, stores the text on the ingestion and enqueues to `chunking`.
 - `POST /v1/memories/upload`: Accepts multipart file uploads. Calculates SHA-256: bytes already in the target source are reported as `existing`; identical bytes elsewhere in the workspace reuse the stored raw file and parsed Markdown (Stage 2 parse cache, `ingestions (workspace_id, file_hash)`). Novel files are stored in MinIO. Binary documents (`.pdf`, `.docx`, `.pptx`) are dispatched to `document-parsing` (or straight to `chunking` on a parse-cache hit). Text and code files are dispatched directly to `chunking`.
 
 ### Stage 2: Binary Document Parser (`apps/extractor`)

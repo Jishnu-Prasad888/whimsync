@@ -4,8 +4,10 @@ import re
 import pytest
 
 from src.config import settings
-from src.schemas.parsing import FigureImage
+from src.schemas.parsing import FigureDescription, FigureImage
 from src.services.vlm_service import (
+    FIGURE_BATCH_PROMPT,
+    FULL_PAGE_SCAN_PROMPT,
     VLMService,
     batch_crops,
     estimate_image_tokens,
@@ -166,3 +168,52 @@ async def test_describe_figures_forwards_explicit_model(monkeypatch):
     await svc.describe_figures([_crop(1)], model="gemini-3.1-flash-lite")
 
     assert seen_models == ["gemini-3.1-flash-lite"]
+
+
+async def test_structured_mermaid_and_table_fields_round_trip(monkeypatch):
+    mermaid = 'flowchart LR\n    A["Upload (PDF)"] --> B["Parse"]'
+    table = "| Quarter | Revenue |\n|---|---|\n| Q1 | 100 |\n| Q2 | [illegible] |"
+
+    class StructuredModels(FakeModels):
+        def generate_content(self, model, contents, config=None):
+            super().generate_content(model, contents, config)
+            descs = [
+                {**_desc("p1_c1"), "kind": "diagram", "mermaid": mermaid},
+                {**_desc("p1_c2"), "kind": "chart", "data": table},
+            ]
+            return type("Resp", (), {"text": json.dumps(descs)})()
+
+    svc = _service(StructuredModels(), monkeypatch)
+
+    result = await svc.describe_figures([_crop(1), _crop(2)])
+
+    assert result["p1_c1"].mermaid == mermaid
+    assert result["p1_c1"].data == ""
+    assert result["p1_c2"].data == table
+    assert result["p1_c2"].mermaid == ""
+
+
+def test_figure_json_cached_before_mermaid_field_still_parses():
+    legacy = json.dumps(
+        {
+            "id": "p1_c1",
+            "decorative": False,
+            "kind": "chart",
+            "description": "Old cached description.",
+            "text_in_image": "",
+            "data": "Series A",
+        }
+    )
+
+    desc = FigureDescription.model_validate_json(legacy)
+
+    assert desc.mermaid == ""
+    assert desc.data == "Series A"
+
+
+def test_prompts_ask_for_mermaid_and_gfm_tables():
+    for prompt in (FIGURE_BATCH_PROMPT, FULL_PAGE_SCAN_PROMPT):
+        assert "stateDiagram-v2" in prompt
+        assert "GitHub-Flavored Markdown table" in prompt
+        assert "[illegible]" in prompt
+    assert "```mermaid" in FULL_PAGE_SCAN_PROMPT

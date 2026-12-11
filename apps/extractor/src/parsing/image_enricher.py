@@ -279,14 +279,76 @@ def prepare_markdown_images(
     return prepared
 
 
+_FENCE_RE = re.compile(r"^\s*(```|~~~)[^\n]*\n(.*?)\n\s*\1\s*$", re.DOTALL)
+_TABLE_SEPARATOR_RE = re.compile(r"^\|(\s*:?-+:?\s*\|)+$")
+_MERMAID_HEADERS = ("flowchart", "graph", "sequenceDiagram", "stateDiagram", "erDiagram")
+
+
+def _unfence(text: str) -> str:
+    """Strip one enclosing code fence the model may have wrapped around its output."""
+    text = text.strip()
+    m = _FENCE_RE.match(text)
+    return m.group(2).strip() if m else text
+
+
+def _quote(label: str, text: str) -> list[str]:
+    """Blockquote lines for a labelled field, prefixing every line with '> '."""
+    first, *rest = text.splitlines()
+    return [f"> {label}: {first}", *(f"> {line}" if line.strip() else ">" for line in rest)]
+
+
+def _data_blocks(data: str) -> list[str]:
+    """
+    Split `data` into top-level Markdown blocks when it holds a GFM table: runs of
+    table rows become their own block so a table never shares a paragraph.
+    Returns [] when there is no table (the caller quotes it as plain text).
+    """
+    lines = [ln.strip() for ln in data.splitlines() if ln.strip()]
+    has_table = any(
+        lines[i].startswith("|") and _TABLE_SEPARATOR_RE.match(lines[i + 1].replace(" ", ""))
+        for i in range(len(lines) - 1)
+    )
+    if not has_table:
+        return []
+    blocks: list[list[str]] = []
+    for line in lines:
+        is_row = line.startswith("|")
+        if blocks and (blocks[-1][0].startswith("|") == is_row):
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+    return ["\n".join(b) for b in blocks]
+
+
+def _mermaid_block(mermaid: str) -> str | None:
+    """Fenced Mermaid block, or None when the source is empty or not a supported diagram."""
+    source = _unfence(mermaid)
+    if not source or not source.split(maxsplit=1)[0].startswith(_MERMAID_HEADERS):
+        return None
+    return f"```mermaid\n{source}\n```"
+
+
 def format_inline_figure(desc: FigureDescription) -> str:
-    """Format a FigureDescription as an inline Markdown blockquote."""
-    lines = [f"> **[Figure ({desc.kind})]**: {desc.description.strip()}"]
+    """
+    Format a FigureDescription as inline Markdown: the prose summary (and plain
+    text fields) as a blockquote, followed by any Mermaid diagram or GFM table as
+    top-level blocks, so Markdown parsers and the worker's chunker keep them intact.
+    """
+    quoted = [f"> **[Figure ({desc.kind})]**: {desc.description.strip()}"]
+    blocks: list[str] = []
     if desc.text_in_image.strip():
-        lines.append(f"> Text in image: {desc.text_in_image.strip()}")
-    if desc.data.strip():
-        lines.append(f"> Data: {desc.data.strip()}")
-    return "\n\n" + "\n".join(lines) + "\n\n"
+        quoted.extend(_quote("Text in image", desc.text_in_image.strip()))
+    data = _unfence(desc.data)
+    if data:
+        tables = _data_blocks(data)
+        if tables:
+            blocks.extend(tables)
+        else:
+            quoted.extend(_quote("Data", data))
+    mermaid = _mermaid_block(desc.mermaid)
+    if mermaid:
+        blocks.insert(0, mermaid)
+    return "\n\n" + "\n\n".join(["\n".join(quoted), *blocks]) + "\n\n"
 
 
 def apply_figure_descriptions(

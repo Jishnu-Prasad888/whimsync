@@ -282,9 +282,14 @@ describe("memoryIngestService.ingestFiles", () => {
     );
     spies.push(failing);
 
-    await expect(
-      ingest([textFile("lost.md", `# Lost ${crypto.randomUUID()}`)]),
-    ).rejects.toThrow("database unavailable");
+    let rejection: unknown;
+    try {
+      await ingest([textFile("lost.md", `# Lost ${crypto.randomUUID()}`)]);
+    } catch (err) {
+      rejection = err;
+    }
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toContain("database unavailable");
     expect(objects.size).toBe(0);
   });
 });

@@ -8,6 +8,15 @@ import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
 const testClerkId = `clerk-test-user-${crypto.randomUUID()}`;
 const testMemberClerkId = `clerk-member-user-${crypto.randomUUID()}`;
 
+async function captureRejection(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+    return undefined;
+  } catch (err) {
+    return err;
+  }
+}
+
 describe("UserService & TenantService Domain Integration Tests", () => {
   beforeAll(async () => {
     await cleanupStaleTestRows();
@@ -125,15 +134,16 @@ describe("UserService & TenantService Domain Integration Tests", () => {
     });
 
     // A grant to a non-member is rejected by the composite FK to org_memberships
-    await expect(
-      (async () =>
+    expect(
+      await captureRejection(() =>
         db.insert(schema.workspacePermissions).values({
           workspaceId: workspace.id,
           orgId,
           userId: testMemberClerkId,
           role: "viewer",
-        }))(),
-    ).rejects.toThrow();
+        }),
+      ),
+    ).toBeInstanceOf(Error);
 
     await db.insert(schema.orgMemberships).values({
       orgId,
@@ -179,13 +189,14 @@ describe("UserService & TenantService Domain Integration Tests", () => {
 
   test("org_memberships should allow only one owner per org", async () => {
     const orgs = await tenantService.getUserOrgs(testClerkId);
-    await expect(
-      (async () =>
+    expect(
+      await captureRejection(() =>
         db
           .update(schema.orgMemberships)
           .set({ role: "owner" })
-          .where(eq(schema.orgMemberships.userId, testMemberClerkId)))(),
-    ).rejects.toThrow();
+          .where(eq(schema.orgMemberships.userId, testMemberClerkId)),
+      ),
+    ).toBeInstanceOf(Error);
     expect(orgs[0].role).toBe("owner");
   });
 });

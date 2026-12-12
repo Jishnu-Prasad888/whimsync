@@ -23,6 +23,13 @@ from ..utils.logger import get_logger
 logger = get_logger("image_enricher")
 
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+# PyMuPDF4LLM writes the text layer found inside a picture right after its image
+# reference, one `<br>`-terminated line per text line between these markers.
+_PICTURE_TEXT_RE = re.compile(
+    r"\s*<!-- Start of picture text -->(.*?)<!-- End of picture text -->", re.DOTALL
+)
+_PICTURE_LINE_BREAK_RE = re.compile(r"<br>|\n")
+_HEADING_MARK_RE = re.compile(r"^(?=#{1,6}\s)")
 _CAPTION_RE = re.compile(r"^[\s*_#>-]*(figure|fig\.?|scheme|chart)\s*\d", re.IGNORECASE)
 _CAPTION_MAX_CHARS = 300
 _MAX_REENCODE_STEPS = 6
@@ -65,6 +72,7 @@ class _InspectedFile:
 class _CandidateOccurrence:
     page_number: int
     placeholder: str
+    picture_text: str
     path: Path
     caption: str | None
     detail_level: Literal["standard", "high"]
@@ -73,7 +81,10 @@ class _CandidateOccurrence:
 
 @dataclass
 class ImageOccurrence:
+    # Image reference plus the picture text block that follows it, if any.
     placeholder: str
+    # Markers-free picture text, kept when the image ends up without a description.
+    picture_text: str = ""
     unique_id: str | None = None
     drop_reason: str | None = None
 
@@ -99,6 +110,20 @@ def _resolve_image_path(raw_target: str, images_dir: Path) -> Path | None:
     if target.exists() and target.is_file():
         return target
     return None
+
+
+def _picture_text_to_plain(block: str) -> str:
+    """Plain lines of one picture text block; a leading '#' is never a heading there."""
+    lines = (ln.strip() for ln in _PICTURE_LINE_BREAK_RE.split(block))
+    return "\n".join(_HEADING_MARK_RE.sub(r"\\", ln) for ln in lines if ln)
+
+
+def unwrap_picture_text(md_text: str) -> str:
+    """Replace PyMuPDF4LLM picture text blocks with their plain text, dropping the markers."""
+    if not _PICTURE_TEXT_RE.search(md_text):
+        return md_text
+    text = _PICTURE_TEXT_RE.sub(lambda m: f"\n\n{_picture_text_to_plain(m.group(1))}\n\n", md_text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def _nearby_caption(md_text: str, start: int, end: int) -> str | None:
@@ -206,14 +231,17 @@ def prepare_markdown_images(
             if inspected is None:
                 inspected = _inspect_file(path, cfg)
                 file_cache[path] = inspected
+            block = _PICTURE_TEXT_RE.match(md, m.end())
+            end = block.end() if block else m.end()
             if inspected.drop_reason is None and inspected.content_hash:
                 hash_pages.setdefault(inspected.content_hash, set()).add(page_idx)
             candidates.append(
                 _CandidateOccurrence(
                     page_number=page_idx,
-                    placeholder=m.group(0),
+                    placeholder=md[m.start() : end],
+                    picture_text=_picture_text_to_plain(block.group(1)) if block else "",
                     path=path,
-                    caption=_nearby_caption(md, m.start(), m.end()),
+                    caption=_nearby_caption(md, m.start(), end),
                     detail_level=detail_level,
                     inspected=inspected,
                 )
@@ -236,7 +264,9 @@ def prepare_markdown_images(
             prepared.filtered[cand.inspected.drop_reason] += 1
             occ_list.append(
                 ImageOccurrence(
-                    placeholder=cand.placeholder, drop_reason=cand.inspected.drop_reason
+                    placeholder=cand.placeholder,
+                    picture_text=cand.picture_text,
+                    drop_reason=cand.inspected.drop_reason,
                 )
             )
             continue
@@ -250,13 +280,23 @@ def prepare_markdown_images(
         existing_id = seen_hashes.get(h)
         if existing_id is not None:
             prepared.duplicate_count += 1
-            occ_list.append(ImageOccurrence(placeholder=cand.placeholder, unique_id=existing_id))
+            occ_list.append(
+                ImageOccurrence(
+                    placeholder=cand.placeholder,
+                    picture_text=cand.picture_text,
+                    unique_id=existing_id,
+                )
+            )
             continue
 
         per_page_count[cand.page_number] += 1
         uid = f"p{cand.page_number + 1}_img{per_page_count[cand.page_number]}"
         seen_hashes[h] = uid
-        occ_list.append(ImageOccurrence(placeholder=cand.placeholder, unique_id=uid))
+        occ_list.append(
+            ImageOccurrence(
+                placeholder=cand.placeholder, picture_text=cand.picture_text, unique_id=uid
+            )
+        )
 
         if max_images > 0 and len(prepared.unique_images) >= max_images:
             prepared.skipped_ids.append(uid)
@@ -377,8 +417,9 @@ def apply_figure_descriptions(
     descriptions: dict[str, FigureDescription],
 ) -> tuple[dict[int, str], int]:
     """
-    Replace image placeholders inline with VLM descriptions, removing filtered,
-    decorative, or undescribed temporary-file placeholders.
+    Replace image placeholders and their picture text inline with VLM descriptions.
+    Decorative images and page furniture are removed; any other image without a
+    description leaves its picture text behind as plain text, so nothing is lost.
     """
     updated = dict(digital_text)
     decorative = 0
@@ -393,8 +434,11 @@ def apply_figure_descriptions(
                 replacement = ""
             elif desc is not None:
                 replacement = format_inline_figure(desc)
+            elif occ.picture_text and occ.drop_reason != "furniture":
+                replacement = f"\n\n{occ.picture_text}\n\n"
             else:
                 replacement = ""
             text = text.replace(occ.placeholder, replacement, 1)
         updated[page_idx] = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return updated, decorative
+    # Blocks with no image reference, e.g. pages extracted without write_images.
+    return {i: unwrap_picture_text(t) for i, t in updated.items()}, decorative

@@ -8,6 +8,7 @@ from src.parsing.image_enricher import (
     apply_figure_descriptions,
     format_inline_figure,
     prepare_markdown_images,
+    unwrap_picture_text,
 )
 from src.schemas.parsing import FigureDescription
 
@@ -251,3 +252,89 @@ def test_format_inline_figure_keeps_mermaid_with_frontmatter_and_directives():
             id="f", decorative=False, kind="diagram", description="d", mermaid=source
         )
         assert f"```mermaid\n{source}\n```" in format_inline_figure(desc)
+
+
+def _picture_block(*lines: str) -> str:
+    """The block PyMuPDF4LLM writes after an image that has a text layer."""
+    body = "".join(f"{ln}<br>" for ln in lines)
+    return f"<!-- Start of picture text -->\n{body}<!-- End of picture text -->\n"
+
+
+def test_description_replaces_image_and_its_picture_text(tmp_path):
+    real = tmp_path / "scheme.png"
+    _write_png(real, 400, 300)
+    block = _picture_block("O", "Peterson H + Ar", "olefination")
+    digital = {0: f"Intro\n\n![]({real})\n\n\n{block}\n**Scheme 1.** Olefination.\n\nOutro"}
+
+    prepared = prepare_markdown_images(digital, tmp_path, total_pages=1, config=CFG)
+    updated, _ = apply_figure_descriptions(digital, prepared, {"p1_img1": _structured()})
+
+    # The caption sits below the picture text, not directly below the image.
+    assert prepared.unique_images[0].caption == "Scheme 1. Olefination."
+    assert updated[0] == (
+        "Intro\n\n> **[Figure (diagram)]**: Summary.\n\n**Scheme 1.** Olefination.\n\nOutro"
+    )
+
+
+def test_each_image_consumes_only_its_own_picture_text(tmp_path):
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    _write_png(a, 180, 180, color=(10, 20, 30))
+    _write_png(b, 180, 180, color=(40, 50, 60))
+    digital = {0: f"![]({a})\n\nBetween\n\n![]({b})\n\n{_picture_block('in b')}\nEnd"}
+
+    prepared = prepare_markdown_images(digital, tmp_path, total_pages=1, config=CFG)
+    updated, _ = apply_figure_descriptions(digital, prepared, {"p1_img1": _structured()})
+
+    assert updated[0] == "> **[Figure (diagram)]**: Summary.\n\nBetween\n\nin b\n\nEnd"
+
+
+def test_undescribed_and_filtered_images_keep_picture_text_without_markers(tmp_path):
+    failed, banner = tmp_path / "failed.png", tmp_path / "banner.png"
+    _write_png(failed, 300, 200)
+    _write_png(banner, 900, 65)  # filtered as a divider
+    digital = {
+        0: (
+            f"![]({failed})\n\n{_picture_block('# Photo log', 'Case 7')}\n"
+            f"![]({banner})\n\n{_picture_block('Section heading')}\nEnd"
+        )
+    }
+
+    prepared = prepare_markdown_images(digital, tmp_path, total_pages=1, config=CFG)
+    updated, _ = apply_figure_descriptions(digital, prepared, {})
+
+    assert updated[0] == "\\# Photo log\nCase 7\n\nSection heading\n\nEnd"
+
+
+def test_decorative_and_furniture_images_drop_their_picture_text(tmp_path):
+    digital = {}
+    for p in range(4):
+        logo = tmp_path / f"logo_{p}.png"
+        _write_png(logo, 150, 150, color=(12, 80, 140))
+        digital[p] = f"![]({logo})\n\n{_picture_block('ACME')}\nBody {p}"
+    art = tmp_path / "art.png"
+    _write_png(art, 200, 200)
+    digital[0] += f"\n\n![]({art})\n\n{_picture_block('flourish')}"
+
+    prepared = prepare_markdown_images(digital, tmp_path, total_pages=4, config=CFG)
+    updated, decorative = apply_figure_descriptions(
+        digital, prepared, {"p1_img1": _desc("p1_img1", decorative=True)}
+    )
+
+    assert decorative == 1
+    assert updated == {p: f"Body {p}" for p in range(4)}
+
+
+def test_picture_text_without_an_image_reference_is_unwrapped():
+    md = f"Intro\n\n\n\n{_picture_block('Q1', 'Q2')}\nOutro"
+
+    assert unwrap_picture_text(md) == "Intro\n\nQ1\nQ2\n\nOutro"
+    assert unwrap_picture_text("No  blocks\n\n\n") == "No  blocks\n\n\n"
+
+
+def test_picture_text_markers_match_the_installed_pymupdf4llm():
+    """Guards the markers against a library upgrade changing them."""
+    from pymupdf4llm.helpers.document_layout import picture_text_to_md
+
+    md = picture_text_to_md([{"spans": [{"text": "Peterson"}]}, {"spans": [{"text": "R"}]}])
+
+    assert unwrap_picture_text(md) == "Peterson\nR"

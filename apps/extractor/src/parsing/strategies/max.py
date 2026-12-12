@@ -8,6 +8,7 @@ from ...schemas.parsing import PageComplexity, ParsedDocument, ParseOptions, Par
 from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
+from ..image_enricher import unwrap_picture_text
 from ..link_injector import inject_links_inline
 from .base import BaseParsingStrategy, format_page_signals, log_routing_summary, resolve_vlm_model
 
@@ -154,7 +155,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
             else:
                 if not complexities[i].is_empty:
                     final_routes[i] = "digital (vlm-fallback)" if i in failed_vlm_set else "digital"
-                digital_page_text = digital_text.get(i, "")
+                digital_page_text = unwrap_picture_text(digital_text.get(i, ""))
                 final_page_md = inject_links_inline(doc[i], digital_page_text)
                 assembled_pages.append(final_page_md.strip())
 

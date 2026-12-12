@@ -38,7 +38,11 @@ from ...services.vlm_prompts import FIGURE_PROMPT_VERSION
 from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
-from ..image_enricher import apply_figure_descriptions, prepare_markdown_images
+from ..image_enricher import (
+    apply_figure_descriptions,
+    prepare_markdown_images,
+    unwrap_picture_text,
+)
 from ..link_injector import inject_links_inline
 from ..router import PagePlan, TextEngine, load_reason_policy, plan_page
 from .base import BaseParsingStrategy, format_page_signals, log_routing_summary, resolve_vlm_model
@@ -233,7 +237,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             expected = len(page.get_text(clip=page.rect + (0, 50, 0, -50)).strip())
             if expected < _MIN_TEXT_LENGTH_FOR_RATIO_CHECK:
                 continue
-            got = len(_MD_IMAGE_RE.sub("", digital_text.get(i, "")).strip())
+            got = len(_MD_IMAGE_RE.sub("", unwrap_picture_text(digital_text.get(i, ""))).strip())
             if got >= _MIN_DIGITAL_TEXT_RATIO * expected:
                 continue
             target = lp_pages if use_llamaparse else vlm_pages if can_vlm else None

@@ -275,12 +275,12 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             images_dir,
             total_pages,
             vector_only_pages=vector_only_pages,
-            max_images=settings.PARSE_MAX_CROPS,
+            max_images=settings.PARSE_MAX_IMAGES,
         )
         if prepared.skipped_ids:
             logger.warning(
                 f"[BalancedTier] Cost guard: {len(prepared.skipped_ids)} images of {pdf_path.name} "
-                f"not described (cap {settings.PARSE_MAX_CROPS})"
+                f"not described (cap {settings.PARSE_MAX_IMAGES})"
             )
         if prepared.filtered:
             logger.info(f"[BalancedTier] Filtered written images: {dict(prepared.filtered)}")
@@ -370,7 +370,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
 
         # 8. Usage & cost telemetry.
         sent_images = prepared.unique_images
-        crop_bytes = sum(len(img.image) for img in sent_images)
+        image_bytes = sum(len(img.image) for img in sent_images)
         image_tokens = sum(estimate_image_tokens(img) for img in sent_images)
         by_source = {
             s: sorted(i for i, src in sources.items() if src == s)
@@ -391,23 +391,23 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 (len(lp_result.pages) - len(lp_result.cached)) * settings.LLAMAPARSE_COST_PER_PAGE,
                 4,
             ),
-            "crops_total": prepared.total_occurrences,
-            "crops_sent": len(sent_images),
-            "crops_described": len(figures),
-            "crops_cached": figures_cached,
-            "crops_duplicate": prepared.duplicate_count,
-            "crops_decorative": decorative,
-            "crops_filtered": dict(prepared.filtered),
-            "crop_bytes": crop_bytes,
+            "images_total": prepared.total_occurrences,
+            "images_sent": len(sent_images),
+            "images_described": len(figures),
+            "images_cached": figures_cached,
+            "images_duplicate": prepared.duplicate_count,
+            "images_decorative": decorative,
+            "images_filtered": dict(prepared.filtered),
+            "image_bytes": image_bytes,
             "est_image_tokens": image_tokens,
             "cost_guard_degraded_pages": degraded_pages,
-            "cost_guard_skipped_crops": prepared.skipped_ids,
+            "cost_guard_skipped_images": prepared.skipped_ids,
         }
         logger.info(
             f"[BalancedTier] Completed {pdf_path.name}: {len(full_markdown)} chars; pages "
             f"pymupdf={len(by_source['pymupdf'])} llamaparse={len(by_source['llamaparse'])} "
             f"gemini={len(by_source['gemini'])}; images {len(figures)}/{len(sent_images)} "
-            f"described ({crop_bytes // 1024} KiB, ~{image_tokens} image tokens); "
+            f"described ({image_bytes // 1024} KiB, ~{image_tokens} image tokens); "
             f"~${metadata['est_llamaparse_cost_usd']} LlamaParse"
         )
 

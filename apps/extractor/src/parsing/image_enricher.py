@@ -1,7 +1,7 @@
 """
 Filtering, deduplication, compression, and inline replacement for images
 written by ``pymupdf4llm.to_markdown(..., write_images=True)`` on PyMuPDF-routed
-pages. Replaces both ``crops.py`` and ``image_replacer.py``.
+pages.
 """
 
 from __future__ import annotations

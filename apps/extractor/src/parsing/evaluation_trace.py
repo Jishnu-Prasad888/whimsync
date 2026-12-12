@@ -10,7 +10,7 @@ code. Inside its `with` block it wraps the functions the strategies already call
 - `vlm_service.process_image` and the Gemini client's `generate_content`: one record
   per VLM request with its page, attempts, tokens and timing;
 - `vlm_service._describe_batch` (router v2): one record per batched figure request,
-  with the crop ids and pages it covered;
+  with the image ids and pages it covered;
 - `llamaparse_service.parse_pages` (router v2): which pages LlamaParse returned.
 
 Everything is restored on exit. Only `src.eval_cli` uses this module; the production
@@ -223,7 +223,7 @@ class TraceRecorder:
             call: dict[str, Any] = {
                 "page_number": None,
                 "pages": sorted({c.page_number + 1 for c in batch}),
-                "crop_ids": [c.id for c in batch],
+                "image_ids": [c.id for c in batch],
                 "kind": "figures",
                 "image": None,
                 "model": kwargs.get("model") or vlm_service.model,
@@ -346,12 +346,12 @@ class TraceRecorder:
                         "llamaparse": "llamaparse",
                     }.get(route),
                     "vlm_failed": any(c["kind"] == "full_page" and not c["ok"] for c in calls),
-                    # Router v2: figure crops of this page sent in batched requests.
+                    # Router v2: figure images of this page sent in batched requests.
                     "figures_sent": sum(
-                        cid.startswith(f"p{index + 1}_")
+                        image_id.startswith(f"p{index + 1}_")
                         for c in self.vlm_calls
                         if c["kind"] == "figures"
-                        for cid in c["crop_ids"]
+                        for image_id in c["image_ids"]
                     ),
                     # VLM time for this page; native pages are extracted in one
                     # document-wide pass (see `native_extraction_ms`).

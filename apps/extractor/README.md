@@ -41,11 +41,11 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `VLM_CONCURRENCY` | Max concurrent VLM image requests | `3` |
 | `VLM_MAX_RETRIES` | Max retries on rate limits (429) | `3` |
 | `PARSE_ROUTE_POLICY` | JSON overrides of the per-reason routing policy | unset |
-| `PARSE_MAX_PAID_PAGES` / `PARSE_MAX_CROPS` | Per-document cost guards (0 = off) | `0` |
+| `PARSE_MAX_PAID_PAGES` / `PARSE_MAX_IMAGES` | Per-document cost guards (0 = off) | `0` |
 | `LLAMA_CLOUD_API_KEY` | LlamaParse key; unset disables the LlamaParse lane | unset |
 | `LLAMAPARSE_TIER` | LlamaParse tier | `cost_effective` |
 | `LLAMAPARSE_DISABLED_SCOPES` | `<org_id>` or `<org_id>/<workspace_id>` entries never sent to LlamaParse | empty |
-| `VLM_BATCH_MAX_CROPS` / `VLM_BATCH_TOKEN_BUDGET` | Images per Gemini request / image-token budget | `8` / `9000` |
+| `VLM_BATCH_MAX_IMAGES` / `VLM_BATCH_TOKEN_BUDGET` | Images per Gemini request / image-token budget | `8` / `9000` |
 | `VLM_MEDIA_RESOLUTION_RASTER` / `_VECTOR` | Gemini media resolution for photos / diagrams | `medium` / `high` |
 | `IMAGE_*` | Written image filters, dedupe, and JPEG compression (see `src/config.py`) | — |
 

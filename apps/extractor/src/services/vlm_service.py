@@ -208,7 +208,7 @@ class VLMService:
         return ""
 
     async def describe_figures(
-        self, crops: list[FigureImage], model: str | None = None
+        self, images: list[FigureImage], model: str | None = None
     ) -> dict[str, FigureDescription]:
         """
         Describe figure images in batches (several images per request, grouped by
@@ -216,23 +216,25 @@ class VLMService:
         keyed by image id. Ids missing from a batch response are retried once as
         single-image requests; images that still fail are left out of the result.
         """
-        if not crops or not self.is_available():
+        if not images or not self.is_available():
             return {}
 
         target_model = model or self.model
-        return await self._describe_interactive(crops, model=target_model)
+        return await self._describe_interactive(images, model=target_model)
 
     async def _describe_interactive(
-        self, crops: list[FigureImage], model: str | None = None
+        self, images: list[FigureImage], model: str | None = None
     ) -> dict[str, FigureDescription]:
-        batches = batch_crops(crops, settings.VLM_BATCH_MAX_CROPS, settings.VLM_BATCH_TOKEN_BUDGET)
+        batches = batch_images(
+            images, settings.VLM_BATCH_MAX_IMAGES, settings.VLM_BATCH_TOKEN_BUDGET
+        )
         results: dict[str, FigureDescription] = {}
         for batch_result in await asyncio.gather(
             *(self._describe_batch(b, model=model) for b in batches)
         ):
             results.update(batch_result)
 
-        missing = [c for c in crops if c.id not in results]
+        missing = [img for img in images if img.id not in results]
         if missing and any(len(b) > 1 for b in batches):
             logger.warning(f"VLM batch missed {len(missing)} figures; retrying them one by one")
             retried = await asyncio.gather(
@@ -251,14 +253,14 @@ class VLMService:
         from google.genai import types
 
         contents: list[Any] = [FIGURE_BATCH_PROMPT]
-        for crop in batch:
-            caption = f' Nearby caption: "{crop.caption}"' if crop.caption else ""
-            contents.append(f"Image id={crop.id} (page {crop.page_number + 1}).{caption}")
+        for image in batch:
+            caption = f' Nearby caption: "{image.caption}"' if image.caption else ""
+            contents.append(f"Image id={image.id} (page {image.page_number + 1}).{caption}")
             contents.append(
                 types.Part.from_bytes(
-                    data=crop.image,
-                    mime_type=crop.mime_type,
-                    media_resolution=f"MEDIA_RESOLUTION_{media_resolution_for(crop).upper()}",
+                    data=image.image,
+                    mime_type=image.mime_type,
+                    media_resolution=f"MEDIA_RESOLUTION_{media_resolution_for(image).upper()}",
                 )
             )
         config = types.GenerateContentConfig(
@@ -303,12 +305,12 @@ class VLMService:
 MEDIA_RESOLUTION_TOKENS = {"low": 280, "medium": 560, "high": 1120, "ultra_high": 2240}
 
 
-def media_resolution_for(crop: FigureImage) -> str:
+def media_resolution_for(image: FigureImage) -> str:
     """Configured media resolution for a figure image: raster (photos) vs vector (diagrams)."""
     level = (
         (
             settings.VLM_MEDIA_RESOLUTION_RASTER
-            if crop.kind == "raster"
+            if image.kind == "raster"
             else settings.VLM_MEDIA_RESOLUTION_VECTOR
         )
         .strip()
@@ -321,33 +323,33 @@ def media_resolution_for(crop: FigureImage) -> str:
     return level
 
 
-def estimate_image_tokens(crop: FigureImage) -> int:
-    """Input tokens Gemini bills for `crop` at its media resolution."""
-    return MEDIA_RESOLUTION_TOKENS[media_resolution_for(crop)]
+def estimate_image_tokens(image: FigureImage) -> int:
+    """Input tokens Gemini bills for `image` at its media resolution."""
+    return MEDIA_RESOLUTION_TOKENS[media_resolution_for(image)]
 
 
-def batch_crops(
-    crops: list[FigureImage], max_crops: int, token_budget: int
+def batch_images(
+    images: list[FigureImage], max_images: int, token_budget: int
 ) -> list[list[FigureImage]]:
-    """Group figure images in order into batches of at most `max_crops` and `token_budget`."""
+    """Group figure images in order into batches of at most `max_images` and `token_budget`."""
     batches: list[list[FigureImage]] = []
     current: list[FigureImage] = []
     tokens = 0
-    for crop in crops:
-        cost = estimate_image_tokens(crop)
-        if current and (len(current) >= max_crops or tokens + cost > token_budget):
+    for image in images:
+        cost = estimate_image_tokens(image)
+        if current and (len(current) >= max_images or tokens + cost > token_budget):
             batches.append(current)
             current, tokens = [], 0
-        current.append(crop)
+        current.append(image)
         tokens += cost
     if current:
         batches.append(current)
     return batches
 
 
-def _single(crop: FigureImage, batches: list[list[FigureImage]]) -> bool:
-    """True when `crop` was already sent alone (no point retrying it singly)."""
-    return any(len(b) == 1 and b[0].id == crop.id for b in batches)
+def _single(image: FigureImage, batches: list[list[FigureImage]]) -> bool:
+    """True when `image` was already sent alone (no point retrying it singly)."""
+    return any(len(b) == 1 and b[0].id == image.id for b in batches)
 
 
 _FIGURE_LIST = TypeAdapter(list[FigureDescription])

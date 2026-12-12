@@ -107,6 +107,19 @@ def test_scanned_page_records_vlm_route_and_call(tmp_path, fake_vlm):
     assert result["input_tokens"] == 1200
 
 
+def test_result_keeps_old_image_metric_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(vlm_service, "api_key", None)
+    pdf = tmp_path / "digital.pdf"
+    _digital_pdf(pdf)
+    out = tmp_path / "out"
+
+    assert eval_cli.main(["--input", str(pdf), "--tier", "balanced", "--output", str(out)]) == 0
+
+    meta = _read(out)[0]["strategy_metadata"]
+    for new, old in eval_cli._LEGACY_METADATA_KEYS.items():
+        assert meta[old] == meta[new]
+
+
 def test_unknown_tier_is_rejected(tmp_path):
     pdf = tmp_path / "digital.pdf"
     _digital_pdf(pdf)

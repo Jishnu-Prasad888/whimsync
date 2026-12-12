@@ -70,6 +70,26 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+# Image metrics were renamed from crops_* to images_*. whimsync-evals still reads the
+# old names from result.json, so eval output carries both.
+_LEGACY_METADATA_KEYS = {
+    "images_total": "crops_total",
+    "images_sent": "crops_sent",
+    "images_described": "crops_described",
+    "images_cached": "crops_cached",
+    "images_duplicate": "crops_duplicate",
+    "images_decorative": "crops_decorative",
+    "images_filtered": "crops_filtered",
+    "image_bytes": "crop_bytes",
+    "cost_guard_skipped_images": "cost_guard_skipped_crops",
+}
+
+
+def _with_legacy_keys(metadata: dict) -> dict:
+    legacy = {old: metadata[new] for new, old in _LEGACY_METADATA_KEYS.items() if new in metadata}
+    return {**metadata, **legacy}
+
+
 def _settings_snapshot() -> dict:
     return {
         name.lower(): getattr(settings, name)
@@ -142,7 +162,7 @@ def run(input_pdf: Path, tier: ParseTier, output: Path, model: str | None) -> in
         "duration_seconds": round(duration, 3),
         "status": status,
         "error": error,
-        "strategy_metadata": parsed.metadata if parsed else None,
+        "strategy_metadata": _with_legacy_keys(parsed.metadata) if parsed else None,
     }
     _write_json(output / "result.json", result)
     print(

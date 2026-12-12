@@ -1,88 +1,34 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import os
-import random
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
 from pydantic import TypeAdapter, ValidationError
 
 from ..config import settings
 from ..schemas.parsing import FigureDescription, FigureImage
 from ..utils.logger import get_logger
 from ..utils.rate_limiter import RequestRateLimiter
+from . import gemini_transport
+from .vlm_batching import batch_images
+from .vlm_prompts import FIGURE_BATCH_PROMPT, FULL_PAGE_SCAN_PROMPT
+from .vlm_retry import MAX_RETRY_WAIT_SECONDS, is_retryable, retry_delay
 
 logger = get_logger("vlm_service")
 
-FULL_PAGE_SCAN_PROMPT = """
-<role>You are an expert OCR and document layout parser.</role>
-<task>Extract all text from this scanned document page and format it into clean, high-fidelity Markdown.</task>
-<instructions>
-    <step>Preserve the semantic structure: use appropriate Markdown headings (#, ##, ###).</step>
-    <step>Do not include any introductory or conversational remarks (like "Here is the extracted markdown"). Only output the extracted markdown text.</step>
-    <step>Maintain reading order accurately.</step>
-</instructions>
-<CRITICAL_TABLE_RULES>
-    <rule>If you detect tabular data (such as financial tables, invoices, grids, or mark sheets), format it strictly as a GitHub-Flavored Markdown table.</rule>
-    <rule>Every single table row MUST begin and end with a pipe symbol (|).</rule>
-    <rule>The header row MUST be immediately followed by a separator row (e.g., |---|---|---).</rule>
-    <rule>Never merge cells in a way that breaks table parsing. Fill empty cells with whitespace or dashes.</rule>
-</CRITICAL_TABLE_RULES>
-<CRITICAL_DIAGRAM_RULES>
-    <rule>If you detect a flowchart, architecture diagram, sequence diagram, state machine or entity-relationship diagram whose nodes and edges are legible, write one sentence on what it shows, then reproduce it as a fenced ```mermaid code block at the top level (never inside a blockquote or list).</rule>
-    <rule>Use one of: flowchart TD, flowchart LR, sequenceDiagram, stateDiagram-v2, erDiagram. Keep edge directions and labels as drawn.</rule>
-    <rule>Give every node a short id and put its label in double quotes, e.g. A["Parse (PDF)"] --> B["Chunk"]. Never use double quotes inside a label.</rule>
-    <rule>If the structure is not legible, describe the diagram in prose instead. Never invent nodes or edges.</rule>
-</CRITICAL_DIAGRAM_RULES>
-<CRITICAL_CHART_RULES>
-    <rule>If you detect a chart or graph, put its legible series and values in a GitHub-Flavored Markdown table following the table rules above, followed by a concise bulleted summary of the trends.</rule>
-    <rule>Write [illegible] in a cell whose value cannot be read. Never estimate or guess numbers.</rule>
-</CRITICAL_CHART_RULES>
-"""
-
-FIGURE_BATCH_PROMPT = """
-<role>You describe figures cut out of documents so they can be found by search.</role>
-<task>Each image below is preceded by its id, page number and any nearby caption.
-Return one JSON object per image, using exactly the given id.</task>
-<rules>
-    <rule>description: 2-4 sentences on what the image shows and why it matters in the document.</rule>
-    <rule>kind: one of photo, diagram, chart, screenshot, table, other.</rule>
-    <rule>text_in_image: transcribe legible labels and captions verbatim. Never guess illegible text; write [illegible] instead.</rule>
-    <rule>data: a GitHub-Flavored Markdown table for charts and tables (see below); otherwise empty.</rule>
-    <rule>mermaid: Mermaid source for diagrams (see below); otherwise empty.</rule>
-    <rule>decorative: true for logos, borders, ornaments and purely decorative art.</rule>
-</rules>
-<format_by_kind>
-    <diagram>Flowcharts, architecture, sequence, state and entity-relationship diagrams.
-    description: what the diagram shows and its main flow.
-    mermaid: only when the nodes and edges are legible, the diagram as Mermaid source without code fences, starting with one of flowchart TD, flowchart LR, sequenceDiagram, stateDiagram-v2, erDiagram.
-    Give every node a short id and put its label in double quotes, e.g. A["Parse (PDF)"] --> B["Chunk"]; never use double quotes inside a label.
-    Keep edge directions and labels as drawn. Never invent nodes or edges; leave mermaid empty when the structure is not legible.</diagram>
-    <chart>description: what is measured and the main trend.
-    data: the legible series and values as a GitHub-Flavored Markdown table with a header row and a |---| separator row, every row starting and ending with |.
-    Write [illegible] in a cell that cannot be read; never estimate or guess numbers.</chart>
-    <table>Tables shown as images. data: the table as a strict GitHub-Flavored Markdown table, same rules as for charts.</table>
-    <photo_or_screenshot>description: a concise description for search. text_in_image: the legible UI text, labels and captions verbatim, with [illegible] for anything unreadable.</photo_or_screenshot>
-</format_by_kind>
-"""
-
-
-# Changes whenever the figure prompt text or response schema changes; part of the
-# figure cache key.
-FIGURE_PROMPT_VERSION = hashlib.sha256(
-    (
-        FIGURE_BATCH_PROMPT + json.dumps(FigureDescription.model_json_schema(), sort_keys=True)
-    ).encode()
-).hexdigest()[:12]
+_FIGURE_LIST = TypeAdapter(list[FigureDescription])
 
 
 class VLMService:
+    """
+    Page transcription and figure descriptions, with concurrency control, rate
+    limiting and retries. Callers choose the model per call; `model` is only the
+    default for calls that don't.
+    """
+
     def __init__(
         self,
         api_key: str | None = None,
@@ -108,19 +54,13 @@ class VLMService:
         if self._client is None:
             if not self.api_key:
                 raise ValueError("GEMINI_API_KEY is not configured. VLM processing is unavailable.")
-            from google import genai
-
-            self._client = genai.Client(api_key=self.api_key)
+            self._client = gemini_transport.create_client(self.api_key)
         return self._client
 
     def is_available(self) -> bool:
         return bool(self.api_key)
 
-    async def process_image(
-        self,
-        image_path: Path,
-        model: str | None = None,
-    ) -> str:
+    async def process_image(self, image_path: Path, model: str | None = None) -> str:
         """Transcribe one rendered page to Markdown. Returns "" when the call fails."""
         if not self.is_available():
             logger.warning(
@@ -129,26 +69,20 @@ class VLMService:
             return ""
 
         target_model = model or self.model
+        return await self._generate(
+            image_path.name,
+            lambda client: gemini_transport.transcribe_page(
+                client, model=target_model, prompt=FULL_PAGE_SCAN_PROMPT, image_path=image_path
+            ),
+            model=target_model,
+        )
 
-        def _request(client) -> str:
-            with Image.open(image_path) as img:
-                response = client.models.generate_content(
-                    model=target_model,
-                    contents=[FULL_PAGE_SCAN_PROMPT, img],
-                )
-                return (response.text or "").strip()
-
-        return await self._generate(image_path.name, _request, model=target_model)
-
-    async def _generate(
-        self, label: str, request: Callable[[Any], str], *, model: str | None = None
-    ) -> str:
+    async def _generate(self, label: str, request: Callable[[Any], str], *, model: str) -> str:
         """
         Run `request(client)` in a worker thread under the concurrency semaphore
         and rate limiter, retrying rate limits and transient overload with
         backoff. Returns "" when the call ultimately fails.
         """
-        target_model = model or self.model
         async with self._semaphore:
             for attempt in range(self.max_retries + 1):
                 try:
@@ -156,7 +90,7 @@ class VLMService:
                     if waited > 0.05:
                         logger.info(f"VLM rate limiter delayed {label} by {waited:.1f}s")
                     logger.info(
-                        f"Submitting {label} to Gemini VLM ({target_model}) [attempt {attempt + 1}]..."
+                        f"Submitting {label} to Gemini VLM ({model}) [attempt {attempt + 1}]..."
                     )
                     result = await asyncio.to_thread(lambda: request(self._get_client()))
                     logger.info(f"Gemini VLM finished {label} ({len(result)} chars)")
@@ -168,23 +102,9 @@ class VLMService:
                     return result
 
                 except Exception as e:
-                    err_str = str(e).lower()
-                    # Rate limits and transient overload are worth retrying; anything else
-                    # (bad key, unknown model, invalid request) will not succeed on retry.
-                    is_retryable = any(
-                        marker in err_str
-                        for marker in (
-                            "429",
-                            "resource_exhausted",
-                            "rate limit",
-                            "503",
-                            "unavailable",
-                            "overloaded",
-                        )
-                    )
-
-                    backoff = _retry_delay(str(e), attempt) if is_retryable else 0.0
-                    if is_retryable and backoff > MAX_RETRY_WAIT_SECONDS:
+                    retryable = is_retryable(str(e))
+                    backoff = retry_delay(str(e), attempt) if retryable else 0.0
+                    if retryable and backoff > MAX_RETRY_WAIT_SECONDS:
                         # A multi-minute retryDelay means the quota window (usually the
                         # daily one) is exhausted; waiting it out would stall the caller.
                         self.failed_calls += 1
@@ -193,7 +113,7 @@ class VLMService:
                             f"{backoff:.0f}s (> {MAX_RETRY_WAIT_SECONDS:.0f}s cap); giving up."
                         )
                         return ""
-                    if is_retryable and attempt < self.max_retries:
+                    if retryable and attempt < self.max_retries:
                         logger.warning(
                             f"Gemini VLM transient error on {label}. "
                             f"Backing off for {backoff:.1f}s before retry {attempt + 2}/{self.max_retries + 1}..."
@@ -220,54 +140,43 @@ class VLMService:
             return {}
 
         target_model = model or self.model
-        return await self._describe_interactive(images, model=target_model)
-
-    async def _describe_interactive(
-        self, images: list[FigureImage], model: str | None = None
-    ) -> dict[str, FigureDescription]:
         batches = batch_images(
             images, settings.VLM_BATCH_MAX_IMAGES, settings.VLM_BATCH_TOKEN_BUDGET
         )
         results: dict[str, FigureDescription] = {}
         for batch_result in await asyncio.gather(
-            *(self._describe_batch(b, model=model) for b in batches)
+            *(self._describe_batch(b, model=target_model) for b in batches)
         ):
             results.update(batch_result)
 
+        # Images already sent alone are not worth retrying singly.
+        sent_alone = {b[0].id for b in batches if len(b) == 1}
         missing = [img for img in images if img.id not in results]
         if missing and any(len(b) > 1 for b in batches):
             logger.warning(f"VLM batch missed {len(missing)} figures; retrying them one by one")
             retried = await asyncio.gather(
                 *(
-                    self._describe_batch([c], model=model)
-                    for c in missing
-                    if not _single(c, batches)
+                    self._describe_batch([img], model=target_model)
+                    for img in missing
+                    if img.id not in sent_alone
                 )
             )
             for r in retried:
                 results.update(r)
         return results
 
-    def _figure_request(self, batch: list[FigureImage]) -> tuple[list[Any], Any]:
-        """Prompt, per-image context and images for one figure request, plus its config."""
-        from google.genai import types
-
-        contents: list[Any] = [FIGURE_BATCH_PROMPT]
-        for image in batch:
-            caption = f' Nearby caption: "{image.caption}"' if image.caption else ""
-            contents.append(f"Image id={image.id} (page {image.page_number + 1}).{caption}")
-            contents.append(
-                types.Part.from_bytes(
-                    data=image.image,
-                    mime_type=image.mime_type,
-                    media_resolution=f"MEDIA_RESOLUTION_{media_resolution_for(image).upper()}",
-                )
-            )
-        config = types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=list[FigureDescription],
+    async def _describe_batch(
+        self, batch: list[FigureImage], model: str
+    ) -> dict[str, FigureDescription]:
+        label = f"figures {','.join(img.id for img in batch)}"
+        raw = await self._generate(
+            label,
+            lambda client: gemini_transport.describe_images(
+                client, model=model, prompt=FIGURE_BATCH_PROMPT, images=batch
+            ),
+            model=model,
         )
-        return contents, config
+        return self._parse_figures(raw, batch, label)
 
     @staticmethod
     def _parse_figures(
@@ -280,99 +189,8 @@ class VLMService:
         except ValidationError as e:
             logger.warning(f"VLM returned invalid figure JSON for {label}: {e}")
             return {}
-        wanted = {c.id for c in batch}
+        wanted = {img.id for img in batch}
         return {d.id: d for d in parsed if d.id in wanted}
-
-    async def _describe_batch(
-        self, batch: list[FigureImage], model: str | None = None
-    ) -> dict[str, FigureDescription]:
-        contents, config = self._figure_request(batch)
-        target_model = model or self.model
-
-        def _request(client) -> str:
-            response = client.models.generate_content(
-                model=target_model, contents=contents, config=config
-            )
-            return (response.text or "").strip()
-
-        label = f"figures {','.join(c.id for c in batch)}"
-        return self._parse_figures(
-            await self._generate(label, _request, model=target_model), batch, label
-        )
-
-
-# Gemini 3 image cost per media-resolution level (tokens per image, any size).
-MEDIA_RESOLUTION_TOKENS = {"low": 280, "medium": 560, "high": 1120, "ultra_high": 2240}
-
-
-def media_resolution_for(image: FigureImage) -> str:
-    """Configured media resolution for a figure image's detail level."""
-    level = (
-        (
-            settings.VLM_MEDIA_RESOLUTION_STANDARD
-            if image.detail_level == "standard"
-            else settings.VLM_MEDIA_RESOLUTION_HIGH
-        )
-        .strip()
-        .lower()
-    )
-    if level not in MEDIA_RESOLUTION_TOKENS:
-        raise ValueError(
-            f"Unknown media resolution {level!r}; expected one of {sorted(MEDIA_RESOLUTION_TOKENS)}"
-        )
-    return level
-
-
-def estimate_image_tokens(image: FigureImage) -> int:
-    """Input tokens Gemini bills for `image` at its media resolution."""
-    return MEDIA_RESOLUTION_TOKENS[media_resolution_for(image)]
-
-
-def batch_images(
-    images: list[FigureImage], max_images: int, token_budget: int
-) -> list[list[FigureImage]]:
-    """Group figure images in order into batches of at most `max_images` and `token_budget`."""
-    batches: list[list[FigureImage]] = []
-    current: list[FigureImage] = []
-    tokens = 0
-    for image in images:
-        cost = estimate_image_tokens(image)
-        if current and (len(current) >= max_images or tokens + cost > token_budget):
-            batches.append(current)
-            current, tokens = [], 0
-        current.append(image)
-        tokens += cost
-    if current:
-        batches.append(current)
-    return batches
-
-
-def _single(image: FigureImage, batches: list[list[FigureImage]]) -> bool:
-    """True when `image` was already sent alone (no point retrying it singly)."""
-    return any(len(b) == 1 and b[0].id == image.id for b in batches)
-
-
-_FIGURE_LIST = TypeAdapter(list[FigureDescription])
-
-
-# Longest backoff worth waiting for. Per-minute limits ask for <60s; anything longer
-# indicates an exhausted daily quota, which no retry will fix in a useful timeframe.
-MAX_RETRY_WAIT_SECONDS = 120.0
-
-_RETRY_DELAY_RE = re.compile(r"retry(?:Delay|_delay)['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", re.I)
-
-
-def _retry_delay(error_text: str, attempt: int) -> float:
-    """
-    Backoff for a rate-limited call: honours the server's `retryDelay` hint when
-    present, otherwise exponential (1.5s, 3s, 6s, ...), plus up to 25% jitter so
-    concurrent callers don't retry in lockstep.
-    """
-    base = (2**attempt) * 1.5
-    match = _RETRY_DELAY_RE.search(error_text)
-    if match:
-        base = max(base, float(match.group(1)))
-    return base * (1 + random.uniform(0, 0.25))
 
 
 vlm_service = VLMService()

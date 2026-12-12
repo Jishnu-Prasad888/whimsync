@@ -33,12 +33,9 @@ from ...schemas.parsing import (
 )
 from ...services.llamaparse_service import LlamaParseResult, llamaparse_service
 from ...services.storage_service import storage_service
-from ...services.vlm_service import (
-    FIGURE_PROMPT_VERSION,
-    estimate_image_tokens,
-    media_resolution_for,
-    vlm_service,
-)
+from ...services.vlm_batching import estimate_image_tokens, media_resolution_for
+from ...services.vlm_prompts import FIGURE_PROMPT_VERSION
+from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..image_enricher import apply_figure_descriptions, prepare_markdown_images

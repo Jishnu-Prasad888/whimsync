@@ -5,14 +5,9 @@ import pytest
 
 from src.config import settings
 from src.schemas.parsing import FigureDescription, FigureImage
-from src.services.vlm_service import (
-    FIGURE_BATCH_PROMPT,
-    FULL_PAGE_SCAN_PROMPT,
-    VLMService,
-    batch_images,
-    estimate_image_tokens,
-    media_resolution_for,
-)
+from src.services.vlm_batching import batch_images, estimate_image_tokens, media_resolution_for
+from src.services.vlm_prompts import FIGURE_BATCH_PROMPT, FULL_PAGE_SCAN_PROMPT
+from src.services.vlm_service import VLMService
 
 
 def _image(n: int, w: int = 600, h: int = 400, detail: str = "standard") -> FigureImage:

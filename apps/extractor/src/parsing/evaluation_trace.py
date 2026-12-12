@@ -28,10 +28,8 @@ from typing import Any
 import pymupdf4llm
 
 from ..services.llamaparse_service import llamaparse_service
+from ..services.vlm_prompts import FIGURE_BATCH_PROMPT, FULL_PAGE_SCAN_PROMPT
 from ..services.vlm_service import vlm_service
-
-# The module that defines the prompts (not the `vlm_service` instance of the same name).
-vlm_module = sys.modules[type(vlm_service).__module__]
 
 STRATEGIES_PACKAGE = "src.parsing.strategies"
 
@@ -39,8 +37,8 @@ STRATEGIES_PACKAGE = "src.parsing.strategies"
 _PAGE_SCAN_RE = re.compile(r"page_(\d+)\.png$")
 
 _PROMPTS = {
-    "full_page_scan": "FULL_PAGE_SCAN_PROMPT",
-    "figures": "FIGURE_BATCH_PROMPT",
+    "full_page_scan": FULL_PAGE_SCAN_PROMPT,
+    "figures": FIGURE_BATCH_PROMPT,
 }
 
 _current_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
@@ -50,12 +48,7 @@ _current_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
 
 def prompt_versions() -> dict[str, str]:
     """Short content hash of each VLM prompt, so prompt edits are traceable."""
-    out = {}
-    for kind, attr in _PROMPTS.items():
-        text = getattr(vlm_module, attr, None)
-        if isinstance(text, str):
-            out[kind] = hashlib.sha256(text.encode()).hexdigest()[:12]
-    return out
+    return {kind: hashlib.sha256(text.encode()).hexdigest()[:12] for kind, text in _PROMPTS.items()}
 
 
 def render_scales() -> dict[str, float]:
@@ -227,7 +220,7 @@ class TraceRecorder:
                 "kind": "figures",
                 "image": None,
                 "model": kwargs.get("model") or vlm_service.model,
-                "prompt_version": prompt_versions().get("figures"),
+                "prompt_version": prompt_versions()["figures"],
                 "attempts": 0,
                 "retries": 0,
                 "input_tokens": None,

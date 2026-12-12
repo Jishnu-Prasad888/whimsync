@@ -37,12 +37,9 @@ STRATEGIES_PACKAGE = "src.parsing.strategies"
 
 # Full-page renders are saved as `page_<n>.png` (1-based) by the strategies.
 _PAGE_SCAN_RE = re.compile(r"page_(\d+)\.png$")
-# PyMuPDF4LLM names embedded images `<file>-<page:04d>-<index>.<ext>` (1-based page).
-_EMBEDDED_IMAGE_RE = re.compile(r"-(\d{4})-\d+\.\w+$")
 
 _PROMPTS = {
     "full_page_scan": "FULL_PAGE_SCAN_PROMPT",
-    "image": "DEFAULT_IMAGE_PROMPT",
     "figures": "FIGURE_BATCH_PROMPT",
 }
 
@@ -104,7 +101,6 @@ class TraceRecorder:
         self._inject_input: dict[int, str] = {}
         self._full_page_results: dict[int, str] = {}
         self.llamaparse_pages: set[int] = set()
-        self._unassigned_calls: list[dict] = []
         self.vlm_calls: list[dict] = []
         self.native_extraction_ms = 0.0
         self._restore: list[tuple[Any, str, Any]] = []
@@ -169,11 +165,6 @@ class TraceRecorder:
             result = original(page, md_text, *args, **kwargs)
             self._inject_input[index] = md_text
             self.page_markdown[index] = result
-            # Embedded-image calls whose file name didn't reveal a page ran for this page:
-            # strategies enrich a page's images right before injecting its links.
-            for call in self._unassigned_calls:
-                call["page_number"] = index + 1
-            self._unassigned_calls.clear()
             return result
 
         return wrapped
@@ -189,16 +180,15 @@ class TraceRecorder:
         return wrapped
 
     def _wrap_process_image(self, original):
-        async def wrapped(image_path, prompt_type: str = "full_page_scan", *args, **kwargs):
+        async def wrapped(image_path, *args, **kwargs):
             name = Path(image_path).name
-            full_page = prompt_type == "full_page_scan"
-            match = (_PAGE_SCAN_RE if full_page else _EMBEDDED_IMAGE_RE).search(name)
+            match = _PAGE_SCAN_RE.search(name)
             call: dict[str, Any] = {
                 "page_number": int(match.group(1)) if match else None,
-                "kind": "full_page" if full_page else "embedded_image",
+                "kind": "full_page",
                 "image": name,
                 "model": kwargs.get("model") or vlm_service.model,
-                "prompt_version": prompt_versions().get("full_page_scan" if full_page else "image"),
+                "prompt_version": prompt_versions()["full_page_scan"],
                 "attempts": 0,
                 "retries": 0,
                 "input_tokens": None,
@@ -211,12 +201,10 @@ class TraceRecorder:
                 "errors": [],
             }
             self.vlm_calls.append(call)
-            if call["page_number"] is None:
-                self._unassigned_calls.append(call)
             token = _current_call.set(call)
             start = time.perf_counter()
             try:
-                result = await original(image_path, prompt_type, *args, **kwargs)
+                result = await original(image_path, *args, **kwargs)
             finally:
                 _current_call.reset(token)
                 call["duration_ms"] = round((time.perf_counter() - start) * 1000, 1)
@@ -224,7 +212,7 @@ class TraceRecorder:
                 call["retries"] = max(0, call["attempts"] - 1)
             call["ok"] = bool(result and result.strip())
             call["chars"] = len(result or "")
-            if full_page and call["page_number"] is not None:
+            if call["page_number"] is not None:
                 self._full_page_results[call["page_number"] - 1] = (result or "").strip()
             return result
 
@@ -358,7 +346,6 @@ class TraceRecorder:
                         "llamaparse": "llamaparse",
                     }.get(route),
                     "vlm_failed": any(c["kind"] == "full_page" and not c["ok"] for c in calls),
-                    "embedded_images_enriched": sum(c["kind"] == "embedded_image" for c in calls),
                     # Router v2: figure crops of this page sent in batched requests.
                     "figures_sent": sum(
                         cid.startswith(f"p{index + 1}_")

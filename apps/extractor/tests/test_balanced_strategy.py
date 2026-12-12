@@ -116,7 +116,7 @@ def calls(monkeypatch):
             pages={i: t for i, t in ok.items() if i not in c.lp_fail}, failed=failed, jobs=1
         )
 
-    async def process_image(self, image_path, prompt_type="full_page_scan", model=None):
+    async def process_image(self, image_path, model=None):
         c.full_page.append(image_path.name)
         c.models_seen.append(model)
         return c.vlm_text

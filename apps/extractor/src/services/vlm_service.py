@@ -46,17 +46,6 @@ FULL_PAGE_SCAN_PROMPT = """
 </CRITICAL_CHART_RULES>
 """
 
-DEFAULT_IMAGE_PROMPT = """
-<role>You are an expert visual document and chart analyst.</role>
-<task>Extract and describe all information from this image into clean, structured Markdown.</task>
-<instructions>
-    <step>If this is a chart, graph, or plot: extract all data points, axes, labels, values, and trends into a GitHub-Flavored Markdown table, followed by a concise bulleted summary.</step>
-    <step>If this is a diagram or flowchart: describe the processes, nodes, steps, and relationships in clean hierarchical Markdown.</step>
-    <step>If this image contains text or numbers: transcribe all visible content with high precision.</step>
-    <step>Do not include conversational filler (e.g. "Here is the extracted information"). Output directly in Markdown.</step>
-</instructions>
-"""
-
 FIGURE_BATCH_PROMPT = """
 <role>You describe figures cut out of documents so they can be found by search.</role>
 <task>Each image below is preceded by its id, page number and any nearby caption.
@@ -130,13 +119,9 @@ class VLMService:
     async def process_image(
         self,
         image_path: Path,
-        prompt_type: str = "full_page_scan",
         model: str | None = None,
     ) -> str:
-        """
-        Sends an image to Gemini VLM with concurrency control, pacing delay,
-        and automatic exponential backoff on 429 rate limits.
-        """
+        """Transcribe one rendered page to Markdown. Returns "" when the call fails."""
         if not self.is_available():
             logger.warning(
                 "VLM is requested but GEMINI_API_KEY is not set. Skipping VLM extraction."
@@ -144,13 +129,12 @@ class VLMService:
             return ""
 
         target_model = model or self.model
-        prompt = FULL_PAGE_SCAN_PROMPT if prompt_type == "full_page_scan" else DEFAULT_IMAGE_PROMPT
 
         def _request(client) -> str:
             with Image.open(image_path) as img:
                 response = client.models.generate_content(
                     model=target_model,
-                    contents=[prompt, img],
+                    contents=[FULL_PAGE_SCAN_PROMPT, img],
                 )
                 return (response.text or "").strip()
 

@@ -529,11 +529,9 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             scan = scans_dir / f"page_{i + 1}.png"
             await asyncio.to_thread(pix.save, str(scan))
             if pass_model:
-                md = await vlm_service.process_image(
-                    scan, prompt_type="full_page_scan", model=model
-                )
+                md = await vlm_service.process_image(scan, model=model)
             else:
-                md = await vlm_service.process_image(scan, prompt_type="full_page_scan")
+                md = await vlm_service.process_image(scan)
             return i, md
 
         results = await asyncio.gather(*(_one(i) for i in pages)) if pages else []

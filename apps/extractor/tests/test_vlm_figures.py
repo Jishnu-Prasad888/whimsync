@@ -212,3 +212,5 @@ def test_prompts_ask_for_mermaid_and_gfm_tables():
         assert "GitHub-Flavored Markdown table" in prompt
         assert "[illegible]" in prompt
     assert "```mermaid" in FULL_PAGE_SCAN_PROMPT
+    assert "1 short sentence when mermaid is provided" in FIGURE_BATCH_PROMPT
+    assert "chemical reaction schemes" in FIGURE_BATCH_PROMPT

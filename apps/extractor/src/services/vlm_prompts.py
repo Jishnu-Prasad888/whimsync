@@ -36,17 +36,16 @@ FIGURE_BATCH_PROMPT = """
 <task>Each image below is preceded by its id, page number and any nearby caption.
 Return one JSON object per image, using exactly the given id.</task>
 <rules>
-    <rule>description: 2-4 sentences on what the image shows and why it matters in the document.</rule>
+    <rule>description: 2-4 sentences on what the image shows and why it matters in the document (1 short sentence when mermaid is provided).</rule>
     <rule>kind: one of photo, diagram, chart, screenshot, table, other.</rule>
-    <rule>text_in_image: transcribe legible labels and captions verbatim. Never guess illegible text; write [illegible] instead.</rule>
+    <rule>text_in_image: transcribe legible labels and captions verbatim (never guess illegible text; write [illegible] instead). Leave empty when mermaid already captures the labels.</rule>
     <rule>data: a GitHub-Flavored Markdown table for charts and tables (see below); otherwise empty.</rule>
-    <rule>mermaid: Mermaid source for diagrams (see below); otherwise empty.</rule>
+    <rule>mermaid: Mermaid source ONLY for flowcharts, architecture, sequence, state and entity-relationship diagrams (see below); empty for all other figures, illustrations, or chemical schemes.</rule>
     <rule>decorative: true for logos, borders, ornaments and purely decorative art.</rule>
 </rules>
 <format_by_kind>
-    <diagram>Flowcharts, architecture, sequence, state and entity-relationship diagrams.
-    description: what the diagram shows and its main flow.
-    mermaid: only when the nodes and edges are legible, the diagram as Mermaid source without code fences, starting with one of flowchart TD, flowchart LR, sequenceDiagram, stateDiagram-v2, erDiagram.
+    <diagram>Only use mermaid for flowcharts, architecture, sequence, state and entity-relationship diagrams whose nodes and edges are legible. For other diagrams (e.g. chemical reaction schemes, scientific illustrations, anatomical or hardware drawings), leave mermaid empty and just provide description and text_in_image.
+    When producing mermaid: write 1 short sentence in description, leave text_in_image empty if the labels are in the diagram, and output Mermaid source without code fences starting with one of flowchart TD, flowchart LR, sequenceDiagram, stateDiagram-v2, erDiagram.
     Give every node a short id and put its label in double quotes, e.g. A["Parse (PDF)"] --> B["Chunk"]; never use double quotes inside a label.
     Keep edge directions and labels as drawn. Never invent nodes or edges; leave mermaid empty when the structure is not legible.</diagram>
     <chart>description: what is measured and the main trend.

@@ -243,9 +243,6 @@ def test_structured_figure_survives_inline_replacement(tmp_path):
 
 
 def test_format_inline_figure_keeps_mermaid_with_frontmatter_and_directives():
-    from src.parsing.image_enricher import format_inline_figure
-    from src.schemas.parsing import FigureDescription
-
     for source in (
         "---\ntitle: Flow\n---\nflowchart TD\nA-->B",
         "%%{init: {'theme': 'dark'}}%%\nflowchart TD\nA-->B",

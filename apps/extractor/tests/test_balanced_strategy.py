@@ -342,3 +342,15 @@ async def test_parsing_engine_dispatches_and_falls_back_to_balanced():
         assert fallback_res.tier_used == ParseTier.BALANCED
         assert balanced_mock.parse.await_count == 2
         assert max_mock.parse.await_count == 1
+
+
+async def test_vlm_model_option_overrides_the_balanced_model(pdf, tmp_path, calls):
+    # The Max tier's default is a valid override too; it must not be mistaken for "unset".
+    for model in ("some-other-model", settings.VLM_MAX_MODEL):
+        calls.models_seen.clear()
+        options = ParseOptions(allow_llamaparse=False, vlm_model=model)
+
+        result = await _parse(pdf, tmp_path, options)
+
+        assert result.metadata["vlm_model"] == model
+        assert set(calls.models_seen) == {model}  # full pages and figures

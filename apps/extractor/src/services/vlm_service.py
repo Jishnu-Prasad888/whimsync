@@ -93,7 +93,7 @@ class VLMService:
         rpm: float | None = None,
     ):
         self.api_key = api_key or settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY")
-        self.model = model or settings.GEMINI_MODEL
+        self.model = model or settings.VLM_MAX_MODEL
         self.delay_seconds = (
             delay_seconds if delay_seconds is not None else settings.VLM_DELAY_SECONDS
         )

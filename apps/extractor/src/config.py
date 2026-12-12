@@ -38,9 +38,11 @@ class Settings(BaseSettings):
         scheme = "https" if self.MINIO_USE_SSL else "http"
         return f"{scheme}://{self.MINIO_ENDPOINT}:{self.MINIO_PORT}"
 
-    # Google Gemini VLM
+    # VLM. GEMINI_API_KEY is the provider credential (shared with apps/worker);
+    # VLM_* settings are provider-independent.
     GEMINI_API_KEY: str | None = None
-    GEMINI_MODEL: str = "gemini-3.5-flash"
+    # Vision model used by the Max tier for full-page transcription.
+    VLM_MAX_MODEL: str = _renamed("gemini-3.5-flash", "VLM_MAX_MODEL", "GEMINI_MODEL")
     # Cheaper vision model used by the Balanced tier for batched write_images
     # enrichment and full-page fallback when LlamaParse fails or is opted out.
     VLM_BALANCED_MODEL: str = "gemini-3.1-flash-lite"

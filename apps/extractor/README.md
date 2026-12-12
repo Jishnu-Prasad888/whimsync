@@ -36,7 +36,7 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `MINIO_SECRET_KEY` | MinIO secret key | `whimsync_dev_pass` |
 | `MINIO_BUCKET` | S3 bucket name | `whimsync-cold` |
 | `GEMINI_API_KEY` | Gemini API key (for VLM extraction) | Required for VLM |
-| `GEMINI_MODEL` | Gemini vision model (Max tier) | `gemini-3.5-flash` |
+| `VLM_MAX_MODEL` | Gemini vision model (Max tier) | `gemini-3.5-flash` |
 | `VLM_BALANCED_MODEL` | Cheaper Gemini vision model for Balanced tier images & fallback | `gemini-3.1-flash-lite` |
 | `VLM_CONCURRENCY` | Max concurrent VLM image requests | `3` |
 | `VLM_MAX_RETRIES` | Max retries on rate limits (429) | `3` |
@@ -48,6 +48,8 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `VLM_BATCH_MAX_IMAGES` / `VLM_BATCH_TOKEN_BUDGET` | Images per Gemini request / image-token budget | `8` / `9000` |
 | `VLM_MEDIA_RESOLUTION_STANDARD` / `_HIGH` | Media resolution for ordinary images / images from vector-only pages (diagrams, charts) | `medium` / `high` |
 | `IMAGE_*` | Written image filters, dedupe, and JPEG compression (see `src/config.py`) | — |
+
+Renamed variables are still read under their old names (the new name wins if both are set): `GEMINI_MODEL` → `VLM_MAX_MODEL`, `PARSE_MAX_CROPS` → `PARSE_MAX_IMAGES`, `VLM_BATCH_MAX_CROPS` → `VLM_BATCH_MAX_IMAGES`, `VLM_MEDIA_RESOLUTION_RASTER` / `_VECTOR` → `VLM_MEDIA_RESOLUTION_STANDARD` / `_HIGH`.
 
 ---
 

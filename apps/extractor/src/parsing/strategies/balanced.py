@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import inspect
 import re
 from pathlib import Path
 
@@ -45,7 +44,7 @@ from ..complexity import analyze_page_complexity
 from ..image_enricher import apply_figure_descriptions, prepare_markdown_images
 from ..link_injector import inject_links_inline
 from ..router import PagePlan, TextEngine, load_reason_policy, plan_page
-from .base import BaseParsingStrategy, format_page_signals, log_routing_summary
+from .base import BaseParsingStrategy, format_page_signals, log_routing_summary, resolve_vlm_model
 
 logger = get_logger("balanced_strategy")
 
@@ -55,20 +54,6 @@ _MIN_SCANNED_TEXT_CHARS = 30
 _MARGINS = (0, 50, 0, 50)
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _TABLE_SEP_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
-
-
-def _balanced_vlm_model() -> str:
-    """Use VLM_BALANCED_MODEL unless vlm_service.model was explicitly overridden (e.g. --model)."""
-    if vlm_service.model != settings.GEMINI_MODEL:
-        return vlm_service.model
-    return settings.VLM_BALANCED_MODEL or vlm_service.model
-
-
-def _accepts_kwarg(fn: object, name: str) -> bool:
-    try:
-        return name in inspect.signature(fn).parameters  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return False
 
 
 def _compact_table_row(line: str) -> str:
@@ -188,7 +173,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         options = options or ParseOptions()
         total_pages = len(doc)
         policy = load_reason_policy(settings.PARSE_ROUTE_POLICY)
-        vlm_model = _balanced_vlm_model()
+        vlm_model = resolve_vlm_model(ParseTier.BALANCED, options.vlm_model)
         logger.info(f"[BalancedTier] Planning {total_pages} pages for {pdf_path.name}")
 
         # 1. Classify and plan every page.
@@ -474,11 +459,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             return {}, 0
 
         async def _call(batch: list[FigureImage]) -> dict[str, FigureDescription]:
-            if not batch:
-                return {}
-            if _accepts_kwarg(vlm_service.describe_figures, "model"):
-                return await vlm_service.describe_figures(batch, model=model)
-            return await vlm_service.describe_figures(batch)
+            return await vlm_service.describe_figures(batch, model=model) if batch else {}
 
         if not cache_prefix:
             return await _call(images), 0
@@ -523,17 +504,12 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         self, doc: pymupdf.Document, pages: list[int], scans_dir: Path, model: str
     ) -> dict[int, str]:
         """Fallback: render each page and transcribe it with the VLM."""
-        pass_model = _accepts_kwarg(vlm_service.process_image, "model")
 
         async def _one(i: int) -> tuple[int, str]:
             pix = await asyncio.to_thread(doc[i].get_pixmap, matrix=pymupdf.Matrix(2.5, 2.5))
             scan = scans_dir / f"page_{i + 1}.png"
             await asyncio.to_thread(pix.save, str(scan))
-            if pass_model:
-                md = await vlm_service.process_image(scan, model=model)
-            else:
-                md = await vlm_service.process_image(scan)
-            return i, md
+            return i, await vlm_service.process_image(scan, model=model)
 
         results = await asyncio.gather(*(_one(i) for i in pages)) if pages else []
         return {i: t.strip() for i, t in results if t.strip()}

@@ -11,9 +11,9 @@ Redis, BullMQ, MinIO or Postgres, then exits. Outputs in `--output`:
     trace.json      per-page complexity, route and timing, plus every VLM call
     result.json     run configuration and summary (status, model, counts, timing)
 
-Gemini settings come from the environment (`GEMINI_API_KEY`, `GEMINI_MODEL`,
-`VLM_*`). The evaluator passes `EXTRACTOR_COMMIT`, `IMAGE_TAG` and `IMAGE_DIGEST` so
-results can be traced back to the exact build. Exit code is 0 on success, 1 on a
+VLM settings come from the environment (`GEMINI_API_KEY`, `VLM_*`). The evaluator
+passes `EXTRACTOR_COMMIT`, `IMAGE_TAG` and `IMAGE_DIGEST` so results can be traced back
+to the exact build. Exit code is 0 on success, 1 on a
 parse failure (artifacts are still written), 2 on bad arguments.
 """
 
@@ -33,7 +33,8 @@ from pathlib import Path
 from .config import settings
 from .parsing.engine import parsing_engine
 from .parsing.evaluation_trace import TraceRecorder, prompt_versions, render_scales
-from .schemas.parsing import ParseTier
+from .parsing.strategies.base import resolve_vlm_model
+from .schemas.parsing import ParseOptions, ParseTier
 from .services.vlm_service import vlm_service
 
 # The tier formerly called Smart is now Balanced; accept either name on any checkout.
@@ -99,9 +100,6 @@ def _settings_snapshot() -> dict:
 
 
 def run(input_pdf: Path, tier: ParseTier, output: Path, model: str | None) -> int:
-    if model:
-        vlm_service.model = model
-
     output.mkdir(parents=True, exist_ok=True)
     pages_dir = output / "pages"
     if pages_dir.exists():
@@ -113,7 +111,9 @@ def run(input_pdf: Path, tier: ParseTier, output: Path, model: str | None) -> in
     start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="eval-work-") as work, recorder:
         try:
-            parsed = asyncio.run(parsing_engine.parse(input_pdf, Path(work), tier))
+            parsed = asyncio.run(
+                parsing_engine.parse(input_pdf, Path(work), tier, ParseOptions(vlm_model=model))
+            )
         except Exception as e:  # recorded in result.json; the evaluator decides what it means
             status, error = "failed", f"{type(e).__name__}: {e}"
             traceback.print_exc()
@@ -139,7 +139,7 @@ def run(input_pdf: Path, tier: ParseTier, output: Path, model: str | None) -> in
         "input": {"name": input_pdf.name, "sha256": _sha256(input_pdf)},
         "tier": tier.value,
         "tier_used": parsed.tier_used.value if parsed else None,
-        "model": vlm_service.model,
+        "model": resolve_vlm_model(tier, model),
         "vlm_available": vlm_service.is_available(),
         "prompt_versions": prompt_versions(),
         "render_scale": render_scales(),
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", required=True, type=Path, help="Local PDF path")
     parser.add_argument("--tier", required=True, help="Parsing tier, e.g. balanced or max")
     parser.add_argument("--output", required=True, type=Path, help="Output directory")
-    parser.add_argument("--model", help="Override GEMINI_MODEL for this run")
+    parser.add_argument("--model", help="VLM model for this run, whatever the tier")
     args = parser.parse_args(argv)
 
     if not args.input.is_file():

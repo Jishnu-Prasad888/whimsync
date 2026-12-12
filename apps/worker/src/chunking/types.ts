@@ -1,4 +1,4 @@
-export const CHUNK_SIZE = 600;
+export { CHUNK_SIZE } from "@whimsync/core";
 
 export interface ChunkItem {
   text: string;

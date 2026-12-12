@@ -296,7 +296,7 @@ Table chunks {
   org_id uuid [not null]
   workspace_id uuid [not null]
   source_id uuid [not null]
-  ingestion_id uuid [not null, note: 'Always populated (including 1500-char fast-path)']
+  ingestion_id uuid [not null, note: 'Always populated (including the CHUNK_SIZE (1200-char) fast-path)']
 
   chunk_index integer [not null]
   chunk_start_offset integer [not null, default: 0]

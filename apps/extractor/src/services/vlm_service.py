@@ -306,12 +306,12 @@ MEDIA_RESOLUTION_TOKENS = {"low": 280, "medium": 560, "high": 1120, "ultra_high"
 
 
 def media_resolution_for(image: FigureImage) -> str:
-    """Configured media resolution for a figure image: raster (photos) vs vector (diagrams)."""
+    """Configured media resolution for a figure image's detail level."""
     level = (
         (
-            settings.VLM_MEDIA_RESOLUTION_RASTER
-            if image.kind == "raster"
-            else settings.VLM_MEDIA_RESOLUTION_VECTOR
+            settings.VLM_MEDIA_RESOLUTION_STANDARD
+            if image.detail_level == "standard"
+            else settings.VLM_MEDIA_RESOLUTION_HIGH
         )
         .strip()
         .lower()

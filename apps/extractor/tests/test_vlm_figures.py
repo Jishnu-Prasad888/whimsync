@@ -15,11 +15,11 @@ from src.services.vlm_service import (
 )
 
 
-def _image(n: int, w: int = 600, h: int = 400, kind: str = "raster") -> FigureImage:
+def _image(n: int, w: int = 600, h: int = 400, detail: str = "standard") -> FigureImage:
     return FigureImage(
         id=f"p1_c{n}",
         page_number=0,
-        kind=kind,
+        detail_level=detail,
         image=b"\xff\xd8\xff" + bytes([n]),
         mime_type="image/jpeg",
         width_px=w,
@@ -75,19 +75,19 @@ def _service(models: FakeModels, monkeypatch) -> VLMService:
 
 @pytest.fixture(autouse=True)
 def _resolutions(monkeypatch):
-    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_RASTER", "medium")
-    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_VECTOR", "high")
+    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_STANDARD", "medium")
+    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_HIGH", "high")
 
 
-def test_media_resolution_and_tokens_follow_image_kind(monkeypatch):
-    photo, chart = _image(1), _image(2, kind="vector")
+def test_media_resolution_and_tokens_follow_detail_level(monkeypatch):
+    photo, chart = _image(1), _image(2, detail="high")
 
     assert (media_resolution_for(photo), estimate_image_tokens(photo)) == ("medium", 560)
     assert (media_resolution_for(chart), estimate_image_tokens(chart)) == ("high", 1120)
     # Size doesn't matter on Gemini 3, only the level.
     assert estimate_image_tokens(_image(3, 4000, 4000)) == 560
 
-    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_RASTER", "huge")
+    monkeypatch.setattr(settings, "VLM_MEDIA_RESOLUTION_STANDARD", "huge")
     with pytest.raises(ValueError, match="media resolution"):
         media_resolution_for(photo)
 
@@ -101,7 +101,7 @@ def test_batch_images_respects_count_and_token_budget():
     assert [len(b) for b in by_count] == [4, 4, 2]
     assert [len(b) for b in by_tokens] == [3, 3, 3, 1]
     # An image over the budget on its own still gets a batch.
-    chart = _image(11, kind="vector")
+    chart = _image(11, detail="high")
     assert batch_images([chart, images[1]], 8, 560) == [[chart], [images[1]]]
 
 
@@ -109,7 +109,7 @@ async def test_each_image_part_carries_its_media_resolution(monkeypatch):
     models = FakeModels()
     svc = _service(models, monkeypatch)
 
-    await svc.describe_figures([_image(1), _image(2, kind="vector")])
+    await svc.describe_figures([_image(1), _image(2, detail="high")])
 
     levels = [p.media_resolution.level.value for p in models.parts]
     assert levels == ["MEDIA_RESOLUTION_MEDIUM", "MEDIA_RESOLUTION_HIGH"]

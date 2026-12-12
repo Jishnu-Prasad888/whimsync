@@ -46,7 +46,7 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `LLAMAPARSE_TIER` | LlamaParse tier | `cost_effective` |
 | `LLAMAPARSE_DISABLED_SCOPES` | `<org_id>` or `<org_id>/<workspace_id>` entries never sent to LlamaParse | empty |
 | `VLM_BATCH_MAX_IMAGES` / `VLM_BATCH_TOKEN_BUDGET` | Images per Gemini request / image-token budget | `8` / `9000` |
-| `VLM_MEDIA_RESOLUTION_RASTER` / `_VECTOR` | Gemini media resolution for photos / diagrams | `medium` / `high` |
+| `VLM_MEDIA_RESOLUTION_STANDARD` / `_HIGH` | Media resolution for ordinary images / images from vector-only pages (diagrams, charts) | `medium` / `high` |
 | `IMAGE_*` | Written image filters, dedupe, and JPEG compression (see `src/config.py`) | — |
 
 ---

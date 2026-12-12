@@ -56,10 +56,14 @@ class Settings(BaseSettings):
     # low 280, medium 560, high 1120, ultra_high 2240 tokens per image.
     VLM_BATCH_MAX_IMAGES: int = _renamed(8, "VLM_BATCH_MAX_IMAGES", "VLM_BATCH_MAX_CROPS")
     VLM_BATCH_TOKEN_BUDGET: int = 9000
-    # Media resolution per crop kind: photos read fine at medium; diagrams and
-    # charts carry small text, so they get high.
-    VLM_MEDIA_RESOLUTION_RASTER: str = "medium"
-    VLM_MEDIA_RESOLUTION_VECTOR: str = "high"
+    # Media resolution per image detail level: photos read fine at medium; images
+    # from pages with only vector graphics (diagrams, charts) carry small text.
+    VLM_MEDIA_RESOLUTION_STANDARD: str = _renamed(
+        "medium", "VLM_MEDIA_RESOLUTION_STANDARD", "VLM_MEDIA_RESOLUTION_RASTER"
+    )
+    VLM_MEDIA_RESOLUTION_HIGH: str = _renamed(
+        "high", "VLM_MEDIA_RESOLUTION_HIGH", "VLM_MEDIA_RESOLUTION_VECTOR"
+    )
 
     # LlamaParse (REST API v2). Unset key = lane disabled, routed pages fall back
     # to full-page VLM.

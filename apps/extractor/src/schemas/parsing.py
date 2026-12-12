@@ -70,7 +70,7 @@ class FigureImage:
 
     id: str
     page_number: int  # 0-indexed
-    kind: Literal["raster", "vector"]
+    detail_level: Literal["standard", "high"]  # picks the VLM media resolution
     image: bytes
     mime_type: str
     width_px: int

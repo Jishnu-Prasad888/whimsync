@@ -266,7 +266,8 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             )
 
         # Filter, hash-dedupe, and JPEG-compress images written on remaining digital pages.
-        vector_only_pages = {
+        # Pages with only vector graphics hold charts and diagrams with small text.
+        high_detail_pages = {
             c.page_number for c in complexities if c.vg_coverage > 0 and c.raster_coverage == 0
         }
         prepared = await asyncio.to_thread(
@@ -274,7 +275,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             digital_text,
             images_dir,
             total_pages,
-            vector_only_pages=vector_only_pages,
+            high_detail_pages=high_detail_pages,
             max_images=settings.PARSE_MAX_IMAGES,
         )
         if prepared.skipped_ids:

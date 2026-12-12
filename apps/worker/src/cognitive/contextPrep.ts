@@ -1,0 +1,66 @@
+import type { DreamingConfig } from "@whimsync/core";
+import type { DreamChunk, FilterDecision } from "./noiseGate";
+
+/**
+ * Step 4b: pack kept chunks into extraction units (one LLM call each).
+ *
+ * Kept chunks are grouped in index order up to `maxGroupChunks` without
+ * splitting on filtered chunks. When the chunk immediately before a unit was
+ * filtered and `attachPrevChunk` is on, it is attached as read-only context
+ * (never a claim source).
+ */
+
+export interface ExtractionUnit {
+  chunks: DreamChunk[];
+  prevContext: DreamChunk | null;
+}
+
+export function buildExtractionUnits(
+  input: {
+    chunks: DreamChunk[];
+    decisions: FilterDecision[];
+  },
+  context: DreamingConfig["context"],
+): ExtractionUnit[] {
+  const kept = new Map(input.decisions.map((d) => [d.chunkId, d.kept]));
+  const sorted = [...input.chunks].sort((a, b) => a.index - b.index);
+  const units: ExtractionUnit[] = [];
+
+  let current: DreamChunk[] = [];
+  let prevContext: DreamChunk | null = null;
+
+  const flush = () => {
+    if (current.length) units.push({ chunks: current, prevContext });
+    current = [];
+    prevContext = null;
+  };
+
+  sorted.forEach((chunk, i) => {
+    if (kept.get(chunk.id) === false) {
+      return;
+    }
+    if (current.length >= context.maxGroupChunks) {
+      flush();
+    }
+    if (!current.length) {
+      const before = sorted[i - 1];
+      prevContext =
+        context.attachPrevChunk && before && kept.get(before.id) === false
+          ? before
+          : null;
+    }
+    current.push(chunk);
+  });
+  flush();
+  return units;
+}
+
+/** Plain concatenation of the unit's chunks (used for retrieval queries). */
+export function unitRawText(unit: ExtractionUnit): string {
+  return unit.chunks.map((c) => c.text).join("\n\n");
+}
+
+/** The text sent as the episode (chunks always tagged `[chunk N]` for evidence). */
+export function unitText(unit: ExtractionUnit): string {
+  return unit.chunks.map((c) => `[chunk ${c.index}]\n${c.text}`).join("\n\n");
+}

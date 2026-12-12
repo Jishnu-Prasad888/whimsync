@@ -1,0 +1,215 @@
+import {
+  type CognitiveExtractionPayload,
+  type ConsolidationJobData,
+  type DreamingConfig,
+  resolveDreamingConfig,
+} from "@whimsync/core";
+import { db, eq, schema } from "@whimsync/db";
+import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
+import {
+  fetchCandidateClaims,
+  persistPendingClaims,
+} from "../services/claimPersistence";
+import {
+  claimPendingChunks,
+  recordFilterDecisions,
+  releaseQueuedChunks,
+  settleDreaming,
+} from "../services/dreamProgress";
+import { generateTextEmbedding } from "../services/embeddingService";
+import {
+  consolidateUnit,
+  type DreamDeps,
+  type DreamOutcome,
+  type UnitOutcome,
+} from "./consolidator";
+import { buildExtractionUnits } from "./contextPrep";
+import { type DreamChunk, filterChunks } from "./noiseGate";
+import { meanPoolNormalized } from "./retrieval";
+
+/**
+ * One consolidation run for a source (Stage 4, DB side):
+ * claim pending chunks -> runDreamPipeline (filter, context, Postgres
+ * retrieval, single-call extraction) -> per unit: pending_review buffer +
+ * atomic mutation commit -> settle each ingestion's dreaming_status.
+ *
+ * Chunks of a unit that failed are released (pending on retry, failed on the
+ * final attempt) and the run throws so BullMQ retries only those.
+ */
+
+export interface DreamRunSummary {
+  claimed: number;
+  filtered: number;
+  units: number;
+  committedUnits: number;
+  failedUnits: number;
+  outcome: DreamOutcome | null;
+}
+
+export class DreamRunError extends Error {}
+
+/** Postgres retriever for one unit, reusing Stage 3 `chunks.embedding` when present. */
+export function postgresRetriever(
+  data: Pick<ConsolidationJobData, "workspaceId" | "sourceId">,
+  retrieval: DreamingConfig["retrieval"],
+): DreamDeps["retrieve"] {
+  return async (unit, queryText) => {
+    const queryEmbedding =
+      meanPoolNormalized(unit.chunks.map((c) => c.embedding)) ??
+      (await generateTextEmbedding(queryText));
+    return fetchCandidateClaims({
+      workspaceId: data.workspaceId,
+      sourceId: data.sourceId,
+      queryText,
+      queryEmbedding,
+      retrieval,
+    });
+  };
+}
+
+async function commitUnit(
+  data: ConsolidationJobData,
+  sourceMetadata: Record<string, unknown>,
+  outcome: UnitOutcome,
+): Promise<void> {
+  const result = outcome.result;
+  if (!result) throw new DreamRunError(outcome.error ?? "unit failed");
+  const extractedClaims = await persistPendingClaims({
+    orgId: data.orgId,
+    workspaceId: data.workspaceId,
+    sourceId: data.sourceId,
+    sourceMetadata,
+    claims: result.claims,
+  });
+  const fallbackChunk = outcome.unit.chunks[0]?.id as string;
+  const payload: CognitiveExtractionPayload = {
+    orgId: data.orgId,
+    workspaceId: data.workspaceId,
+    sourceId: data.sourceId,
+    chunkIds: outcome.unit.chunks.map((c) => c.id),
+    sourceMetadata,
+    candidateClaims: outcome.candidates,
+    extractedClaims,
+    memoryRelationships: result.memoryRelationships,
+    entityRelationships: result.entityRelationships,
+    mutations: result.mutations,
+    // Excerpts not found verbatim cite the unit's first chunk without offsets
+    evidence: outcome.evidence.map((ev) => ({
+      claimTempId: ev.claimTempId,
+      excerpt: ev.excerpt,
+      chunkId: ev.chunkId ?? fallbackChunk,
+      startOffset: ev.startOffset,
+      endOffset: ev.endOffset,
+    })),
+  };
+  await evaluateAndApplyMutations(payload);
+}
+
+export async function runConsolidation(
+  data: ConsolidationJobData,
+  options: {
+    finalAttempt: boolean;
+    config?: DreamingConfig;
+    deps?: Partial<DreamDeps>;
+  },
+): Promise<DreamRunSummary> {
+  const config = options.config ?? resolveDreamingConfig(process.env);
+  const [source] = await db
+    .select({ metadata: schema.sources.metadata })
+    .from(schema.sources)
+    .where(eq(schema.sources.id, data.sourceId))
+    .limit(1);
+  if (!source) {
+    // Source deleted after scheduling: nothing left to consolidate
+    return {
+      claimed: 0,
+      filtered: 0,
+      units: 0,
+      committedUnits: 0,
+      failedUnits: 0,
+      outcome: null,
+    };
+  }
+
+  const claimed = await claimPendingChunks(data.workspaceId, data.sourceId);
+  const ingestionIds = [...new Set(claimed.map((c) => c.ingestionId))];
+  const summary: DreamRunSummary = {
+    claimed: claimed.length,
+    filtered: 0,
+    units: 0,
+    committedUnits: 0,
+    failedUnits: 0,
+    outcome: null,
+  };
+  if (claimed.length === 0) return summary;
+
+  // Source order across ingestions -> one global index for the pipeline
+  const chunks: DreamChunk[] = claimed.map((c, index) => ({
+    id: c.id,
+    index,
+    text: c.rawText,
+    embedding: c.embedding,
+  }));
+  const pipelineStart = performance.now();
+  const unitOutcomes: UnitOutcome[] = [];
+  const failedChunkIds: string[] = [];
+  let firstError: string | undefined;
+
+  try {
+    const filter = await filterChunks({ chunks }, config.filter, options.deps);
+    summary.filtered = filter.decisions.filter((d) => !d.kept).length;
+    await recordFilterDecisions(filter.decisions);
+
+    const units = buildExtractionUnits(
+      { chunks, decisions: filter.decisions },
+      config.context,
+    );
+    summary.units = units.length;
+
+    const unitDeps: DreamDeps = {
+      retrieve:
+        options.deps?.retrieve ?? postgresRetriever(data, config.retrieval),
+      extract: options.deps?.extract,
+      now: options.deps?.now,
+    };
+
+    // Retrieve, extract and commit each unit before the next so unit N+1 sees unit N's claims
+    for (const unit of units) {
+      const outcome = await consolidateUnit(unit, config, unitDeps);
+      unitOutcomes.push(outcome);
+      try {
+        await commitUnit(data, source.metadata, outcome);
+        summary.committedUnits++;
+      } catch (err) {
+        summary.failedUnits++;
+        firstError ??= err instanceof Error ? err.message : String(err);
+        failedChunkIds.push(...unit.chunks.map((c) => c.id));
+      }
+    }
+
+    summary.outcome = {
+      filter,
+      units: unitOutcomes,
+      latencyMs: performance.now() - pipelineStart,
+    };
+  } catch (err) {
+    // Filter failed with fail-open off or decision recording failed: release everything
+    firstError ??= err instanceof Error ? err.message : String(err);
+    failedChunkIds.push(...chunks.map((c) => c.id));
+  }
+
+  if (failedChunkIds.length) {
+    await releaseQueuedChunks(
+      failedChunkIds,
+      options.finalAttempt ? "failed" : "pending",
+    );
+  }
+  await settleDreaming(db, ingestionIds);
+
+  if (firstError) {
+    throw new DreamRunError(
+      `${summary.failedUnits || "all"} unit(s) failed for source ${data.sourceId}: ${firstError}`,
+    );
+  }
+  return summary;
+}

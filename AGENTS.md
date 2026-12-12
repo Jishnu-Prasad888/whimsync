@@ -48,9 +48,9 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
 ---
 
 ## 4. Multi-Tenancy & Scoping Commandments
-- **Every Account is an Org (`tenant_id`):** Signup auto-provisions a personal org where the user is sole `owner`. There is no separate "personal account" code path.
-- **Namespace Isolation (`namespace`):** The `namespace` field (default `"default"`) is the authoritative access control boundary. Never create cross-namespace relationship edges.
-- **Flat Schema Contract:** Every memory claim row must explicitly define indexed `tenant_id`, `namespace`, `user_id`, with nullable `entity_key` and `session_id`.
+- **Every Account is an Org (`org_id`):** Signup auto-provisions a personal org, with a default workspace, where the user is sole `owner`. There is no separate "personal account" code path.
+- **Workspace Isolation (`workspace_id`):** Workspaces are the authoritative access control boundary inside an org, addressed in the API by `slug` (default: the org's default workspace). Composite foreign keys that include `workspace_id` make cross-workspace rows and edges impossible; never bypass them.
+- **Scope Contract:** Every domain row carries non-null `org_id` and `workspace_id`. Ingested data belongs to a `source` (optional per-workspace `custom_id`, e.g. a chat session); claims, ingestions and chunks reference it and are deleted with it. Authorship columns are nullable (`ON DELETE SET NULL`). See [`packages/db/docs/schema.dbml`](packages/db/docs/schema.dbml).
 
 ---
 
@@ -59,7 +59,7 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
   - **TypeScript on Bun:** For HTTP API ([`apps/api`](apps/api/AGENTS.md)), background workers ([`apps/worker`](apps/worker/AGENTS.md)), database schemas ([`packages/db`](packages/db/AGENTS.md)), and shared contracts ([`packages/core`](packages/core/AGENTS.md)).
   - **Python 3.12 with `uv`:** Exclusively for binary document layout parsing and LibreOffice conversion in [`apps/extractor`](apps/extractor/AGENTS.md).
 - **Primary Database:** **PostgreSQL + `pgvector`** for relational facts, evidence citations, entity relationships, and vector embeddings (HNSW 768-dim index). Never introduce SQLite per-space files, Qdrant, Neo4j, or Mongo.
-- **Queue Engine:** **Redis + BullMQ** for asynchronous job queues (`document-parsing`, `chunking`, `episode-extraction`). Redis is purely transient queue plumbing and must never store persistent memory data.
+- **Queue Engine:** **Redis + BullMQ** for asynchronous job queues (`document-parsing`, `chunking`, `consolidation`). Redis is purely transient queue plumbing and must never store persistent memory data.
 - **Object Storage:** **S3-compatible Object Storage** (local MinIO in dev; R2/S3 in cloud) for raw files, converted PDFs, and parsed Markdown following the Claim Check Pattern.
 
 ---
@@ -67,8 +67,8 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
 ## 6. Extraction & Mutation Lifecycle
 - **Single LLM Call:** Extraction must run in a single structured Gemini inference call proposing new claims, relationship edges, entity quintuplets, and mutations against candidate prior claims.
 - **Pending Review Buffer:** New claims must be durably written with `status = 'pending_review'` before mutation evaluation runs. Never surface `pending_review` claims to live retrieval.
-- **Atomic Transition:** Mutation evaluation must resolve in a single atomic database transaction, flipping new claims to `active`, superseded claims to `superseded`, and deduplicating by `contentHash`.
-- **Evidence Citations:** `episodes` stores immutable raw input text. `evidence` stores authoritative character offset ranges (`start_offset`, `end_offset`) into episodes supporting specific claims.
+- **Atomic Transition:** Mutation evaluation must resolve in a single atomic database transaction, flipping new claims to `active`, superseded claims to `superseded`, deduplicating by `(source_id, contentHash)`, and settling the chunk's ingestion progress.
+- **Evidence Citations:** `chunks` stores immutable raw input text. `evidence` stores authoritative character offset ranges (`start_offset`, `end_offset`) into chunks supporting specific claims.
 
 ---
 

@@ -1,6 +1,6 @@
 {
-  "id": "82566dae-b01a-4234-86fe-b247ed508f81",
-  "prevId": "21d748f4-bcb1-4382-889b-1914eef26778",
+  "id": "f00452d3-6b93-425b-830c-926e89944026",
+  "prevId": "d590e9d7-4bdf-4f9c-b9fb-fb1838f184b9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -14,20 +14,20 @@
           "primaryKey": true,
           "notNull": true
         },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "email": {
           "name": "email",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "image": {
-          "name": "image",
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "avatar_url": {
+          "name": "avatar_url",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -47,16 +47,26 @@
           "default": "now()"
         }
       },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "users_email_unique": {
-          "name": "users_email_unique",
-          "nullsNotDistinct": false,
-          "columns": ["email"]
+      "indexes": {
+        "users_email_lower_key": {
+          "name": "users_email_lower_key",
+          "columns": [
+            {
+              "expression": "lower(\"email\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -72,8 +82,26 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
         "canonical_name": {
           "name": "canonical_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "normalized_name": {
+          "name": "normalized_name",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -82,32 +110,21 @@
           "name": "type",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "'concept'"
         },
         "aliases": {
           "name": "aliases",
           "type": "text[]",
           "primaryKey": false,
-          "notNull": false
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "namespace": {
-          "name": "namespace",
-          "type": "text",
-          "primaryKey": false,
           "notNull": true,
-          "default": "'default'"
+          "default": "'{}'"
+        },
+        "embedding": {
+          "name": "embedding",
+          "type": "vector(768)",
+          "primaryKey": false,
+          "notNull": false
         },
         "first_seen_at": {
           "name": "first_seen_at",
@@ -122,75 +139,31 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
-        "entities_tenant_ns_idx": {
-          "name": "entities_tenant_ns_idx",
+        "entities_scope_type_idx": {
+          "name": "entities_scope_type_idx",
           "columns": [
             {
-              "expression": "tenant_id",
+              "expression": "org_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "namespace",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "entities_canonical_name_idx": {
-          "name": "entities_canonical_name_idx",
-          "columns": [
-            {
-              "expression": "canonical_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "entities_canonical_name_unique_idx": {
-          "name": "entities_canonical_name_unique_idx",
-          "columns": [
-            {
-              "expression": "tenant_id",
+              "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
-            {
-              "expression": "namespace",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "canonical_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "entities_type_idx": {
-          "name": "entities_type_idx",
-          "columns": [
             {
               "expression": "type",
               "isExpression": false,
@@ -203,11 +176,11 @@
           "method": "btree",
           "with": {}
         },
-        "entities_user_id_idx": {
-          "name": "entities_user_id_idx",
+        "entities_aliases_gin_idx": {
+          "name": "entities_aliases_gin_idx",
           "columns": [
             {
-              "expression": "user_id",
+              "expression": "aliases",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -215,13 +188,63 @@
           ],
           "isUnique": false,
           "concurrently": false,
-          "method": "btree",
+          "method": "gin",
+          "with": {}
+        },
+        "entities_embedding_hnsw_idx": {
+          "name": "entities_embedding_hnsw_idx",
+          "columns": [
+            {
+              "expression": "embedding",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "vector_cosine_ops"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"entities\".\"embedding\" IS NOT NULL",
+          "concurrently": false,
+          "method": "hnsw",
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "fk_entities_workspace": {
+          "name": "fk_entities_workspace",
+          "tableFrom": "entities",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "entities_id_ws_key": {
+          "name": "entities_id_ws_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "workspace_id"
+          ]
+        },
+        "entities_ws_norm_name_key": {
+          "name": "entities_ws_norm_name_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "workspace_id",
+            "normalized_name"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -236,6 +259,18 @@
           "primaryKey": true,
           "notNull": true,
           "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
         },
         "subject_entity_id": {
           "name": "subject_entity_id",
@@ -261,14 +296,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "scope": {
-          "name": "scope",
+        "context": {
+          "name": "context",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "rationale": {
-          "name": "rationale",
+        "reason": {
+          "name": "reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -313,11 +348,23 @@
         }
       },
       "indexes": {
-        "entity_rel_subject_idx": {
-          "name": "entity_rel_subject_idx",
+        "entity_rel_ws_subject_pred_idx": {
+          "name": "entity_rel_ws_subject_pred_idx",
           "columns": [
             {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
               "expression": "subject_entity_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "predicate",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -328,9 +375,15 @@
           "method": "btree",
           "with": {}
         },
-        "entity_rel_object_idx": {
-          "name": "entity_rel_object_idx",
+        "entity_rel_ws_object_idx": {
+          "name": "entity_rel_ws_object_idx",
           "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "object_entity_id",
               "isExpression": false,
@@ -357,33 +410,87 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "entity_rel_scope_idx": {
+          "name": "entity_rel_scope_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
-        "entity_relationships_subject_entity_id_entities_id_fk": {
-          "name": "entity_relationships_subject_entity_id_entities_id_fk",
+        "fk_entity_rel_workspace": {
+          "name": "fk_entity_rel_workspace",
           "tableFrom": "entity_relationships",
-          "tableTo": "entities",
-          "columnsFrom": ["subject_entity_id"],
-          "columnsTo": ["id"],
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "entity_relationships_object_entity_id_entities_id_fk": {
-          "name": "entity_relationships_object_entity_id_entities_id_fk",
+        "fk_entity_rel_subject": {
+          "name": "fk_entity_rel_subject",
           "tableFrom": "entity_relationships",
           "tableTo": "entities",
-          "columnsFrom": ["object_entity_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "subject_entity_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "entity_relationships_source_claim_id_memory_claims_id_fk": {
-          "name": "entity_relationships_source_claim_id_memory_claims_id_fk",
+        "fk_entity_rel_object": {
+          "name": "fk_entity_rel_object",
+          "tableFrom": "entity_relationships",
+          "tableTo": "entities",
+          "columnsFrom": [
+            "object_entity_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_entity_rel_source_claim": {
+          "name": "fk_entity_rel_source_claim",
           "tableFrom": "entity_relationships",
           "tableTo": "memory_claims",
-          "columnsFrom": ["source_claim_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "source_claim_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -391,11 +498,32 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "entity_rel_object_xor_check": {
+          "name": "entity_rel_object_xor_check",
+          "value": "(\"entity_relationships\".\"object_entity_id\" IS NOT NULL) <> (\"entity_relationships\".\"object_literal\" IS NOT NULL)"
+        },
+        "entity_rel_no_self_loop_check": {
+          "name": "entity_rel_no_self_loop_check",
+          "value": "\"entity_relationships\".\"subject_entity_id\" IS DISTINCT FROM \"entity_relationships\".\"object_entity_id\""
+        },
+        "entity_rel_confidence_check": {
+          "name": "entity_rel_confidence_check",
+          "value": "\"entity_relationships\".\"confidence\" >= 0.0 AND \"entity_relationships\".\"confidence\" <= 1.0"
+        },
+        "entity_rel_valid_interval_check": {
+          "name": "entity_rel_valid_interval_check",
+          "value": "\"entity_relationships\".\"invalid_at\" IS NULL OR \"entity_relationships\".\"valid_at\" IS NULL OR \"entity_relationships\".\"invalid_at\" >= \"entity_relationships\".\"valid_at\""
+        },
+        "entity_rel_tx_interval_check": {
+          "name": "entity_rel_tx_interval_check",
+          "value": "\"entity_relationships\".\"tx_expired_at\" IS NULL OR \"entity_relationships\".\"tx_expired_at\" >= \"entity_relationships\".\"tx_created_at\""
+        }
+      },
       "isRLSEnabled": false
     },
-    "public.episodes": {
-      "name": "episodes",
+    "public.chunks": {
+      "name": "chunks",
       "schema": "",
       "columns": {
         "id": {
@@ -405,21 +533,99 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_id": {
+          "name": "source_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ingestion_id": {
+          "name": "ingestion_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "chunk_index": {
+          "name": "chunk_index",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "chunk_start_offset": {
+          "name": "chunk_start_offset",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "chunk_end_offset": {
+          "name": "chunk_end_offset",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "offsets_approximate": {
+          "name": "offsets_approximate",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "raw_text": {
           "name": "raw_text",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "user_id": {
-          "name": "user_id",
+        "heading_path": {
+          "name": "heading_path",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
-        "session_id": {
-          "name": "session_id",
+        "status": {
+          "name": "status",
+          "type": "chunk_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "error_message": {
+          "name": "error_message",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "embedding": {
+          "name": "embedding",
+          "type": "vector(768)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dream_status": {
+          "name": "dream_status",
+          "type": "chunk_dream_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "dream_score": {
+          "name": "dream_score",
+          "type": "real",
           "primaryKey": false,
           "notNull": false
         },
@@ -429,14 +635,27 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
-        "episodes_user_id_idx": {
-          "name": "episodes_user_id_idx",
+        "chunks_source_created_idx": {
+          "name": "chunks_source_created_idx",
           "columns": [
             {
-              "expression": "user_id",
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -447,11 +666,23 @@
           "method": "btree",
           "with": {}
         },
-        "episodes_session_id_idx": {
-          "name": "episodes_session_id_idx",
+        "chunks_scope_status_idx": {
+          "name": "chunks_scope_status_idx",
           "columns": [
             {
-              "expression": "session_id",
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -461,13 +692,111 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "chunks_source_dream_status_idx": {
+          "name": "chunks_source_dream_status_idx",
+          "columns": [
+            {
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "dream_status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "chunks_embedding_hnsw_idx": {
+          "name": "chunks_embedding_hnsw_idx",
+          "columns": [
+            {
+              "expression": "embedding",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "vector_cosine_ops"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"chunks\".\"embedding\" IS NOT NULL",
+          "concurrently": false,
+          "method": "hnsw",
+          "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "fk_chunks_ingestion": {
+          "name": "fk_chunks_ingestion",
+          "tableFrom": "chunks",
+          "tableTo": "ingestions",
+          "columnsFrom": [
+            "ingestion_id",
+            "source_id"
+          ],
+          "columnsTo": [
+            "id",
+            "source_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_chunks_source": {
+          "name": "fk_chunks_source",
+          "tableFrom": "chunks",
+          "tableTo": "sources",
+          "columnsFrom": [
+            "source_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_chunks_workspace": {
+          "name": "fk_chunks_workspace",
+          "tableFrom": "chunks",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "chunks_ingestion_chunk_key": {
+          "name": "chunks_ingestion_chunk_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "ingestion_id",
+            "chunk_index"
+          ]
+        }
+      },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chunks_offsets_check": {
+          "name": "chunks_offsets_check",
+          "value": "\"chunks\".\"chunk_index\" >= 0 AND \"chunks\".\"chunk_start_offset\" >= 0 AND \"chunks\".\"chunk_end_offset\" >= \"chunks\".\"chunk_start_offset\""
+        }
+      },
       "isRLSEnabled": false
     },
     "public.evidence": {
@@ -487,8 +816,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "episode_id": {
-          "name": "episode_id",
+        "chunk_id": {
+          "name": "chunk_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
@@ -497,17 +826,23 @@
           "name": "start_offset",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "end_offset": {
           "name": "end_offset",
           "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "excerpt": {
           "name": "excerpt",
           "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bboxes": {
+          "name": "bboxes",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -542,11 +877,11 @@
           "method": "btree",
           "with": {}
         },
-        "evidence_episode_id_idx": {
-          "name": "evidence_episode_id_idx",
+        "evidence_chunk_id_idx": {
+          "name": "evidence_chunk_id_idx",
           "columns": [
             {
-              "expression": "episode_id",
+              "expression": "chunk_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -563,17 +898,25 @@
           "name": "evidence_claim_id_memory_claims_id_fk",
           "tableFrom": "evidence",
           "tableTo": "memory_claims",
-          "columnsFrom": ["claim_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "claim_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "evidence_episode_id_episodes_id_fk": {
-          "name": "evidence_episode_id_episodes_id_fk",
+        "evidence_chunk_id_chunks_id_fk": {
+          "name": "evidence_chunk_id_chunks_id_fk",
           "tableFrom": "evidence",
-          "tableTo": "episodes",
-          "columnsFrom": ["episode_id"],
-          "columnsTo": ["id"],
+          "tableTo": "chunks",
+          "columnsFrom": [
+            "chunk_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -581,7 +924,16 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "evidence_confidence_check": {
+          "name": "evidence_confidence_check",
+          "value": "\"evidence\".\"confidence\" >= 0.0 AND \"evidence\".\"confidence\" <= 1.0"
+        },
+        "evidence_offsets_check": {
+          "name": "evidence_offsets_check",
+          "value": "(\"evidence\".\"start_offset\" IS NULL AND \"evidence\".\"end_offset\" IS NULL) OR (\"evidence\".\"start_offset\" >= 0 AND \"evidence\".\"end_offset\" >= \"evidence\".\"start_offset\")"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.memory_claims": {
@@ -595,36 +947,23 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "namespace": {
-          "name": "namespace",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'default'"
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "entity_key": {
-          "name": "entity_key",
-          "type": "text",
+        "source_id": {
+          "name": "source_id",
+          "type": "uuid",
           "primaryKey": false,
-          "notNull": false
-        },
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "content": {
           "name": "content",
@@ -634,13 +973,15 @@
         },
         "kind": {
           "name": "kind",
-          "type": "text",
+          "type": "claim_kind",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
         },
         "status": {
           "name": "status",
-          "type": "text",
+          "type": "claim_status",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": true,
           "default": "'pending_review'"
@@ -668,11 +1009,23 @@
           "name": "metadata",
           "type": "jsonb",
           "primaryKey": false,
-          "notNull": false,
+          "notNull": true,
           "default": "'{}'::jsonb"
+        },
+        "embedding": {
+          "name": "embedding",
+          "type": "vector(768)",
+          "primaryKey": false,
+          "notNull": false
         },
         "occurred_at": {
           "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "forget_after": {
+          "name": "forget_after",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -693,17 +1046,17 @@
         }
       },
       "indexes": {
-        "memory_claims_tenant_ns_status_idx": {
-          "name": "memory_claims_tenant_ns_status_idx",
+        "memory_claims_scope_status_recorded_idx": {
+          "name": "memory_claims_scope_status_recorded_idx",
           "columns": [
             {
-              "expression": "tenant_id",
+              "expression": "org_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "namespace",
+              "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -713,18 +1066,9 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "memory_claims_tenant_id_idx": {
-          "name": "memory_claims_tenant_id_idx",
-          "columns": [
+            },
             {
-              "expression": "tenant_id",
+              "expression": "recorded_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -735,11 +1079,11 @@
           "method": "btree",
           "with": {}
         },
-        "memory_claims_namespace_idx": {
-          "name": "memory_claims_namespace_idx",
+        "memory_claims_source_idx": {
+          "name": "memory_claims_source_idx",
           "columns": [
             {
-              "expression": "namespace",
+              "expression": "source_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -750,69 +1094,15 @@
           "method": "btree",
           "with": {}
         },
-        "memory_claims_user_id_idx": {
-          "name": "memory_claims_user_id_idx",
+        "memory_claims_source_hash_idx": {
+          "name": "memory_claims_source_hash_idx",
           "columns": [
             {
-              "expression": "user_id",
+              "expression": "source_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "memory_claims_entity_key_idx": {
-          "name": "memory_claims_entity_key_idx",
-          "columns": [
-            {
-              "expression": "entity_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "memory_claims_session_id_idx": {
-          "name": "memory_claims_session_id_idx",
-          "columns": [
-            {
-              "expression": "session_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "memory_claims_status_idx": {
-          "name": "memory_claims_status_idx",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "memory_claims_content_hash_idx": {
-          "name": "memory_claims_content_hash_idx",
-          "columns": [
+            },
             {
               "expression": "content_hash",
               "isExpression": false,
@@ -821,16 +1111,110 @@
             }
           ],
           "isUnique": false,
+          "where": "\"memory_claims\".\"status\" = 'active'",
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "memory_claims_metadata_gin_idx": {
+          "name": "memory_claims_metadata_gin_idx",
+          "columns": [
+            {
+              "expression": "metadata",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "jsonb_path_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "memory_claims_content_fts_idx": {
+          "name": "memory_claims_content_fts_idx",
+          "columns": [
+            {
+              "expression": "to_tsvector('english', \"content\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "memory_claims_embedding_hnsw_idx": {
+          "name": "memory_claims_embedding_hnsw_idx",
+          "columns": [
+            {
+              "expression": "embedding",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "vector_cosine_ops"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"memory_claims\".\"status\" = 'active' AND \"memory_claims\".\"embedding\" IS NOT NULL",
+          "concurrently": false,
+          "method": "hnsw",
+          "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "fk_claims_source": {
+          "name": "fk_claims_source",
+          "tableFrom": "memory_claims",
+          "tableTo": "sources",
+          "columnsFrom": [
+            "source_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_claims_workspace": {
+          "name": "fk_claims_workspace",
+          "tableFrom": "memory_claims",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "memory_claims_id_ws_key": {
+          "name": "memory_claims_id_ws_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "workspace_id"
+          ]
+        }
+      },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "memory_claims_confidence_check": {
+          "name": "memory_claims_confidence_check",
+          "value": "\"memory_claims\".\"confidence\" >= 0.0 AND \"memory_claims\".\"confidence\" <= 1.0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.memory_relationships": {
@@ -843,6 +1227,18 @@
           "primaryKey": true,
           "notNull": true,
           "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
         },
         "source_claim_id": {
           "name": "source_claim_id",
@@ -858,7 +1254,8 @@
         },
         "relation": {
           "name": "relation",
-          "type": "text",
+          "type": "memory_relation",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
         },
@@ -874,19 +1271,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "namespace": {
-          "name": "namespace",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'default'"
         },
         "valid_at": {
           "name": "valid_at",
@@ -945,17 +1329,23 @@
           "method": "btree",
           "with": {}
         },
-        "memory_rel_tenant_ns_idx": {
-          "name": "memory_rel_tenant_ns_idx",
+        "memory_rel_scope_relation_idx": {
+          "name": "memory_rel_scope_relation_idx",
           "columns": [
             {
-              "expression": "tenant_id",
+              "expression": "org_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "namespace",
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "relation",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -965,24 +1355,79 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "memory_rel_active_pair_idx": {
+          "name": "memory_rel_active_pair_idx",
+          "columns": [
+            {
+              "expression": "source_claim_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "target_claim_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "relation",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"memory_relationships\".\"tx_expired_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
-        "memory_relationships_source_claim_id_memory_claims_id_fk": {
-          "name": "memory_relationships_source_claim_id_memory_claims_id_fk",
+        "fk_memory_rel_workspace": {
+          "name": "fk_memory_rel_workspace",
           "tableFrom": "memory_relationships",
-          "tableTo": "memory_claims",
-          "columnsFrom": ["source_claim_id"],
-          "columnsTo": ["id"],
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "memory_relationships_target_claim_id_memory_claims_id_fk": {
-          "name": "memory_relationships_target_claim_id_memory_claims_id_fk",
+        "fk_memory_rel_source": {
+          "name": "fk_memory_rel_source",
           "tableFrom": "memory_relationships",
           "tableTo": "memory_claims",
-          "columnsFrom": ["target_claim_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "source_claim_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_memory_rel_target": {
+          "name": "fk_memory_rel_target",
+          "tableFrom": "memory_relationships",
+          "tableTo": "memory_claims",
+          "columnsFrom": [
+            "target_claim_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -990,168 +1435,24 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.namespace_permissions": {
-      "name": "namespace_permissions",
-      "schema": "",
-      "columns": {
-        "org_id": {
-          "name": "org_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
+      "checkConstraints": {
+        "memory_rel_no_self_loop_check": {
+          "name": "memory_rel_no_self_loop_check",
+          "value": "\"memory_relationships\".\"source_claim_id\" <> \"memory_relationships\".\"target_claim_id\""
         },
-        "namespace": {
-          "name": "namespace",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
+        "memory_rel_confidence_check": {
+          "name": "memory_rel_confidence_check",
+          "value": "\"memory_relationships\".\"confidence\" >= 0.0 AND \"memory_relationships\".\"confidence\" <= 1.0"
         },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
+        "memory_rel_valid_interval_check": {
+          "name": "memory_rel_valid_interval_check",
+          "value": "\"memory_relationships\".\"invalid_at\" IS NULL OR \"memory_relationships\".\"valid_at\" IS NULL OR \"memory_relationships\".\"invalid_at\" >= \"memory_relationships\".\"valid_at\""
         },
-        "can_read": {
-          "name": "can_read",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "can_write": {
-          "name": "can_write",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
+        "memory_rel_tx_interval_check": {
+          "name": "memory_rel_tx_interval_check",
+          "value": "\"memory_relationships\".\"tx_expired_at\" IS NULL OR \"memory_relationships\".\"tx_expired_at\" >= \"memory_relationships\".\"tx_created_at\""
         }
       },
-      "indexes": {
-        "namespace_permissions_user_id_idx": {
-          "name": "namespace_permissions_user_id_idx",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "namespace_permissions_org_ns_idx": {
-          "name": "namespace_permissions_org_ns_idx",
-          "columns": [
-            {
-              "expression": "org_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "namespace",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "namespace_permissions_org_id_orgs_id_fk": {
-          "name": "namespace_permissions_org_id_orgs_id_fk",
-          "tableFrom": "namespace_permissions",
-          "tableTo": "orgs",
-          "columnsFrom": ["org_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "namespace_permissions_org_id_namespace_user_id_pk": {
-          "name": "namespace_permissions_org_id_namespace_user_id_pk",
-          "columns": ["org_id", "namespace", "user_id"]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.namespaces": {
-      "name": "namespaces",
-      "schema": "",
-      "columns": {
-        "org_id": {
-          "name": "org_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'default'"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "namespaces_org_id_idx": {
-          "name": "namespaces_org_id_idx",
-          "columns": [
-            {
-              "expression": "org_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "namespaces_org_id_orgs_id_fk": {
-          "name": "namespaces_org_id_orgs_id_fk",
-          "tableFrom": "namespaces",
-          "tableTo": "orgs",
-          "columnsFrom": ["org_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "namespaces_org_id_name_pk": {
-          "name": "namespaces_org_id_name_pk",
-          "columns": ["org_id", "name"]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.org_memberships": {
@@ -1172,13 +1473,21 @@
         },
         "role": {
           "name": "role",
-          "type": "text",
+          "type": "org_role",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": true,
           "default": "'member'"
         },
         "joined_at": {
           "name": "joined_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,
@@ -1200,6 +1509,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "org_memberships_single_owner_idx": {
+          "name": "org_memberships_single_owner_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"org_memberships\".\"role\" = 'owner'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -1207,16 +1532,36 @@
           "name": "org_memberships_org_id_orgs_id_fk",
           "tableFrom": "org_memberships",
           "tableTo": "orgs",
-          "columnsFrom": ["org_id"],
-          "columnsTo": ["id"],
+          "columnsFrom": [
+            "org_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "org_memberships_user_id_users_id_fk": {
+          "name": "org_memberships_user_id_users_id_fk",
+          "tableFrom": "org_memberships",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
-        "org_memberships_org_id_user_id_pk": {
-          "name": "org_memberships_org_id_user_id_pk",
-          "columns": ["org_id", "user_id"]
+        "org_memberships_pkey": {
+          "name": "org_memberships_pkey",
+          "columns": [
+            "org_id",
+            "user_id"
+          ]
         }
       },
       "uniqueConstraints": {},
@@ -1247,6 +1592,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},
@@ -1257,48 +1609,69 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.vectors": {
-      "name": "vectors",
+    "public.workspace_permissions": {
+      "name": "workspace_permissions",
       "schema": "",
       "columns": {
-        "id": {
-          "name": "id",
+        "workspace_id": {
+          "name": "workspace_id",
           "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
+          "primaryKey": false,
+          "notNull": true
         },
-        "entity_type": {
-          "name": "entity_type",
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "entity_id": {
-          "name": "entity_id",
-          "type": "uuid",
+        "role": {
+          "name": "role",
+          "type": "workspace_role",
+          "typeSchema": "public",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "'viewer'"
         },
-        "embedding": {
-          "name": "embedding",
-          "type": "vector(768)",
+        "granted_by": {
+          "name": "granted_by",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
-        "vectors_entity_idx": {
-          "name": "vectors_entity_idx",
+        "workspace_permissions_org_user_idx": {
+          "name": "workspace_permissions_org_user_idx",
           "columns": [
             {
-              "expression": "entity_type",
+              "expression": "org_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "entity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1309,32 +1682,926 @@
           "method": "btree",
           "with": {}
         },
-        "vector_hnsw_idx": {
-          "name": "vector_hnsw_idx",
+        "workspace_permissions_user_id_idx": {
+          "name": "workspace_permissions_user_id_idx",
           "columns": [
             {
-              "expression": "embedding",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
-              "nulls": "last",
-              "opclass": "vector_cosine_ops"
+              "nulls": "last"
             }
           ],
           "isUnique": false,
           "concurrently": false,
-          "method": "hnsw",
+          "method": "btree",
+          "with": {}
+        },
+        "workspace_permissions_granted_by_idx": {
+          "name": "workspace_permissions_granted_by_idx",
+          "columns": [
+            {
+              "expression": "granted_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
           "with": {}
         }
       },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "workspace_permissions_granted_by_users_id_fk": {
+          "name": "workspace_permissions_granted_by_users_id_fk",
+          "tableFrom": "workspace_permissions",
+          "tableTo": "users",
+          "columnsFrom": [
+            "granted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fk_workspace_perms_workspace": {
+          "name": "fk_workspace_perms_workspace",
+          "tableFrom": "workspace_permissions",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_workspace_perms_member": {
+          "name": "fk_workspace_perms_member",
+          "tableFrom": "workspace_permissions",
+          "tableTo": "org_memberships",
+          "columnsFrom": [
+            "org_id",
+            "user_id"
+          ],
+          "columnsTo": [
+            "org_id",
+            "user_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "workspace_permissions_pkey": {
+          "name": "workspace_permissions_pkey",
+          "columns": [
+            "workspace_id",
+            "user_id"
+          ]
+        }
+      },
       "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.workspaces": {
+      "name": "workspaces",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_default": {
+          "name": "is_default",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "workspaces_single_default_idx": {
+          "name": "workspaces_single_default_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"workspaces\".\"is_default\" = true",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "workspaces_org_id_orgs_id_fk": {
+          "name": "workspaces_org_id_orgs_id_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "orgs",
+          "columnsFrom": [
+            "org_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "workspaces_org_id_slug_key": {
+          "name": "workspaces_org_id_slug_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "org_id",
+            "slug"
+          ]
+        },
+        "workspaces_id_org_id_key": {
+          "name": "workspaces_id_org_id_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "org_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ingestions": {
+      "name": "ingestions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "source_id": {
+          "name": "source_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operation": {
+          "name": "operation",
+          "type": "ingestion_operation",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'create'"
+        },
+        "source_type": {
+          "name": "source_type",
+          "type": "source_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw_text": {
+          "name": "raw_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "file_name": {
+          "name": "file_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mime_type": {
+          "name": "mime_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "file_size_bytes": {
+          "name": "file_size_bytes",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "file_hash": {
+          "name": "file_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_storage_key": {
+          "name": "raw_storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "converted_pdf_storage_key": {
+          "name": "converted_pdf_storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "markdown_storage_key": {
+          "name": "markdown_storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "ingestion_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "task_type": {
+          "name": "task_type",
+          "type": "task_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'memory'"
+        },
+        "dreaming": {
+          "name": "dreaming",
+          "type": "dreaming_mode",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'dynamic'"
+        },
+        "dreaming_status": {
+          "name": "dreaming_status",
+          "type": "dreaming_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "parsing_tier": {
+          "name": "parsing_tier",
+          "type": "parsing_tier",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parse_metadata": {
+          "name": "parse_metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "error_message": {
+          "name": "error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "total_chunks": {
+          "name": "total_chunks",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "processed_chunks": {
+          "name": "processed_chunks",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "failed_chunks": {
+          "name": "failed_chunks",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ingestions_source_created_idx": {
+          "name": "ingestions_source_created_idx",
+          "columns": [
+            {
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingestions_scope_status_created_idx": {
+          "name": "ingestions_scope_status_created_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingestions_ws_file_hash_cache_idx": {
+          "name": "ingestions_ws_file_hash_cache_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingestions_created_by_idx": {
+          "name": "ingestions_created_by_idx",
+          "columns": [
+            {
+              "expression": "created_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingestions_source_file_hash_idx": {
+          "name": "ingestions_source_file_hash_idx",
+          "columns": [
+            {
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"ingestions\".\"file_hash\" IS NOT NULL AND \"ingestions\".\"status\" <> 'failed'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ingestions_created_by_user_id_users_id_fk": {
+          "name": "ingestions_created_by_user_id_users_id_fk",
+          "tableFrom": "ingestions",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fk_ingestion_source": {
+          "name": "fk_ingestion_source",
+          "tableFrom": "ingestions",
+          "tableTo": "sources",
+          "columnsFrom": [
+            "source_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fk_ingestion_workspace": {
+          "name": "fk_ingestion_workspace",
+          "tableFrom": "ingestions",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ingestions_id_source_key": {
+          "name": "ingestions_id_source_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "source_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "ingestions_chunk_counts_check": {
+          "name": "ingestions_chunk_counts_check",
+          "value": "\"ingestions\".\"total_chunks\" >= 0 AND \"ingestions\".\"processed_chunks\" >= 0 AND \"ingestions\".\"failed_chunks\" >= 0"
+        },
+        "ingestions_payload_check": {
+          "name": "ingestions_payload_check",
+          "value": "(\"ingestions\".\"source_type\" = 'inline_text' AND \"ingestions\".\"raw_text\" IS NOT NULL AND \"ingestions\".\"raw_storage_key\" IS NULL) OR (\"ingestions\".\"source_type\" IN ('binary_document', 'text_file') AND \"ingestions\".\"raw_storage_key\" IS NOT NULL AND \"ingestions\".\"raw_text\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.sources": {
+      "name": "sources",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "custom_id": {
+          "name": "custom_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "summary": {
+          "name": "summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "last_ingested_at": {
+          "name": "last_ingested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "sources_scope_updated_idx": {
+          "name": "sources_scope_updated_idx",
+          "columns": [
+            {
+              "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sources_created_by_idx": {
+          "name": "sources_created_by_idx",
+          "columns": [
+            {
+              "expression": "created_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sources_metadata_gin_idx": {
+          "name": "sources_metadata_gin_idx",
+          "columns": [
+            {
+              "expression": "metadata",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "jsonb_path_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "sources_ws_custom_id_idx": {
+          "name": "sources_ws_custom_id_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "custom_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"sources\".\"custom_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "sources_created_by_user_id_users_id_fk": {
+          "name": "sources_created_by_user_id_users_id_fk",
+          "tableFrom": "sources",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fk_sources_workspace": {
+          "name": "fk_sources_workspace",
+          "tableFrom": "sources",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "sources_id_ws_key": {
+          "name": "sources_id_ws_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "workspace_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
     }
   },
-  "enums": {},
+  "enums": {
+    "public.chunk_dream_status": {
+      "name": "chunk_dream_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "queued",
+        "filtered",
+        "consolidated",
+        "skipped",
+        "failed"
+      ]
+    },
+    "public.chunk_status": {
+      "name": "chunk_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "completed",
+        "failed"
+      ]
+    },
+    "public.claim_kind": {
+      "name": "claim_kind",
+      "schema": "public",
+      "values": [
+        "fact",
+        "preference",
+        "decision",
+        "goal"
+      ]
+    },
+    "public.claim_status": {
+      "name": "claim_status",
+      "schema": "public",
+      "values": [
+        "pending_review",
+        "active",
+        "superseded",
+        "deleted"
+      ]
+    },
+    "public.dreaming_mode": {
+      "name": "dreaming_mode",
+      "schema": "public",
+      "values": [
+        "dynamic",
+        "instant"
+      ]
+    },
+    "public.dreaming_status": {
+      "name": "dreaming_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "queued",
+        "dreaming",
+        "completed",
+        "skipped",
+        "failed"
+      ]
+    },
+    "public.ingestion_operation": {
+      "name": "ingestion_operation",
+      "schema": "public",
+      "values": [
+        "create",
+        "append",
+        "replace"
+      ]
+    },
+    "public.ingestion_status": {
+      "name": "ingestion_status",
+      "schema": "public",
+      "values": [
+        "queued",
+        "parsing",
+        "chunking",
+        "indexing",
+        "completed",
+        "failed"
+      ]
+    },
+    "public.memory_relation": {
+      "name": "memory_relation",
+      "schema": "public",
+      "values": [
+        "UPDATES",
+        "EXTENDS",
+        "SUPPORTS",
+        "CONTRADICTS",
+        "DERIVES",
+        "MENTIONS"
+      ]
+    },
+    "public.org_role": {
+      "name": "org_role",
+      "schema": "public",
+      "values": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "public.parsing_tier": {
+      "name": "parsing_tier",
+      "schema": "public",
+      "values": [
+        "balanced",
+        "max"
+      ]
+    },
+    "public.source_type": {
+      "name": "source_type",
+      "schema": "public",
+      "values": [
+        "binary_document",
+        "text_file",
+        "inline_text"
+      ]
+    },
+    "public.task_type": {
+      "name": "task_type",
+      "schema": "public",
+      "values": [
+        "memory",
+        "only_rag"
+      ]
+    },
+    "public.workspace_role": {
+      "name": "workspace_role",
+      "schema": "public",
+      "values": [
+        "viewer",
+        "editor",
+        "admin"
+      ]
+    }
+  },
   "schemas": {},
   "sequences": {},
   "roles": {},

@@ -1,7 +1,9 @@
 export const DOCUMENT_PARSING_QUEUE = "document-parsing";
 export const CHUNKING_QUEUE = "chunking";
-export const EPISODE_EXTRACTION_QUEUE = "episode-extraction";
+/** Stage 4 dreaming: filter, retrieve and consolidate a source's pending chunks. */
+export const CONSOLIDATION_QUEUE = "consolidation";
 export const CITATION_BBOX_QUEUE = "citation-bbox";
+export const STORAGE_SWEEP_QUEUE = "storage-sweep";
 
 export const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_FILES_PER_REQUEST = 10;

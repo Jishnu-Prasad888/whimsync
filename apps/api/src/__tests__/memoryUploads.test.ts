@@ -1,0 +1,295 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
+import { db, schema } from "@whimsync/db";
+import { eq } from "drizzle-orm";
+import { app } from "../index";
+import { chunkingQueue, documentParsingQueue } from "../lib/queue";
+import { memoryIngestService } from "../services/memoryIngestService";
+import { storageService } from "../services/storageService";
+import { tenantService } from "../services/tenantService";
+import { userService } from "../services/userService";
+import { cleanupUsersAndOrgs } from "./testUtils";
+
+const testClerkId = `memory-test-user-${crypto.randomUUID()}`;
+let orgId: string;
+let workspaceId: string;
+
+/** In-memory stand-in for MinIO, so tests never touch the real bucket. */
+const objects = new Map<string, number>();
+const spies: { mockRestore: () => void }[] = [];
+
+function textFile(name: string, content: string) {
+  return new File([content], name, { type: "text/markdown" });
+}
+
+function pdfFile(name: string, marker: string) {
+  return new File([`%PDF-1.4\n% ${marker}\n%%EOF\n`], name, {
+    type: "application/pdf",
+  });
+}
+
+function ingest(
+  files: File[],
+  options: Partial<Parameters<typeof memoryIngestService.ingestFiles>[0]> = {},
+) {
+  return memoryIngestService.ingestFiles({
+    orgId,
+    workspaceId,
+    userId: testClerkId,
+    mode: "append",
+    files,
+    ...options,
+  });
+}
+
+async function getSource(id: string) {
+  const [source] = await db
+    .select()
+    .from(schema.sources)
+    .where(eq(schema.sources.id, id));
+  return source;
+}
+
+async function getIngestion(id: string) {
+  const [ingestion] = await db
+    .select()
+    .from(schema.ingestions)
+    .where(eq(schema.ingestions.id, id));
+  return ingestion;
+}
+
+describe("memoryIngestService.ingestFiles", () => {
+  beforeAll(async () => {
+    await userService.findOrProvisionUser({
+      id: testClerkId,
+      email: `uploads-${testClerkId}@whimsync.test`,
+      name: "Upload Test User",
+    });
+    orgId = (await tenantService.getUserOrgs(testClerkId))[0].id;
+    const workspace = await tenantService.resolveWorkspace(orgId);
+    if (!workspace) throw new Error("default workspace missing");
+    workspaceId = workspace.id;
+  });
+
+  beforeEach(() => {
+    objects.clear();
+    spies.push(
+      spyOn(storageService, "uploadFile").mockImplementation(
+        async (_buffer, name, scope) => {
+          const key = `uploads/${scope.orgId}/${scope.workspaceId}/${scope.ingestionId}/raw.${name.split(".").pop()}`;
+          objects.set(key, Date.now());
+          return key;
+        },
+      ),
+      spyOn(storageService, "listKeys").mockImplementation(async (prefix) =>
+        [...objects.keys()].filter((k) => k.startsWith(prefix)),
+      ),
+      spyOn(storageService, "deleteObjects").mockImplementation(
+        async (keys) => {
+          for (const key of keys) objects.delete(key);
+        },
+      ),
+      // biome-ignore lint/suspicious/noExplicitAny: queue stubs return no job
+      spyOn(chunkingQueue, "add").mockResolvedValue(undefined as any),
+      // biome-ignore lint/suspicious/noExplicitAny: queue stubs return no job
+      spyOn(documentParsingQueue, "add").mockResolvedValue(undefined as any),
+    );
+  });
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  afterAll(async () => {
+    // Queues are stubbed; the shared Redis connection is closed by the
+    // route tests that use it
+    await cleanupUsersAndOrgs([testClerkId]);
+  });
+
+  test("titles a new source with the file name; appends keep the title", async () => {
+    const [first] = await ingest([textFile("notes.md", "# One")]);
+    expect((await getSource(first.sourceId)).title).toBe("notes.md");
+
+    await ingest([textFile("other.md", "# Two"), textFile("third.md", "# 3")], {
+      sourceId: first.sourceId,
+    });
+    expect((await getSource(first.sourceId)).title).toBe("notes.md");
+
+    await ingest([textFile("fourth.md", "# Four")], {
+      sourceId: first.sourceId,
+      title: "Renamed",
+    });
+    expect((await getSource(first.sourceId)).title).toBe("Renamed");
+  });
+
+  test("persists taskType and dreaming for each uploaded file (service)", async () => {
+    const [defaults] = await ingest([textFile("default.md", "# Defaults")]);
+    expect((await getIngestion(defaults.ingestionId)).taskType).toBe("memory");
+    expect((await getIngestion(defaults.ingestionId)).dreaming).toBe("dynamic");
+
+    const [rag] = await ingest([textFile("rag.md", "# Search only")], {
+      taskType: "only_rag",
+      dreaming: "instant",
+    });
+    const ingestion = await getIngestion(rag.ingestionId);
+    expect(ingestion.taskType).toBe("only_rag");
+    expect(ingestion.dreaming).toBe("instant");
+  });
+
+  test("POST /v1/memories/upload accepts taskType and dreaming form fields", async () => {
+    const form = new FormData();
+    form.append("file", textFile("form.md", "# Form upload"));
+    form.append("taskType", "only_rag");
+    form.append("dreaming", "instant");
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      body: form,
+    });
+    expect(res.status).toBe(202);
+    // biome-ignore lint/suspicious/noExplicitAny: Test JSON payload inspection
+    const json = (await res.json()) as any;
+    const ingestion = await getIngestion(json.data.results[0].ingestionId);
+    expect(ingestion.taskType).toBe("only_rag");
+    expect(ingestion.dreaming).toBe("instant");
+
+    const bad = new FormData();
+    bad.append("file", textFile("bad.md", "# Bad"));
+    bad.append("taskType", "summarize");
+    const badRes = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      body: bad,
+    });
+    expect(badRes.status).toBe(400);
+  });
+
+  test("replace resets metadata and summary and releases old artifacts", async () => {
+    const customId = `doc_${crypto.randomUUID()}`;
+    const [first] = await ingest([textFile("v1.md", "# Version one")], {
+      customId,
+      metadata: { team: "core", draft: true },
+    });
+    await db
+      .update(schema.sources)
+      .set({ summary: "Old summary" })
+      .where(eq(schema.sources.id, first.sourceId));
+    const oldKey = (await getIngestion(first.ingestionId)).rawStorageKey;
+    // A parser artifact under the old ingestion's prefix
+    objects.set(oldKey?.replace("raw.md", "document.md") ?? "", Date.now());
+
+    const [second] = await ingest([textFile("v2.md", "# Version two")], {
+      customId,
+      mode: "replace",
+      metadata: { team: "search" },
+    });
+
+    const source = await getSource(first.sourceId);
+    expect(second.sourceId).toBe(first.sourceId);
+    expect(source.metadata).toEqual({ team: "search" });
+    expect(source.summary).toBeNull();
+    expect(source.title).toBe("v2.md");
+    expect(await getIngestion(first.ingestionId)).toBeUndefined();
+    expect(
+      [...objects.keys()].filter((k) => k.includes(first.ingestionId)),
+    ).toEqual([]);
+    expect(
+      objects.has((await getIngestion(second.ingestionId)).rawStorageKey ?? ""),
+    ).toBe(true);
+  });
+
+  test("reuses parsed Markdown only at the same tier", async () => {
+    const pdf = () => pdfFile("report.pdf", crypto.randomUUID());
+    const bytes = await pdf().arrayBuffer();
+    const file = (name: string) =>
+      new File([bytes], name, { type: "application/pdf" });
+
+    const [original] = await ingest([file("report.pdf")], { tier: "max" });
+    const parsed = await getIngestion(original.ingestionId);
+    const markdownKey = parsed.rawStorageKey?.replace("raw.pdf", "document.md");
+    await db
+      .update(schema.ingestions)
+      .set({ markdownStorageKey: markdownKey, status: "completed" })
+      .where(eq(schema.ingestions.id, original.ingestionId));
+    const uploads = (
+      storageService.uploadFile as Mock<typeof storageService.uploadFile>
+    ).mock.calls.length;
+
+    const [balanced] = await ingest([file("copy.pdf")], { tier: "balanced" });
+    const [max] = await ingest([file("copy2.pdf")], { tier: "max" });
+
+    // Raw bytes are shared either way; no second upload happens
+    expect(
+      (storageService.uploadFile as Mock<typeof storageService.uploadFile>).mock
+        .calls.length,
+    ).toBe(uploads);
+    expect(balanced.parseCacheHit).toBe(false);
+    expect((await getIngestion(balanced.ingestionId)).rawStorageKey).toBe(
+      parsed.rawStorageKey,
+    );
+    expect(max.parseCacheHit).toBe(true);
+    expect((await getIngestion(max.ingestionId)).markdownStorageKey).toBe(
+      markdownKey ?? null,
+    );
+  });
+
+  test("replace keeps artifacts another source still references", async () => {
+    const content = `# Shared ${crypto.randomUUID()}`;
+    const customId = `doc_${crypto.randomUUID()}`;
+    const [owner] = await ingest([textFile("shared.md", content)], {
+      customId,
+    });
+    const [borrower] = await ingest([textFile("shared.md", content)]);
+    const sharedKey = (await getIngestion(owner.ingestionId)).rawStorageKey;
+    expect((await getIngestion(borrower.ingestionId)).rawStorageKey).toBe(
+      sharedKey,
+    );
+
+    await ingest([textFile("new.md", `# New ${crypto.randomUUID()}`)], {
+      customId,
+      mode: "replace",
+    });
+
+    expect(objects.has(sharedKey ?? "")).toBe(true);
+  });
+
+  test("bytes already in the source are reported as existing, without an upload left behind", async () => {
+    const content = `# Duplicate ${crypto.randomUUID()}`;
+    const [first] = await ingest([textFile("dup.md", content)]);
+    const before = objects.size;
+
+    const [again] = await ingest([textFile("dup.md", content)], {
+      sourceId: first.sourceId,
+    });
+
+    expect(again.status).toBe("existing");
+    expect(again.ingestionId).toBe(first.ingestionId);
+    expect(objects.size).toBe(before);
+  });
+
+  test("an upload whose transaction fails is discarded", async () => {
+    const failing = spyOn(db, "transaction").mockRejectedValueOnce(
+      new Error("database unavailable"),
+    );
+    spies.push(failing);
+
+    let rejection: unknown;
+    try {
+      await ingest([textFile("lost.md", `# Lost ${crypto.randomUUID()}`)]);
+    } catch (err) {
+      rejection = err;
+    }
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toContain("database unavailable");
+    expect(objects.size).toBe(0);
+  });
+});

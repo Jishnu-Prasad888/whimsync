@@ -4,12 +4,12 @@ from pathlib import Path
 import pymupdf
 import pymupdf4llm
 
-from ...schemas.parsing import PageComplexity, ParsedDocument, ParseTier
+from ...schemas.parsing import PageComplexity, ParsedDocument, ParseOptions, ParseTier
 from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..link_injector import inject_links_inline
-from .base import BaseParsingStrategy
+from .base import BaseParsingStrategy, format_page_signals, log_routing_summary
 
 logger = get_logger("max_strategy")
 
@@ -17,8 +17,8 @@ logger = get_logger("max_strategy")
 class MaxParsingStrategy(BaseParsingStrategy):
     """
     Max Tier: Vision-dominant layout parsing. Dispatches all non-trivial pages to
-    Gemini VLM. Only purely digital text pages (0 images, 0 drawings) or completely
-    empty pages bypass VLM.
+    Gemini VLM. Purely digital text pages (no raster images, no garbling, no table
+    grid, enough text) or completely empty pages bypass VLM.
     """
 
     async def parse(
@@ -26,6 +26,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
         doc: pymupdf.Document,
         pdf_path: Path,
         work_dir: Path,
+        options: ParseOptions | None = None,
     ) -> ParsedDocument:
         total_pages = len(doc)
         logger.info(
@@ -46,39 +47,69 @@ class MaxParsingStrategy(BaseParsingStrategy):
             c = analyze_page_complexity(page, page_number=i)
             complexities.append(c)
 
+            signals = format_page_signals(c)
             # Bypass criteria:
             # 1. Completely blank page
             if c.is_empty:
-                logger.info(f"[MaxTier] Page {i + 1} is empty. Skipping VLM.")
+                logger.info(f"[MaxTier] Page {i + 1} -> EMPTY (skip) ({signals})")
                 continue
 
-            # 2. Purely digital text with ZERO images and ZERO vector graphics
+            # 2. Purely digital text: no raster images, no garbling, no table grid,
+            #    no vector chart/diagram, no textless visual page, and a real text
+            #    layer. Benign vector decorations (underlines, borders, highlight
+            #    boxes) do NOT force a VLM call anymore.
             is_pure_digital = (
-                c.image_coverage == 0
-                and c.vg_coverage == 0
+                c.raster_coverage == 0
                 and not c.is_garbled
+                and "vector-table" not in c.reasons
+                and "vector-graphic" not in c.reasons
+                and "no-text" not in c.reasons
+                and "sparse-text" not in c.reasons
+                and "sparse-vector" not in c.reasons
+                and "sparse-raster" not in c.reasons
                 and c.text_length > 50
                 and c.text_coverage > 0.10
             )
 
-            if is_pure_digital or not can_use_vlm:
-                logger.info(f"[MaxTier] Page {i + 1} is pure digital text. Extracting natively.")
+            if is_pure_digital:
+                logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL ({signals})")
+            elif not can_use_vlm:
+                logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL (VLM unavailable) ({signals})")
             else:
                 pages_to_vlm.append(i)
-                logger.info(
-                    f"[MaxTier] Page {i + 1} routed to VLM (img_cov={c.image_coverage}, vg_cov={c.vg_coverage})"
-                )
+                logger.info(f"[MaxTier] Page {i + 1} -> VLM ({signals})")
 
-        # Global extraction for fallback and pure digital pages
-        def _extract_digital():
-            return pymupdf4llm.to_markdown(
+        # Scoped digital extraction: only pages that bypass VLM (and are not
+        # blank) are converted, so pages replaced by VLM output are never
+        # processed digitally in parallel.
+        def _extract_pages(page_numbers: list[int]) -> dict[int, str]:
+            if not page_numbers:
+                return {}
+            chunks = pymupdf4llm.to_markdown(
                 str(pdf_path),
                 page_chunks=True,
+                pages=page_numbers,
                 write_images=False,
                 margins=(0, 50, 0, 50),
             )
+            out: dict[int, str] = {}
+            if len(chunks) == len(page_numbers):
+                for page_idx, chunk in zip(page_numbers, chunks):
+                    out[page_idx] = chunk.get("text", "")
+            else:
+                for chunk in chunks:
+                    meta = chunk.get("metadata", {}) or {}
+                    page_no = meta.get("page")
+                    if page_no is None:
+                        continue
+                    out[int(page_no) - 1] = chunk.get("text", "")
+            return out
 
-        digital_chunks = await asyncio.to_thread(_extract_digital)
+        vlm_page_set = set(pages_to_vlm)
+        digital_page_numbers = [
+            i for i in range(total_pages) if i not in vlm_page_set and not complexities[i].is_empty
+        ]
+        digital_text = await asyncio.to_thread(_extract_pages, digital_page_numbers)
 
         # Asynchronously process VLM pages in parallel
         scans_dir = work_dir / "max_scans"
@@ -96,18 +127,37 @@ class MaxParsingStrategy(BaseParsingStrategy):
         vlm_tasks = [_process_vlm_page(idx) for idx in pages_to_vlm]
         vlm_results = dict(await asyncio.gather(*vlm_tasks)) if vlm_tasks else {}
 
+        # Lazy fallback: pages whose VLM call failed are digitally extracted on
+        # demand, scoped to just those pages.
+        failed_vlm_pages = [i for i in pages_to_vlm if not vlm_results.get(i, "").strip()]
+        failed_vlm_set = set(failed_vlm_pages)
+        if failed_vlm_pages:
+            logger.warning(
+                f"[MaxTier] VLM failed for pages {[i + 1 for i in failed_vlm_pages]} - "
+                "falling back to scoped digital extraction"
+            )
+            fallback_text = await asyncio.to_thread(_extract_pages, failed_vlm_pages)
+            digital_text.update(fallback_text)
+
         # Assemble pages
         assembled_pages: list[str] = []
+        final_routes: dict[int, str] = {}
         for i in range(total_pages):
+            if complexities[i].is_empty:
+                final_routes[i] = "empty (skipped)"
             if i in vlm_results and vlm_results[i].strip():
+                final_routes[i] = "vlm"
                 page_md = vlm_results[i].strip()
                 final_page_md = inject_links_inline(doc[i], page_md)
                 assembled_pages.append(final_page_md)
             else:
-                digital_text = digital_chunks[i]["text"] if i < len(digital_chunks) else ""
-                final_page_md = inject_links_inline(doc[i], digital_text)
+                if not complexities[i].is_empty:
+                    final_routes[i] = "digital (vlm-fallback)" if i in failed_vlm_set else "digital"
+                digital_page_text = digital_text.get(i, "")
+                final_page_md = inject_links_inline(doc[i], digital_page_text)
                 assembled_pages.append(final_page_md.strip())
 
+        log_routing_summary(logger, "MaxTier", complexities, final_routes)
         full_markdown = "\n\n".join(part for part in assembled_pages if part)
         logger.info(
             f"[MaxTier] Completed {pdf_path.name}: {len(full_markdown)} chars "

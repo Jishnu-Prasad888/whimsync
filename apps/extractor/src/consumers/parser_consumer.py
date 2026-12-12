@@ -5,11 +5,13 @@ from bullmq import Job, Queue, Worker
 
 from ..config import settings
 from ..parsing.engine import parsing_engine
-from ..schemas.parsing import ParseTier
+from ..schemas.parsing import ParseOptions, ParseTier
 from ..schemas.queue_jobs import ChunkingJobData, DocumentParsingJobData
 from ..services.db_service import db_service
+from ..services.llamaparse_service import scope_allowed
 from ..services.office_converter import office_converter
 from ..services.storage_service import storage_service
+from ..utils.job_attempts import is_final_attempt
 from ..utils.logger import get_logger
 from ..utils.temp_manager import TempDirectoryManager
 
@@ -35,16 +37,16 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
 
     ingestion_id = data.ingestion_id
     ext = data.file_extension.lower()
-    tier = data.tier or ParseTier.SMART
+    tier = data.tier or ParseTier.BALANCED
 
     logger.info(
         f"Processing ingestion={ingestion_id} file={data.file_name} "
-        f"ext={ext} tier={tier} tenant={data.tenant_id}"
+        f"ext={ext} tier={tier} org={data.org_id} workspace={data.workspace_id}"
     )
 
-    # 2. Update status in database to 'parsing'
+    # 2. Update status in database to 'parsing' (clearing an earlier attempt's failure)
     try:
-        await db_service.update_status(ingestion_id, "parsing")
+        await db_service.mark_parsing(ingestion_id)
     except Exception as e:
         logger.warning(f"Failed to update status to 'parsing' in database: {e}")
 
@@ -64,9 +66,7 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                     downloaded_file,
                     out_dir=temp_dir / "converted",
                 )
-                converted_pdf_key = (
-                    f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}/converted.pdf"
-                )
+                converted_pdf_key = f"{data.storage_prefix}/converted.pdf"
                 storage_service.upload_file(
                     pdf_path,
                     converted_pdf_key,
@@ -90,10 +90,16 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                 pdf_path=pdf_path,
                 work_dir=temp_dir,
                 tier=tier,
+                options=ParseOptions(
+                    allow_llamaparse=scope_allowed(
+                        data.org_id, data.workspace_id, settings.LLAMAPARSE_DISABLED_SCOPES
+                    ),
+                    cache_prefix=data.storage_prefix,
+                ),
             )
 
             # 6. Upload parsed Markdown to MinIO
-            markdown_key = f"uploads/{data.tenant_id}/{data.namespace}/{ingestion_id}/document.md"
+            markdown_key = f"{data.storage_prefix}/document.md"
             markdown_bytes = parsed_doc.markdown.encode("utf-8")
             storage_service.upload_bytes(
                 data=markdown_bytes,
@@ -107,22 +113,34 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
                 markdown_storage_key=markdown_key,
                 converted_pdf_storage_key=converted_pdf_key,
             )
+            # Parser usage + cost-guard flags. Best effort: a missing column
+            # (migration not applied yet) must not fail an otherwise good parse.
+            try:
+                await db_service.update_parse_metadata(ingestion_id, parsed_doc.metadata)
+            except Exception as meta_err:
+                logger.warning(f"Failed to store parse metadata for {ingestion_id}: {meta_err}")
+            if parsed_doc.metadata.get("cost_guard_degraded_pages") or parsed_doc.metadata.get(
+                "cost_guard_skipped_crops"
+            ):
+                logger.warning(
+                    f"Ingestion {ingestion_id} hit a parse cost guard: "
+                    f"{len(parsed_doc.metadata.get('cost_guard_degraded_pages', []))} pages degraded, "
+                    f"{len(parsed_doc.metadata.get('cost_guard_skipped_crops', []))} figures skipped"
+                )
 
             # 8. Handoff to CHUNKING_QUEUE (BullMQ)
             chunking_queue = Queue(settings.CHUNKING_QUEUE, {"connection": settings.REDIS_URL})
             try:
                 chunking_payload = ChunkingJobData(
+                    org_id=data.org_id,
+                    workspace_id=data.workspace_id,
+                    source_id=data.source_id,
                     ingestion_id=ingestion_id,
                     source_type="text_file",
                     storage_key=markdown_key,
                     pdf_storage_key=converted_pdf_key or data.storage_key,
                     file_name=f"{Path(data.file_name).stem}.md",
                     file_extension=".md",
-                    tenant_id=data.tenant_id,
-                    namespace=data.namespace,
-                    user_id=data.user_id,
-                    entity_key=data.entity_key,
-                    session_id=data.session_id,
                 )
                 await chunking_queue.add(
                     "chunk",
@@ -140,8 +158,11 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
         logger.error(
             f"Stage 2 parsing failed for ingestion {ingestion_id}: {e}\n{traceback.format_exc()}"
         )
+        # Retries keep the ingestion in flight; only the last attempt fails it
+        if not is_final_attempt(job, e):
+            raise
         try:
-            await db_service.update_status(ingestion_id, "failed")
+            await db_service.mark_failed(ingestion_id, str(e) or type(e).__name__)
         except Exception as db_err:
             logger.error(f"Failed to set status to 'failed' in DB: {db_err}")
         raise

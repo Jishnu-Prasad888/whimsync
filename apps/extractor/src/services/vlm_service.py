@@ -1,12 +1,19 @@
+from __future__ import annotations
+
 import asyncio
+import hashlib
 import os
 import random
 import re
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
+from pydantic import TypeAdapter, ValidationError
 
 from ..config import settings
+from ..schemas.parsing import FigureDescription, FigureImage
 from ..utils.logger import get_logger
 from ..utils.rate_limiter import RequestRateLimiter
 
@@ -38,6 +45,23 @@ DEFAULT_IMAGE_PROMPT = """
     <step>Do not include conversational filler (e.g. "Here is the extracted information"). Output directly in Markdown.</step>
 </instructions>
 """
+
+FIGURE_BATCH_PROMPT = """
+<role>You describe figures cut out of documents so they can be found by search.</role>
+<task>Each image below is preceded by its id, page number and any nearby caption.
+Return one JSON object per image, using exactly the given id.</task>
+<rules>
+    <rule>description: 2-5 sentences on what the image shows and why it matters in the document.</rule>
+    <rule>kind: one of photo, diagram, chart, screenshot, table, other.</rule>
+    <rule>text_in_image: transcribe legible labels and captions verbatim. Never guess illegible text; write [illegible] instead.</rule>
+    <rule>data: for charts, the axes, series and key values that are legible; otherwise empty.</rule>
+    <rule>decorative: true for logos, borders, ornaments and purely decorative art.</rule>
+</rules>
+"""
+
+
+# Changes whenever the figure prompt text changes; part of the figure cache key.
+FIGURE_PROMPT_VERSION = hashlib.sha256(FIGURE_BATCH_PROMPT.encode()).hexdigest()[:12]
 
 
 class VLMService:
@@ -74,7 +98,12 @@ class VLMService:
     def is_available(self) -> bool:
         return bool(self.api_key)
 
-    async def process_image(self, image_path: Path, prompt_type: str = "full_page_scan") -> str:
+    async def process_image(
+        self,
+        image_path: Path,
+        prompt_type: str = "full_page_scan",
+        model: str | None = None,
+    ) -> str:
         """
         Sends an image to Gemini VLM with concurrency control, pacing delay,
         and automatic exponential backoff on 429 rate limits.
@@ -85,30 +114,39 @@ class VLMService:
             )
             return ""
 
+        target_model = model or self.model
         prompt = FULL_PAGE_SCAN_PROMPT if prompt_type == "full_page_scan" else DEFAULT_IMAGE_PROMPT
 
+        def _request(client) -> str:
+            with Image.open(image_path) as img:
+                response = client.models.generate_content(
+                    model=target_model,
+                    contents=[prompt, img],
+                )
+                return (response.text or "").strip()
+
+        return await self._generate(image_path.name, _request, model=target_model)
+
+    async def _generate(
+        self, label: str, request: Callable[[Any], str], *, model: str | None = None
+    ) -> str:
+        """
+        Run `request(client)` in a worker thread under the concurrency semaphore
+        and rate limiter, retrying rate limits and transient overload with
+        backoff. Returns "" when the call ultimately fails.
+        """
+        target_model = model or self.model
         async with self._semaphore:
-
-            def _sync_generate() -> str:
-                client = self._get_client()
-                with Image.open(image_path) as img:
-                    response = client.models.generate_content(
-                        model=self.model,
-                        contents=[prompt, img],
-                    )
-                    text = response.text or ""
-                    return text.strip()
-
             for attempt in range(self.max_retries + 1):
                 try:
                     waited = await self.rate_limiter.acquire()
                     if waited > 0.05:
-                        logger.info(f"VLM rate limiter delayed {image_path.name} by {waited:.1f}s")
+                        logger.info(f"VLM rate limiter delayed {label} by {waited:.1f}s")
                     logger.info(
-                        f"Submitting {image_path.name} to Gemini VLM ({self.model}) [attempt {attempt + 1}]..."
+                        f"Submitting {label} to Gemini VLM ({target_model}) [attempt {attempt + 1}]..."
                     )
-                    result = await asyncio.to_thread(_sync_generate)
-                    logger.info(f"Gemini VLM finished {image_path.name} ({len(result)} chars)")
+                    result = await asyncio.to_thread(lambda: request(self._get_client()))
+                    logger.info(f"Gemini VLM finished {label} ({len(result)} chars)")
 
                     # Smooth pacing delay between calls to avoid burst rate limits
                     if self.delay_seconds > 0:
@@ -138,22 +176,168 @@ class VLMService:
                         # daily one) is exhausted; waiting it out would stall the caller.
                         self.failed_calls += 1
                         logger.error(
-                            f"Gemini quota exhausted for {image_path.name}: server asked to wait "
+                            f"Gemini quota exhausted for {label}: server asked to wait "
                             f"{backoff:.0f}s (> {MAX_RETRY_WAIT_SECONDS:.0f}s cap); giving up."
                         )
                         return ""
                     if is_retryable and attempt < self.max_retries:
                         logger.warning(
-                            f"Gemini VLM transient error on {image_path.name}. "
+                            f"Gemini VLM transient error on {label}. "
                             f"Backing off for {backoff:.1f}s before retry {attempt + 2}/{self.max_retries + 1}..."
                         )
                         await asyncio.sleep(backoff)
                     else:
                         self.failed_calls += 1
                         logger.error(
-                            f"Failed to process image {image_path} with VLM (attempt {attempt + 1}): {e}"
+                            f"Failed to process {label} with VLM (attempt {attempt + 1}): {e}"
                         )
                         return ""
+        return ""
+
+    async def describe_figures(
+        self, crops: list[FigureImage], model: str | None = None
+    ) -> dict[str, FigureDescription]:
+        """
+        Describe figure images in batches (several images per request, grouped by
+        document, bounded by an image-token budget) with JSON structured output
+        keyed by image id. Ids missing from a batch response are retried once as
+        single-image requests; images that still fail are left out of the result.
+        """
+        if not crops or not self.is_available():
+            return {}
+
+        target_model = model or self.model
+        return await self._describe_interactive(crops, model=target_model)
+
+    async def _describe_interactive(
+        self, crops: list[FigureImage], model: str | None = None
+    ) -> dict[str, FigureDescription]:
+        batches = batch_crops(crops, settings.VLM_BATCH_MAX_CROPS, settings.VLM_BATCH_TOKEN_BUDGET)
+        results: dict[str, FigureDescription] = {}
+        for batch_result in await asyncio.gather(
+            *(self._describe_batch(b, model=model) for b in batches)
+        ):
+            results.update(batch_result)
+
+        missing = [c for c in crops if c.id not in results]
+        if missing and any(len(b) > 1 for b in batches):
+            logger.warning(f"VLM batch missed {len(missing)} figures; retrying them one by one")
+            retried = await asyncio.gather(
+                *(
+                    self._describe_batch([c], model=model)
+                    for c in missing
+                    if not _single(c, batches)
+                )
+            )
+            for r in retried:
+                results.update(r)
+        return results
+
+    def _figure_request(self, batch: list[FigureImage]) -> tuple[list[Any], Any]:
+        """Prompt, per-image context and images for one figure request, plus its config."""
+        from google.genai import types
+
+        contents: list[Any] = [FIGURE_BATCH_PROMPT]
+        for crop in batch:
+            caption = f' Nearby caption: "{crop.caption}"' if crop.caption else ""
+            contents.append(f"Image id={crop.id} (page {crop.page_number + 1}).{caption}")
+            contents.append(
+                types.Part.from_bytes(
+                    data=crop.image,
+                    mime_type=crop.mime_type,
+                    media_resolution=f"MEDIA_RESOLUTION_{media_resolution_for(crop).upper()}",
+                )
+            )
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=list[FigureDescription],
+        )
+        return contents, config
+
+    @staticmethod
+    def _parse_figures(
+        raw: str, batch: list[FigureImage], label: str
+    ) -> dict[str, FigureDescription]:
+        if not raw:
+            return {}
+        try:
+            parsed = _FIGURE_LIST.validate_json(raw)
+        except ValidationError as e:
+            logger.warning(f"VLM returned invalid figure JSON for {label}: {e}")
+            return {}
+        wanted = {c.id for c in batch}
+        return {d.id: d for d in parsed if d.id in wanted}
+
+    async def _describe_batch(
+        self, batch: list[FigureImage], model: str | None = None
+    ) -> dict[str, FigureDescription]:
+        contents, config = self._figure_request(batch)
+        target_model = model or self.model
+
+        def _request(client) -> str:
+            response = client.models.generate_content(
+                model=target_model, contents=contents, config=config
+            )
+            return (response.text or "").strip()
+
+        label = f"figures {','.join(c.id for c in batch)}"
+        return self._parse_figures(
+            await self._generate(label, _request, model=target_model), batch, label
+        )
+
+
+# Gemini 3 image cost per media-resolution level (tokens per image, any size).
+MEDIA_RESOLUTION_TOKENS = {"low": 280, "medium": 560, "high": 1120, "ultra_high": 2240}
+
+
+def media_resolution_for(crop: FigureImage) -> str:
+    """Configured media resolution for a figure image: raster (photos) vs vector (diagrams)."""
+    level = (
+        (
+            settings.VLM_MEDIA_RESOLUTION_RASTER
+            if crop.kind == "raster"
+            else settings.VLM_MEDIA_RESOLUTION_VECTOR
+        )
+        .strip()
+        .lower()
+    )
+    if level not in MEDIA_RESOLUTION_TOKENS:
+        raise ValueError(
+            f"Unknown media resolution {level!r}; expected one of {sorted(MEDIA_RESOLUTION_TOKENS)}"
+        )
+    return level
+
+
+def estimate_image_tokens(crop: FigureImage) -> int:
+    """Input tokens Gemini bills for `crop` at its media resolution."""
+    return MEDIA_RESOLUTION_TOKENS[media_resolution_for(crop)]
+
+
+def batch_crops(
+    crops: list[FigureImage], max_crops: int, token_budget: int
+) -> list[list[FigureImage]]:
+    """Group figure images in order into batches of at most `max_crops` and `token_budget`."""
+    batches: list[list[FigureImage]] = []
+    current: list[FigureImage] = []
+    tokens = 0
+    for crop in crops:
+        cost = estimate_image_tokens(crop)
+        if current and (len(current) >= max_crops or tokens + cost > token_budget):
+            batches.append(current)
+            current, tokens = [], 0
+        current.append(crop)
+        tokens += cost
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _single(crop: FigureImage, batches: list[list[FigureImage]]) -> bool:
+    """True when `crop` was already sent alone (no point retrying it singly)."""
+    return any(len(b) == 1 and b[0].id == crop.id for b in batches)
+
+
+_FIGURE_LIST = TypeAdapter(list[FigureDescription])
 
 
 # Longest backoff worth waiting for. Per-minute limits ask for <60s; anything longer

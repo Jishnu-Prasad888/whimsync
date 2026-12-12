@@ -1,305 +1,432 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import crypto from "node:crypto";
-import type { CognitiveExtractionPayload } from "@whimsync/core";
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+
+mock.module("../services/embeddingService", () => ({
+  generateTextEmbedding: async (): Promise<number[]> => Array(768).fill(0.3),
+  generateTextEmbeddingsBatch: async (texts: string[]): Promise<number[][]> =>
+    texts.map(() => Array(768).fill(0.3)),
+}));
+
+import type { ClaimKind, CognitiveExtractionPayload } from "@whimsync/core";
 import { and, db, eq, schema } from "@whimsync/db";
 import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
-import { cleanupWorkerTestEpisodes } from "./testUtils";
+import { claimContentHash } from "../services/claimPersistence";
+import {
+  cleanupWorkerScopes,
+  getIngestion,
+  type SeededChunk,
+  seedChunk,
+  seedWorkerScope,
+  type WorkerTestScope,
+} from "./testUtils";
 
-const testUserId = `worker-mutation-user-${crypto.randomUUID()}`;
-const testTenantId = `org_mutation_test_${crypto.randomUUID().slice(0, 8)}`;
+let scope: WorkerTestScope;
+let otherScope: WorkerTestScope;
+
+async function insertClaim(
+  target: WorkerTestScope,
+  content: string,
+  status: "pending_review" | "active",
+  kind: ClaimKind = "fact",
+): Promise<string> {
+  const [row] = await db
+    .insert(schema.memoryClaims)
+    .values({
+      orgId: target.orgId,
+      workspaceId: target.workspaceId,
+      sourceId: target.sourceId,
+      content,
+      kind,
+      status,
+      contentHash: claimContentHash(content),
+      embedding: Array(768).fill(0.1),
+    })
+    .returning({ id: schema.memoryClaims.id });
+  return row.id;
+}
+
+function buildPayload(
+  job: SeededChunk,
+  overrides: Partial<CognitiveExtractionPayload>,
+): CognitiveExtractionPayload {
+  return {
+    chunkIds: [job.chunkId],
+    sourceId: job.sourceId,
+    orgId: job.orgId,
+    workspaceId: job.workspaceId,
+    sourceMetadata: {},
+    candidateClaims: [],
+    extractedClaims: [],
+    memoryRelationships: [],
+    entityRelationships: [],
+    mutations: [],
+    evidence: [],
+    ...overrides,
+  };
+}
+
+function extracted(id: string, tempId: string, content: string) {
+  return {
+    id,
+    tempId,
+    content,
+    kind: "fact" as const,
+    confidence: 0.9,
+    categories: [],
+    contentHash: claimContentHash(content),
+    occurredAt: null,
+    forgetAfter: null,
+    embedding: Array(768).fill(0.1),
+  };
+}
 
 describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutations`)", () => {
   beforeAll(async () => {
-    await cleanupWorkerTestEpisodes([testUserId]);
+    await cleanupWorkerScopes();
+    scope = await seedWorkerScope();
+    otherScope = await seedWorkerScope();
   });
 
   afterAll(async () => {
-    await cleanupWorkerTestEpisodes([testUserId]);
+    await cleanupWorkerScopes([scope, otherScope]);
   });
 
-  test("atomically flips `pending_review` claim to `active` and links `evidence`", async () => {
-    const episodeId = crypto.randomUUID();
-    await db.insert(schema.episodes).values({
-      id: episodeId,
-      rawText: "User loves Postgres and pgvector.",
-      userId: testUserId,
-      sessionId: "session-mutation-1",
-    });
-
-    const pendingClaimId = crypto.randomUUID();
+  test("flips `pending_review` to `active`, links evidence, and marks the chunk consolidated", async () => {
     const content = "User loves Postgres and pgvector.";
-    const contentHash = crypto
-      .createHash("sha256")
-      .update(content.toLowerCase())
-      .digest("hex");
+    const job = await seedChunk(scope, content);
+    const pendingId = await insertClaim(scope, content, "pending_review");
 
-    await db.insert(schema.memoryClaims).values({
-      id: pendingClaimId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      content,
-      kind: "preference",
-      status: "pending_review",
-      confidence: 0.99,
-      categories: ["tech"],
-      contentHash,
-      occurredAt: new Date(),
-    });
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        extractedClaims: [extracted(pendingId, "claim_1", content)],
+        evidence: [
+          {
+            claimTempId: "claim_1",
+            chunkId: job.chunkId,
+            startOffset: 0,
+            endOffset: content.length,
+            excerpt: content,
+          },
+        ],
+      }),
+    );
 
-    const payload: CognitiveExtractionPayload = {
-      episodeId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      entityKey: null,
-      sessionId: "session-mutation-1",
-      rawText: content,
-      candidateClaims: [],
-      extractedClaims: [
-        {
-          id: pendingClaimId,
-          tempId: "claim_1",
-          content,
-          kind: "preference",
-          confidence: 0.99,
-          categories: ["tech"],
-          contentHash,
-          embedding: Array(768).fill(0.1),
-        },
-      ],
-      memoryRelationships: [],
-      entityRelationships: [],
-      mutations: [],
-      evidence: [
-        {
-          claimTempId: "claim_1",
-          startOffset: 0,
-          endOffset: content.length,
-          excerpt: content,
-        },
-      ],
-    };
-
-    await evaluateAndApplyMutations(payload);
-
-    const [updatedClaim] = await db
+    const [claim] = await db
       .select()
       .from(schema.memoryClaims)
-      .where(eq(schema.memoryClaims.id, pendingClaimId))
-      .limit(1);
-
-    expect(updatedClaim).toBeDefined();
-    expect(updatedClaim.status).toBe("active");
+      .where(eq(schema.memoryClaims.id, pendingId));
+    expect(claim.status).toBe("active");
 
     const evidenceRows = await db
       .select()
       .from(schema.evidence)
-      .where(eq(schema.evidence.claimId, pendingClaimId));
-
+      .where(eq(schema.evidence.claimId, pendingId));
     expect(evidenceRows.length).toBe(1);
-    expect(evidenceRows[0].excerpt).toBe(content);
+    expect(evidenceRows[0].chunkId).toBe(job.chunkId);
+
+    const [chunk] = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.id, job.chunkId));
+    expect(chunk.dreamStatus).toBe("consolidated");
   });
 
-  test("applies `delete` and `update` mutations against candidate prior claims preserving immutability", async () => {
-    const episodeId = crypto.randomUUID();
-    await db.insert(schema.episodes).values({
-      id: episodeId,
-      rawText: "User no longer lives in New York, moved to Seattle.",
-      userId: testUserId,
-      sessionId: "session-mutation-2",
-    });
+  test("applies `update` mutations: supersedes the candidate and links replacement claim with an UPDATES edge", async () => {
+    const job = await seedChunk(
+      scope,
+      "User no longer lives in New York, moved to Seattle.",
+    );
+    const oldClaimId = await insertClaim(
+      scope,
+      "User lives in New York.",
+      "active",
+    );
+    const replacementId = await insertClaim(
+      scope,
+      "User lives in Seattle.",
+      "pending_review",
+    );
 
-    const oldClaimId = crypto.randomUUID();
-    await db.insert(schema.memoryClaims).values({
-      id: oldClaimId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      content: "User lives in New York.",
-      kind: "fact",
-      status: "active",
-      confidence: 1.0,
-      contentHash: crypto
-        .createHash("sha256")
-        .update("user lives in new york.")
-        .digest("hex"),
-      occurredAt: new Date(),
-    });
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        candidateClaims: [
+          {
+            id: oldClaimId,
+            content: "User lives in New York.",
+            kind: "fact",
+            recordedAt: new Date(),
+          },
+        ],
+        extractedClaims: [
+          extracted(replacementId, "claim_replace", "User lives in Seattle."),
+        ],
+        mutations: [
+          {
+            targetClaimId: oldClaimId,
+            action: "update",
+            replacementTempId: "claim_replace",
+            reason: "User moved from New York to Seattle.",
+          },
+        ],
+      }),
+    );
 
-    const payload: CognitiveExtractionPayload = {
-      episodeId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      entityKey: null,
-      sessionId: "session-mutation-2",
-      rawText: "User no longer lives in New York, moved to Seattle.",
-      candidateClaims: [
-        {
-          id: oldClaimId,
-          content: "User lives in New York.",
-          kind: "fact",
-          recordedAt: new Date(),
-        },
-      ],
-      extractedClaims: [],
-      memoryRelationships: [],
-      entityRelationships: [],
-      mutations: [
-        {
-          targetClaimId: oldClaimId,
-          action: "update",
-          replacementContent: "User lives in Seattle.",
-          reason: "User moved from New York to Seattle.",
-        },
-      ],
-      evidence: [],
-    };
-
-    await evaluateAndApplyMutations(payload);
-
-    // 1. Verify old claim flipped to 'superseded'
-    const [supersededClaim] = await db
+    const [superseded] = await db
       .select()
       .from(schema.memoryClaims)
-      .where(eq(schema.memoryClaims.id, oldClaimId))
-      .limit(1);
+      .where(eq(schema.memoryClaims.id, oldClaimId));
+    expect(superseded.status).toBe("superseded");
 
-    expect(supersededClaim.status).toBe("superseded");
-
-    // 2. Verify new active replacement claim created
-    const replacementClaims = await db
+    const [replacement] = await db
       .select()
       .from(schema.memoryClaims)
-      .where(
-        and(
-          eq(schema.memoryClaims.tenantId, testTenantId),
-          eq(schema.memoryClaims.content, "User lives in Seattle."),
-          eq(schema.memoryClaims.status, "active"),
-        ),
-      );
+      .where(eq(schema.memoryClaims.id, replacementId));
+    expect(replacement.status).toBe("active");
 
-    expect(replacementClaims.length).toBe(1);
-
-    // 3. Verify UPDATES relationship edge linking replacement -> oldClaim
-    const relRows = await db
+    const edges = await db
       .select()
       .from(schema.memoryRelationships)
       .where(
         and(
-          eq(schema.memoryRelationships.sourceClaimId, replacementClaims[0].id),
+          eq(schema.memoryRelationships.sourceClaimId, replacementId),
           eq(schema.memoryRelationships.targetClaimId, oldClaimId),
           eq(schema.memoryRelationships.relation, "UPDATES"),
         ),
       );
-
-    expect(relRows.length).toBe(1);
+    expect(edges.length).toBe(1);
   });
 
-  test("deduplicates against exact active `contentHash` and cleans up duplicate `pending_review` claim", async () => {
-    const episodeId = crypto.randomUUID();
-    await db.insert(schema.episodes).values({
-      id: episodeId,
-      rawText: "User uses Bun.",
-      userId: testUserId,
-      sessionId: "session-mutation-3",
-    });
+  test("links UPDATES edge to surviving active claim when replacement deduplicates by contentHash", async () => {
+    const dupContent = "User works on Whimsync.";
+    const job = await seedChunk(scope, "Still working on Whimsync, not Acme.");
+    const oldClaimId = await insertClaim(
+      scope,
+      "User works at Acme.",
+      "active",
+    );
+    const existingActiveId = await insertClaim(scope, dupContent, "active");
+    const pendingDupId = await insertClaim(scope, dupContent, "pending_review");
 
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        candidateClaims: [
+          {
+            id: oldClaimId,
+            content: "User works at Acme.",
+            kind: "fact",
+            recordedAt: new Date(),
+          },
+        ],
+        extractedClaims: [extracted(pendingDupId, "claim_dup_upd", dupContent)],
+        mutations: [
+          {
+            targetClaimId: oldClaimId,
+            action: "update",
+            replacementTempId: "claim_dup_upd",
+            reason: "Changed company.",
+          },
+        ],
+      }),
+    );
+
+    const edges = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(
+        and(
+          eq(schema.memoryRelationships.sourceClaimId, existingActiveId),
+          eq(schema.memoryRelationships.targetClaimId, oldClaimId),
+          eq(schema.memoryRelationships.relation, "UPDATES"),
+        ),
+      );
+    expect(edges.length).toBe(1);
+  });
+
+  test("deduplicates against an active claim with the same `contentHash` in the same source", async () => {
     const content = "User uses Bun.";
-    const contentHash = crypto
-      .createHash("sha256")
-      .update(content.toLowerCase())
-      .digest("hex");
+    const job = await seedChunk(scope, content);
+    const existingId = await insertClaim(scope, content, "active");
+    const duplicateId = await insertClaim(scope, content, "pending_review");
 
-    // 1. Pre-existing active claim with identical contentHash
-    const existingActiveId = crypto.randomUUID();
-    await db.insert(schema.memoryClaims).values({
-      id: existingActiveId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      content,
-      kind: "fact",
-      status: "active",
-      confidence: 1.0,
-      contentHash,
-      occurredAt: new Date(),
-    });
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        extractedClaims: [extracted(duplicateId, "claim_dup", content)],
+        evidence: [
+          {
+            claimTempId: "claim_dup",
+            chunkId: job.chunkId,
+            startOffset: 0,
+            endOffset: content.length,
+            excerpt: content,
+          },
+        ],
+      }),
+    );
 
-    // 2. New duplicate `pending_review` row inserted during extraction
-    const duplicatePendingId = crypto.randomUUID();
-    await db.insert(schema.memoryClaims).values({
-      id: duplicatePendingId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      content,
-      kind: "fact",
-      status: "pending_review",
-      confidence: 0.95,
-      contentHash,
-      occurredAt: new Date(),
-    });
-
-    await db.insert(schema.vectors).values({
-      entityType: "memory_claim",
-      entityId: duplicatePendingId,
-      embedding: Array(768).fill(0.2),
-    });
-
-    const payload: CognitiveExtractionPayload = {
-      episodeId,
-      tenantId: testTenantId,
-      namespace: "default",
-      userId: testUserId,
-      entityKey: null,
-      sessionId: "session-mutation-3",
-      rawText: content,
-      candidateClaims: [],
-      extractedClaims: [
-        {
-          id: duplicatePendingId,
-          tempId: "claim_dup",
-          content,
-          kind: "fact",
-          confidence: 0.95,
-          categories: [],
-          contentHash,
-          embedding: Array(768).fill(0.2),
-        },
-      ],
-      memoryRelationships: [],
-      entityRelationships: [],
-      mutations: [],
-      evidence: [
-        {
-          claimTempId: "claim_dup",
-          startOffset: 0,
-          endOffset: content.length,
-          excerpt: content,
-        },
-      ],
-    };
-
-    await evaluateAndApplyMutations(payload);
-
-    // Verify duplicate pending row purged
-    const [purgedRow] = await db
+    const purged = await db
       .select()
       .from(schema.memoryClaims)
-      .where(eq(schema.memoryClaims.id, duplicatePendingId))
-      .limit(1);
+      .where(eq(schema.memoryClaims.id, duplicateId));
+    expect(purged.length).toBe(0);
 
-    expect(purgedRow).toBeUndefined();
-
-    // Verify evidence redirected to existingActiveId
     const evidenceRows = await db
       .select()
       .from(schema.evidence)
-      .where(eq(schema.evidence.claimId, existingActiveId));
+      .where(eq(schema.evidence.claimId, existingId));
+    expect(evidenceRows.length).toBe(1);
+  });
 
-    expect(evidenceRows.length).toBeGreaterThanOrEqual(1);
-    expect(evidenceRows[0].excerpt).toBe(content);
+  test("does not deduplicate against claims owned by a different source", async () => {
+    const content = "User drinks oat milk.";
+    const [otherSource] = await db
+      .insert(schema.sources)
+      .values({ orgId: scope.orgId, workspaceId: scope.workspaceId })
+      .returning();
+    await insertClaim(
+      { ...scope, sourceId: otherSource.id },
+      content,
+      "active",
+    );
+
+    const job = await seedChunk(scope, content);
+    const pendingId = await insertClaim(scope, content, "pending_review");
+
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        extractedClaims: [extracted(pendingId, "claim_1", content)],
+      }),
+    );
+
+    const [claim] = await db
+      .select()
+      .from(schema.memoryClaims)
+      .where(eq(schema.memoryClaims.id, pendingId));
+    expect(claim.status).toBe("active");
+  });
+
+  test("skips duplicate active edges instead of aborting the transaction", async () => {
+    const job = await seedChunk(scope, "Bun extends JavaScript tooling.");
+    const a = await insertClaim(scope, "Bun is a runtime.", "active");
+    const b = await insertClaim(scope, "Bun bundles code.", "active");
+    const edge = {
+      sourceTempId: a,
+      targetIdOrTempId: b,
+      relation: "EXTENDS" as const,
+      reason: "Same tool.",
+    };
+
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        candidateClaims: [
+          { id: a, content: "", kind: "fact", recordedAt: new Date() },
+          { id: b, content: "", kind: "fact", recordedAt: new Date() },
+        ],
+        memoryRelationships: [edge, edge],
+      }),
+    );
+
+    const edges = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(eq(schema.memoryRelationships.sourceClaimId, a));
+    expect(edges.length).toBe(1);
+
+    const [chunk] = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.id, job.chunkId));
+    expect(chunk.dreamStatus).toBe("consolidated");
+  });
+
+  test("upserts entities case-insensitively and stores quintuplet context and reason", async () => {
+    const content = "PostgreSQL powers the memory store.";
+    const job = await seedChunk(scope, content);
+    const pendingId = await insertClaim(scope, content, "pending_review");
+
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        extractedClaims: [extracted(pendingId, "claim_1", content)],
+        entityRelationships: [
+          {
+            subject: "PostgreSQL",
+            predicate: "powers",
+            object: "memory store",
+            context: "engineering",
+            reason: "Stated directly.",
+            sourceTempId: "claim_1",
+          },
+          {
+            subject: "postgresql ",
+            predicate: "uses",
+            object: "pgvector",
+            context: "engineering",
+            reason: "Implied.",
+            sourceTempId: "claim_1",
+          },
+        ],
+      }),
+    );
+
+    const entities = await db
+      .select()
+      .from(schema.entities)
+      .where(
+        and(
+          eq(schema.entities.workspaceId, scope.workspaceId),
+          eq(schema.entities.normalizedName, "postgresql"),
+        ),
+      );
+    expect(entities.length).toBe(1);
+    expect(entities[0].canonicalName).toBe("PostgreSQL");
+
+    const quintuplets = await db
+      .select()
+      .from(schema.entityRelationships)
+      .where(eq(schema.entityRelationships.subjectEntityId, entities[0].id));
+    expect(quintuplets.length).toBe(2);
+    expect(quintuplets[0].context).toBe("engineering");
+    expect(quintuplets.every((q) => q.reason)).toBe(true);
+  });
+
+  test("rejects claim edges that span workspaces at the database level", async () => {
+    const mine = await insertClaim(scope, "Workspace A fact.", "active");
+    const theirs = await insertClaim(otherScope, "Workspace B fact.", "active");
+
+    let rejection: unknown;
+    try {
+      await db.insert(schema.memoryRelationships).values({
+        orgId: scope.orgId,
+        workspaceId: scope.workspaceId,
+        sourceClaimId: mine,
+        targetClaimId: theirs,
+        relation: "SUPPORTS",
+      });
+    } catch (err) {
+      rejection = err;
+    }
+    expect(rejection).toBeInstanceOf(Error);
+  });
+
+  test("deleting a source cascades to its ingestions, chunks and claims", async () => {
+    const [source] = await db
+      .insert(schema.sources)
+      .values({ orgId: scope.orgId, workspaceId: scope.workspaceId })
+      .returning();
+    const sourceScope = { ...scope, sourceId: source.id };
+    const job = await seedChunk(sourceScope, "Ephemeral note.");
+    const claimId = await insertClaim(sourceScope, "Ephemeral note.", "active");
+
+    await db.delete(schema.sources).where(eq(schema.sources.id, source.id));
+
+    expect(await getIngestion(job.ingestionId)).toBeUndefined();
+    const chunks = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.id, job.chunkId));
+    expect(chunks.length).toBe(0);
+    const claims = await db
+      .select()
+      .from(schema.memoryClaims)
+      .where(eq(schema.memoryClaims.id, claimId));
+    expect(claims.length).toBe(0);
   });
 });

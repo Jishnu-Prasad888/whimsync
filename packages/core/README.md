@@ -16,22 +16,22 @@ Shared TypeScript contracts, queue definitions, cognitive schemas, and object st
 - **Queue Names:**
   - `DOCUMENT_PARSING_QUEUE` (`"document-parsing"`): Dispatched to Python extractor.
   - `CHUNKING_QUEUE` (`"chunking"`): Dispatched to TS chunker.
-  - `EPISODE_EXTRACTION_QUEUE` (`"episode-extraction"`): Dispatched to cognitive extractor.
+  - `CONSOLIDATION_QUEUE` (`"consolidation"`): Stage 4 dreaming of a source's pending chunks (`ConsolidationJobData`; dynamic jobs debounced by `consolidationJobId`).
   - `CITATION_BBOX_QUEUE` (`"citation-bbox"`): Reserved for bounding-box citation alignment.
 - **Job Payload Interfaces:**
   - `DocumentParsingJobData`
   - `ChunkingJobData`
-  - `EpisodeExtractionJobData`
+  - `ChunkExtractionJobData` (all jobs extend `IngestionJobScope`: `orgId`, `workspaceId`, `sourceId`, `ingestionId`)
   - `CitationBBoxJobData`
 - **File Validation Constants:** `MAX_FILE_SIZE_BYTES` (15 MB), `MAX_FILES_PER_REQUEST` (10), `MAX_TOTAL_BYTES` (150 MB), `BINARY_EXTENSIONS` (`.pdf`, `.docx`, `.pptx`), `BLOCKED_EXTENSIONS`.
 
 ### 2. Cognitive Extraction Schemas (`@whimsync/core/cognitive`)
 - **Zod Schemas for Structured LLM Extraction:**
   - `ProposedClaimSchema` / `ProposedClaim`
+  - `ProposedClaimEvidenceSchema` / `ProposedClaimEvidence`
   - `ProposedMemoryRelationshipSchema` / `ProposedMemoryRelationship`
   - `ProposedEntityRelationshipSchema` / `ProposedEntityRelationship`
   - `ProposedMutationSchema` / `ProposedMutation`
-  - `ProposedEvidenceSchema` / `ProposedEvidence`
   - `CognitiveExtractionResultSchema` / `CognitiveExtractionResult`
 - **Internal Payload Interfaces:**
   - `CognitiveExtractionPayload`

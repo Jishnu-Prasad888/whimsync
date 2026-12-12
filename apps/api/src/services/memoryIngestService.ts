@@ -4,255 +4,596 @@ import {
   type ChunkingJobData,
   DOCUMENT_PARSING_QUEUE,
   type DocumentParsingJobData,
-  EPISODE_EXTRACTION_QUEUE,
-  type EpisodeExtractionJobData,
+  type IngestionJobScope,
 } from "@whimsync/core";
-import { db, schema } from "@whimsync/db";
-import { and, eq } from "drizzle-orm";
+import { type Database, db, schema } from "@whimsync/db";
+import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { FAST_PATH_CHAR_LIMIT } from "../config/constants";
+import { NotFoundError } from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
+import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import {
-  chunkingQueue,
-  documentParsingQueue,
-  episodeQueue,
-} from "../lib/queue";
+  discardUploads,
+  type ReleasedIngestion,
+  releaseIngestionArtifacts,
+} from "./storageCleanup";
 import { storageService } from "./storageService";
 
-export interface IngestTextInput {
-  text: string;
-  tenantId: string;
-  namespace: string;
-  userId: string;
-  entityKey?: string | null;
-  sessionId?: string | null;
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type Source = typeof schema.sources.$inferSelect;
+type IngestionOperation = "create" | "append" | "replace";
+type ParsingTier = "balanced" | "max";
+
+interface ResolvedSource {
+  source: Source;
+  operation: IngestionOperation;
+  // Ingestions deleted by `replace`, whose storage artifacts are released after commit
+  released: ReleasedIngestion[];
 }
 
-export interface IngestFilesInput {
-  files: File[];
-  tenantId: string;
-  namespace: string;
+/**
+ * The workspace parse-cache row chosen before the transaction disappeared
+ * (its ingestion was deleted) before the new ingestion could reference it.
+ */
+class ParseCacheGoneError extends Error {}
+
+/** Where an ingestion lands: an existing source, a custom ID, or a new source. */
+export interface SourceTarget {
+  orgId: string;
+  workspaceId: string;
   userId: string;
-  entityKey?: string | null;
-  sessionId?: string | null;
-  tier?: "fast" | "smart" | "max";
+  sourceId?: string;
+  customId?: string;
+  mode: "append" | "replace";
+  title?: string;
+  metadata?: Record<string, unknown>;
+  // Stage 4 behaviour, persisted on the ingestion (defaults: memory, dynamic)
+  taskType?: "memory" | "only_rag";
+  dreaming?: "dynamic" | "instant";
+}
+
+export interface IngestTextInput extends SourceTarget {
+  text: string;
+}
+
+export interface IngestFilesInput extends SourceTarget {
+  files: File[];
+  tier?: "balanced" | "max";
 }
 
 export interface FileIngestResult {
   fileName: string;
+  sourceId: string;
   ingestionId: string;
   status: "processing" | "existing";
+  // True when Stage 2 artifacts of identical bytes were reused from the workspace
+  parseCacheHit: boolean;
 }
 
 export interface IngestTextResult {
+  sourceId: string;
   ingestionId: string;
-  episodeId?: string;
+  chunkId?: string;
 }
 
 export class MemoryIngestService {
   /**
-   * Ingest plain text. Enforces the 1500-character threshold.
-   * - <= 1500 chars: fast path (direct to extraction)
-   * - > 1500 chars: full path (send directly to chunker)
+   * Ingest plain text into a source. Enforces the fast-path threshold:
+   * - <= FAST_PATH_CHAR_LIMIT chars: one chunk inserted here; the chunker
+   *   only embeds it and schedules dreaming (`preChunked`)
+   * - longer text: sent to the chunker
    */
   async ingestText(input: IngestTextInput): Promise<IngestTextResult> {
-    const ingestionId = crypto.randomUUID();
+    const isFastPath = input.text.length <= FAST_PATH_CHAR_LIMIT;
 
-    if (input.text.length <= FAST_PATH_CHAR_LIMIT) {
-      // ----------------------------------------
-      // FAST PATH: Short text. Skip chunking.
-      // ----------------------------------------
-      await db.insert(schema.ingestionRecords).values({
-        id: ingestionId,
-        tenantId: input.tenantId,
-        namespace: input.namespace,
-        userId: input.userId,
-        entityKey: input.entityKey ?? null,
-        sessionId: input.sessionId ?? null,
-        sourceType: "inline_text",
-        rawTextInline: input.text,
-        totalChunks: 1,
-        status: "extracting",
-      });
+    const { scope, chunkId, released } = await db.transaction(async (tx) => {
+      const { source, operation, released } = await this.resolveSource(
+        tx,
+        input,
+      );
 
-      const episodeId = crypto.randomUUID();
-      await db.insert(schema.episodes).values({
-        id: episodeId,
-        rawText: input.text,
-        userId: input.userId,
-        sessionId: input.sessionId ?? null,
-        sourceIngestionId: ingestionId,
-        chunkIndex: 0,
-        chunkStartOffset: 0,
-        chunkEndOffset: input.text.length,
-        status: "pending",
-      });
+      const [ingestion] = await tx
+        .insert(schema.ingestions)
+        .values({
+          sourceId: source.id,
+          orgId: input.orgId,
+          workspaceId: input.workspaceId,
+          createdByUserId: input.userId,
+          operation,
+          sourceType: "inline_text",
+          rawText: input.text,
+          status: isFastPath ? "indexing" : "queued",
+          totalChunks: isFastPath ? 1 : 0,
+          taskType: input.taskType ?? "memory",
+          dreaming: input.dreaming ?? "dynamic",
+        })
+        .returning({ id: schema.ingestions.id });
 
-      const jobPayload: EpisodeExtractionJobData = {
-        episodeId,
-        ingestionId,
-        tenantId: input.tenantId,
-        namespace: input.namespace,
-        userId: input.userId,
-        entityKey: input.entityKey ?? null,
-        sessionId: input.sessionId ?? null,
-        rawText: input.text,
-        chunkIndex: 0,
-        chunkStartOffset: 0,
-        chunkEndOffset: input.text.length,
-        documentSummary: null,
-        headingPath: null,
+      const scope: IngestionJobScope = {
+        orgId: input.orgId,
+        workspaceId: input.workspaceId,
+        sourceId: source.id,
+        ingestionId: ingestion.id,
       };
 
-      await episodeQueue.add(EPISODE_EXTRACTION_QUEUE, jobPayload);
+      if (!isFastPath) {
+        return { scope, chunkId: undefined, released };
+      }
 
-      return { ingestionId, episodeId };
-    } else {
-      // ----------------------------------------
-      // FULL PATH: Long text. Send to Chunker directly.
-      // ----------------------------------------
+      const [chunk] = await tx
+        .insert(schema.chunks)
+        .values({
+          ...scope,
+          chunkIndex: 0,
+          chunkStartOffset: 0,
+          chunkEndOffset: input.text.length,
+          rawText: input.text,
+          // Not dreamable until the chunker has indexed it and set the task's
+          // dream status, so a running consolidation cannot claim it early
+          dreamStatus: "skipped",
+        })
+        .returning({ id: schema.chunks.id });
 
-      // Store in DB directly (No MinIO roundtrip for text)
-      await db.insert(schema.ingestionRecords).values({
-        id: ingestionId,
-        tenantId: input.tenantId,
-        namespace: input.namespace,
-        userId: input.userId,
-        entityKey: input.entityKey ?? null,
-        sessionId: input.sessionId ?? null,
-        sourceType: "inline_text",
-        rawTextInline: input.text,
-        totalChunks: 0, // Placeholder, updated by TS worker after chunking finishes
-        status: "pending",
-      });
+      return { scope, chunkId: chunk.id, released };
+    });
 
-      const jobPayload: ChunkingJobData = {
-        ingestionId,
-        sourceType: "inline_text",
-        rawTextInline: input.text,
-        fileExtension: ".txt",
-        tenantId: input.tenantId,
-        namespace: input.namespace,
-        userId: input.userId,
-        entityKey: input.entityKey ?? null,
-        sessionId: input.sessionId ?? null,
-      };
+    await releaseIngestionArtifacts(released);
 
-      await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
+    // Jobs are enqueued only after the rows they reference are committed
+    const jobPayload: ChunkingJobData = chunkId
+      ? { ...scope, sourceType: "inline_text", preChunked: true }
+      : {
+          ...scope,
+          sourceType: "inline_text",
+          rawTextInline: input.text,
+          fileExtension: ".txt",
+        };
+    await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
 
-      return { ingestionId };
-    }
+    return {
+      sourceId: scope.sourceId,
+      ingestionId: scope.ingestionId,
+      chunkId,
+    };
   }
 
   /**
-   * Ingest multiple file uploads.
-   * Calculates SHA-256 hash for deduplication. Uploads novel files to MinIO
-   * and enqueues binary files to parsing queue and text/code files directly to chunking queue.
+   * Ingest file uploads. Without a source target, each file becomes its own
+   * source. With `sourceId`/`customId`, every file is an ingestion of that one
+   * source (the first file applies `mode`, later files append).
+   *
+   * Identical bytes already in the source are reported as `existing`.
+   * Identical bytes elsewhere in the workspace reuse the stored raw file and,
+   * for binary documents, the parsed Markdown, so Stage 2 is not paid twice.
    */
   async ingestFiles(input: IngestFilesInput): Promise<FileIngestResult[]> {
     const results: FileIngestResult[] = [];
+    const sharedTarget = Boolean(input.sourceId || input.customId);
+    let sharedSourceId: string | undefined;
 
-    for (const file of input.files) {
+    for (const [index, file] of input.files.entries()) {
       const buffer = await file.arrayBuffer();
+      const fileHash = await sha256Hex(buffer);
+      const ext = getExtension(file.name);
+      const isBinary = ext in BINARY_EXTENSIONS;
 
-      // Calculate SHA-256 for deduplication (Cloudflare / Web Standard compatible)
-      const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const fileHash = hashArray
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
+      const target: SourceTarget = sharedTarget
+        ? {
+            ...input,
+            sourceId: sharedSourceId ?? input.sourceId,
+            customId: sharedSourceId ? undefined : input.customId,
+            mode: index === 0 ? input.mode : "append",
+          }
+        : {
+            ...input,
+            title: input.files.length === 1 ? input.title : undefined,
+          };
+      const tier: ParsingTier | null = isBinary
+        ? (input.tier ?? "balanced")
+        : null;
 
-      // Soft Dedup Check
-      const existingRecord = await db.query.ingestionRecords.findFirst({
-        where: and(
-          eq(schema.ingestionRecords.tenantId, input.tenantId),
-          eq(schema.ingestionRecords.namespace, input.namespace),
-          eq(schema.ingestionRecords.fileHash, fileHash),
-        ),
+      const prepared = await this.prepareFileIngestion({
+        input,
+        target,
+        file,
+        buffer,
+        fileHash,
+        ext,
+        isBinary,
+        tier,
       });
 
-      if (existingRecord) {
+      sharedSourceId = sharedTarget ? prepared.source.id : undefined;
+
+      if (prepared.kind === "existing") {
         results.push({
           fileName: file.name,
-          ingestionId: existingRecord.id,
+          sourceId: prepared.source.id,
+          ingestionId: prepared.ingestionId,
           status: "existing",
+          parseCacheHit: false,
         });
         continue;
       }
 
-      // Novel file processing
-      const ingestionId = crypto.randomUUID();
-      const storageKey = await storageService.uploadFile(
-        Buffer.from(buffer),
-        file.name,
-        {
-          tenantId: input.tenantId,
-          namespace: input.namespace,
-          ingestionId,
-        },
-      );
+      const scope: IngestionJobScope = {
+        orgId: input.orgId,
+        workspaceId: input.workspaceId,
+        sourceId: prepared.source.id,
+        ingestionId: prepared.ingestionId,
+      };
 
-      const ext = getExtension(file.name);
-      const isBinary = ext in BINARY_EXTENSIONS;
-      const sourceType = isBinary ? "binary_document" : "text_file";
-
-      await db.insert(schema.ingestionRecords).values({
-        id: ingestionId,
-        tenantId: input.tenantId,
-        namespace: input.namespace,
-        userId: input.userId,
-        entityKey: input.entityKey ?? null,
-        sessionId: input.sessionId ?? null,
-        sourceType,
-        storageKey,
-        fileHash,
-        totalChunks: 0, // Placeholder, updated by TS worker after chunking finishes
-        status: "pending",
-        parsingTier: input.tier ?? "smart",
-      });
-
-      if (isBinary) {
-        // Binary path: PDF, DOCX, PPTX -> Python Parser
+      if (prepared.markdownStorageKey) {
+        // Parse cache hit: chunk the previously parsed Markdown directly
+        await chunkingQueue.add(CHUNKING_QUEUE, {
+          ...scope,
+          sourceType: "text_file",
+          storageKey: prepared.markdownStorageKey,
+          fileName: file.name,
+          fileExtension: ".md",
+        });
+      } else if (isBinary) {
         const jobPayload: DocumentParsingJobData = {
-          ingestionId,
-          storageKey,
+          ...scope,
+          storageKey: prepared.rawStorageKey,
           fileName: file.name,
           fileExtension: ext,
-          tenantId: input.tenantId,
-          namespace: input.namespace,
-          userId: input.userId,
-          entityKey: input.entityKey ?? null,
-          sessionId: input.sessionId ?? null,
-          tier: input.tier ?? "smart",
+          tier: input.tier ?? "balanced",
         };
-
         await documentParsingQueue.add(DOCUMENT_PARSING_QUEUE, jobPayload);
       } else {
-        // Text/Code path: .md, .txt, code files -> TS Chunker directly
         const jobPayload: ChunkingJobData = {
-          ingestionId,
+          ...scope,
           sourceType: "text_file",
-          storageKey,
+          storageKey: prepared.rawStorageKey,
           fileName: file.name,
           fileExtension: ext,
-          tenantId: input.tenantId,
-          namespace: input.namespace,
-          userId: input.userId,
-          entityKey: input.entityKey ?? null,
-          sessionId: input.sessionId ?? null,
         };
-
         await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
       }
 
       results.push({
         fileName: file.name,
-        ingestionId,
+        sourceId: prepared.source.id,
+        ingestionId: prepared.ingestionId,
         status: "processing",
+        parseCacheHit: Boolean(prepared.markdownStorageKey),
       });
     }
 
     return results;
   }
+
+  /**
+   * Resolves the source and inserts the ingestion row for one uploaded file.
+   *
+   * Object storage I/O never runs inside the database transaction: novel bytes
+   * are uploaded first (under a pre-generated ingestion ID) and discarded if
+   * the transaction does not commit. Reused parse-cache artifacts are locked
+   * (`FOR KEY SHARE`) inside the transaction, so a concurrent `replace` cannot
+   * delete their row, and then their objects, before this reference commits.
+   */
+  private async prepareFileIngestion(params: {
+    input: IngestFilesInput;
+    target: SourceTarget;
+    file: File;
+    buffer: ArrayBuffer;
+    fileHash: string;
+    ext: string;
+    isBinary: boolean;
+    tier: ParsingTier | null;
+  }) {
+    const { input, target, file, buffer, fileHash, ext, isBinary, tier } =
+      params;
+
+    // A second attempt only happens when the planned cache row vanished
+    for (let attempt = 0; ; attempt++) {
+      const ingestionId = crypto.randomUUID();
+      const plannedCache =
+        attempt === 0
+          ? await this.findParseCache(db, input.workspaceId, fileHash, tier)
+          : undefined;
+      const uploadedKey = plannedCache
+        ? undefined
+        : await storageService.uploadFile(Buffer.from(buffer), file.name, {
+            orgId: input.orgId,
+            workspaceId: input.workspaceId,
+            ingestionId,
+          });
+
+      let prepared:
+        | {
+            kind: "existing";
+            source: Source;
+            ingestionId: string;
+            released: ReleasedIngestion[];
+          }
+        | {
+            kind: "new";
+            source: Source;
+            ingestionId: string;
+            released: ReleasedIngestion[];
+            rawStorageKey: string;
+            markdownStorageKey: string | null;
+          };
+      try {
+        prepared = await db.transaction(async (tx) => {
+          const { source, operation, released } = await this.resolveSource(
+            tx,
+            target,
+            file.name,
+          );
+
+          const duplicate = await this.findLiveIngestionByHash(
+            tx,
+            source.id,
+            fileHash,
+          );
+          if (duplicate) {
+            return {
+              kind: "existing" as const,
+              source,
+              ingestionId: duplicate,
+              released,
+            };
+          }
+
+          const cached = uploadedKey
+            ? undefined
+            : await this.findParseCache(tx, input.workspaceId, fileHash, tier, {
+                lock: true,
+              });
+          const rawStorageKey = uploadedKey ?? cached?.rawStorageKey;
+          if (!rawStorageKey) {
+            throw new ParseCacheGoneError();
+          }
+          // Parsed artifacts are reused only when produced at the same tier
+          const reuseParse =
+            isBinary &&
+            Boolean(cached?.markdownStorageKey) &&
+            cached?.parsingTier === tier;
+
+          await tx.insert(schema.ingestions).values({
+            id: ingestionId,
+            sourceId: source.id,
+            orgId: input.orgId,
+            workspaceId: input.workspaceId,
+            createdByUserId: input.userId,
+            operation,
+            sourceType: isBinary ? "binary_document" : "text_file",
+            fileName: file.name,
+            mimeType: isBinary
+              ? BINARY_EXTENSIONS[ext][0]
+              : file.type || "text/plain",
+            fileSizeBytes: file.size,
+            fileHash,
+            rawStorageKey,
+            convertedPdfStorageKey: reuseParse
+              ? cached?.convertedPdfStorageKey
+              : null,
+            markdownStorageKey: reuseParse ? cached?.markdownStorageKey : null,
+            parseMetadata: reuseParse
+              ? { ...(cached?.parseMetadata ?? {}), parseCacheHit: true }
+              : {},
+            parsingTier: tier,
+            taskType: input.taskType ?? "memory",
+            dreaming: input.dreaming ?? "dynamic",
+          });
+
+          return {
+            kind: "new" as const,
+            source,
+            ingestionId,
+            released,
+            rawStorageKey,
+            markdownStorageKey: reuseParse
+              ? (cached?.markdownStorageKey ?? null)
+              : null,
+          };
+        });
+      } catch (err) {
+        if (uploadedKey) {
+          await discardUploads([uploadedKey]);
+        }
+        if (err instanceof ParseCacheGoneError && attempt === 0) {
+          continue;
+        }
+        throw err;
+      }
+
+      if (prepared.kind === "existing" && uploadedKey) {
+        await discardUploads([uploadedKey]);
+      }
+      await releaseIngestionArtifacts(prepared.released);
+      return prepared;
+    }
+  }
+
+  /**
+   * Finds or creates the target source and decides the ingestion operation.
+   * - `sourceId`: must exist in the workspace (404 otherwise).
+   * - `customId`: reused when it exists, created otherwise.
+   * - neither: a new source.
+   * `replace` deletes the source's previous ingestions (cascading to chunks
+   * and evidence) and claims (cascading to their edges), and resets the
+   * source's metadata and summary, before the new run.
+   *
+   * `defaultTitle` (e.g. the uploaded file name) titles a new source and a
+   * replaced one; appends only change the title when `title` is given.
+   */
+  private async resolveSource(
+    tx: Transaction,
+    target: SourceTarget,
+    defaultTitle?: string,
+  ): Promise<ResolvedSource> {
+    let source: Source | undefined;
+    const newTitle = target.title ?? defaultTitle;
+
+    if (target.sourceId) {
+      [source] = await tx
+        .select()
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.id, target.sourceId),
+            eq(schema.sources.workspaceId, target.workspaceId),
+          ),
+        )
+        .limit(1);
+      if (!source) {
+        throw new NotFoundError(`Source '${target.sourceId}'`);
+      }
+    } else if (target.customId) {
+      [source] = await tx
+        .insert(schema.sources)
+        .values(newSourceValues(target, newTitle))
+        .onConflictDoNothing({
+          target: [schema.sources.workspaceId, schema.sources.customId],
+          where: sql`${schema.sources.customId} IS NOT NULL`,
+        })
+        .returning();
+      if (source) {
+        return { source, operation: "create", released: [] };
+      }
+      [source] = await tx
+        .select()
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.workspaceId, target.workspaceId),
+            eq(schema.sources.customId, target.customId),
+          ),
+        )
+        .limit(1);
+    } else {
+      [source] = await tx
+        .insert(schema.sources)
+        .values(newSourceValues(target, newTitle))
+        .returning();
+      return { source, operation: "create", released: [] };
+    }
+
+    if (target.mode === "replace") {
+      await tx
+        .delete(schema.memoryClaims)
+        .where(eq(schema.memoryClaims.sourceId, source.id));
+      const released = await tx
+        .delete(schema.ingestions)
+        .where(eq(schema.ingestions.sourceId, source.id))
+        .returning({
+          id: schema.ingestions.id,
+          orgId: schema.ingestions.orgId,
+          workspaceId: schema.ingestions.workspaceId,
+        });
+
+      // The new run replaces the source's content, so nothing derived from
+      // the old content survives
+      const [updated] = await tx
+        .update(schema.sources)
+        .set({
+          title: newTitle ?? source.title,
+          summary: null,
+          metadata: target.metadata ?? {},
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.sources.id, source.id))
+        .returning();
+      return { source: updated, operation: "replace", released };
+    }
+
+    const [updated] = await tx
+      .update(schema.sources)
+      .set({
+        ...(target.title ? { title: target.title } : {}),
+        ...(target.metadata
+          ? {
+              metadata: sql`${schema.sources.metadata} || ${JSON.stringify(target.metadata)}::jsonb`,
+            }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.sources.id, source.id))
+      .returning();
+
+    return { source: updated, operation: "append", released: [] };
+  }
+
+  /** A non-failed ingestion of the same bytes in this source, if any. */
+  private async findLiveIngestionByHash(
+    tx: Transaction,
+    sourceId: string,
+    fileHash: string,
+  ): Promise<string | undefined> {
+    const [row] = await tx
+      .select({ id: schema.ingestions.id })
+      .from(schema.ingestions)
+      .where(
+        and(
+          eq(schema.ingestions.sourceId, sourceId),
+          eq(schema.ingestions.fileHash, fileHash),
+          ne(schema.ingestions.status, "failed"),
+        ),
+      )
+      .limit(1);
+    return row?.id;
+  }
+
+  /**
+   * Latest non-failed ingestion of identical bytes in the workspace with a
+   * stored raw file, preferring one whose Markdown was already produced at
+   * the requested parsing tier. With `lock`, the row is held `FOR KEY SHARE`
+   * until the transaction ends, so it cannot be deleted meanwhile.
+   */
+  private async findParseCache(
+    executor: Database | Transaction,
+    workspaceId: string,
+    fileHash: string,
+    tier: ParsingTier | null,
+    options: { lock?: boolean } = {},
+  ) {
+    const query = executor
+      .select({
+        rawStorageKey: schema.ingestions.rawStorageKey,
+        convertedPdfStorageKey: schema.ingestions.convertedPdfStorageKey,
+        markdownStorageKey: schema.ingestions.markdownStorageKey,
+        parsingTier: schema.ingestions.parsingTier,
+        parseMetadata: schema.ingestions.parseMetadata,
+      })
+      .from(schema.ingestions)
+      .where(
+        and(
+          eq(schema.ingestions.workspaceId, workspaceId),
+          eq(schema.ingestions.fileHash, fileHash),
+          ne(schema.ingestions.status, "failed"),
+          isNotNull(schema.ingestions.rawStorageKey),
+        ),
+      )
+      .orderBy(
+        sql`${schema.ingestions.markdownStorageKey} IS NULL OR ${schema.ingestions.parsingTier} IS DISTINCT FROM ${tier}`,
+        desc(schema.ingestions.createdAt),
+      )
+      .limit(1);
+    const [row] = await (options.lock ? query.for("key share") : query);
+    return row;
+  }
+}
+
+function newSourceValues(target: SourceTarget, title: string | undefined) {
+  return {
+    orgId: target.orgId,
+    workspaceId: target.workspaceId,
+    customId: target.customId ?? null,
+    createdByUserId: target.userId,
+    title: title ?? null,
+    metadata: target.metadata ?? {},
+  };
+}
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export const memoryIngestService = new MemoryIngestService();

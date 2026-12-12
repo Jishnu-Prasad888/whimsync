@@ -62,7 +62,7 @@
 ## 🟡 Phase 4: Hybrid Retrieval API & Storage Sweeps (CURRENT FOCUS)
 
 ### Step 8: Hybrid Retrieval API (`POST /v1/memories/search`)
-- [ ] Enforce namespace access permissions (`can_read`).
+- [ ] Enforce workspace access permissions (`workspaceAuthGuard("read")`).
 - [ ] Implement hybrid search combining `pgvector` vector similarity, full-text keyword search (`FACTS_FTS`), and recency/confidence scoring over active claims.
 
 ### Step 9: Cold Storage Archiving Sweeps

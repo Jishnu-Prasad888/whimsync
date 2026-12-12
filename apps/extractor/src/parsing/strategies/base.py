@@ -1,9 +1,35 @@
+import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
 
 import pymupdf
 
-from ...schemas.parsing import ParsedDocument
+from ...schemas.parsing import PageComplexity, ParsedDocument, ParseOptions
+
+
+def format_page_signals(c: PageComplexity) -> str:
+    """Format detected complexity reasons and coverage metrics for console logs."""
+    reasons = c.reasons or ["clean"]
+    return (
+        f"reasons={reasons}, text_len={c.text_length}, text_cov={c.text_coverage}, "
+        f"raster_cov={c.raster_coverage}, vg_cov={c.vg_coverage}, "
+        f"full_img={c.full_page_image}, garbled={c.is_garbled}"
+    )
+
+
+def log_routing_summary(
+    logger: logging.Logger,
+    tier_label: str,
+    complexities: list[PageComplexity],
+    final_routes: dict[int, str],
+) -> None:
+    """Log a per-page summary of detected reasons and final route."""
+    logger.info(f"[{tier_label}] === Per-page routing summary ({len(complexities)} pages) ===")
+    for c in complexities:
+        route = final_routes.get(c.page_number, "unknown")
+        logger.info(
+            f"[{tier_label}]   Page {c.page_number + 1}: route={route} | {format_page_signals(c)}"
+        )
 
 
 class BaseParsingStrategy(ABC):
@@ -15,6 +41,7 @@ class BaseParsingStrategy(ABC):
         doc: pymupdf.Document,
         pdf_path: Path,
         work_dir: Path,
+        options: ParseOptions | None = None,
     ) -> ParsedDocument:
         """Parses the PDF document and returns a structured ParsedDocument."""
         pass

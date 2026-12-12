@@ -6,28 +6,32 @@ Authoritative PostgreSQL database models, pgvector indices, and Drizzle ORM migr
 
 ## 1. Overview
 
-`packages/db` defines the flat multi-tenant schema, relationship graphs, character offset evidence links, and vector embeddings for Whimsync.
+`packages/db` defines the workspace-scoped multi-tenant schema: sources and their ingestion runs, chunks, memory claims with inline embeddings, evidence citations, and the entity graph. The design spec and rationale live in [`docs/schema.dbml`](./docs/schema.dbml) and [`docs/SCHEMA_REDESIGN.md`](./docs/SCHEMA_REDESIGN.md).
 
 ---
 
 ## 2. Table Schemas (`src/schema/`)
 
-- **`auth.ts` (`users`):** Authenticated user profiles provisioned from Clerk.
+- **`enums.ts`:** Postgres enums (`org_role`, `workspace_role`, `ingestion_status`, `claim_kind`, `claim_status`, `memory_relation`, ...).
+- **`auth.ts` (`users`):** Provider-agnostic user profiles (Clerk ID in hosted mode). Email is unique case-insensitively.
 - **`orgs.ts`:**
-  - `orgs`: Tenant organization records (`id`, `name`, `created_at`).
-  - `org_memberships`: User memberships (`role: 'owner' | 'admin' | 'member'`).
-  - `namespaces`: Isolation units within an organization (`org_id`, `name`).
-  - `namespace_permissions`: Granular member permissions (`can_read`, `can_write`).
-- **`ingestionRecords.ts` (`ingestion_records`):** Tracking records for files and text ingestions (`source_type`, `storage_key`, `file_hash`, `status`, `parsing_tier`, `total_chunks`).
+  - `orgs`: Tenant organization boundary.
+  - `org_memberships`: User memberships (`org_role`), at most one `owner` per org.
+  - `workspaces`: Isolation units within an org, addressed by `(org_id, slug)`; one `is_default` workspace per org.
+  - `workspace_permissions`: Per-member `workspace_role` (`viewer`, `editor`, `admin`); only grantable to members of the same org.
+- **`sources.ts`:**
+  - `sources`: Persistent containers (a file, note or chat session) with optional per-workspace `custom_id` and source-level `metadata`.
+  - `ingestions`: Individual `create` / `append` / `replace` runs against a source (file metadata, storage keys, status, chunk counters).
 - **`memories.ts`:**
-  - `episodes`: Raw, immutable input text chunks (`chunk_index`, character offsets, `heading_path`).
-  - `memory_claims`: Extracted atomic facts, preferences, decisions, and goals (`tenant_id`, `namespace`, `user_id`, `content`, `kind`, `status`, `confidence`, `categories`, `content_hash`).
-  - `memory_relationships`: Semantic edges between claims (`UPDATES`, `EXTENDS`, `SUPPORTS`, `CONTRADICTS`, `DERIVES`, `MENTIONS`).
-  - `evidence`: Authoritative character offset citations (`start_offset`, `end_offset`, `excerpt`, `bboxes`).
+  - `chunks`: Raw, immutable input text chunks of an ingestion with monotonic character offsets.
+  - `memory_claims`: Extracted facts, preferences, decisions and goals owned by a source, with an inline `embedding vector(768)`.
+  - `memory_relationships`: Bitemporal semantic edges between claims of one workspace.
+  - `evidence`: Character offset and bounding-box citations linking claims to chunks.
 - **`entities.ts`:**
-  - `entities`: Canonical semantic entities deduplicated via unique index on `(tenant_id, namespace, canonical_name)`.
-  - `entity_relationships`: Subject-predicate-object-scope quintuplets.
-- **`vectors.ts` (`vectors`):** Dense 768-dimensional embeddings indexed using `pgvector` HNSW cosine similarity (`vector_cosine_ops`).
+  - `entities`: Canonical entities deduplicated per `(workspace_id, normalized_name)`.
+  - `entity_relationships`: Bitemporal subject-predicate-object-context quintuplets grounded in a claim.
+
+Every child table carries `(org_id, workspace_id)` and references `workspaces (id, org_id)` through a composite foreign key, so rows can never point across orgs or workspaces.
 
 ---
 
@@ -57,4 +61,4 @@ Configured via `DATABASE_URL` in root `.env`:
 ```env
 DATABASE_URL=postgres://whimsync:whimsync_dev_pass@localhost:5432/whimsync
 ```
-The Docker Postgres container automatically enables the `vector` extension (`pgvector/pgvector:pg16`).
+The Docker Postgres container (`paradedb/paradedb:latest-pg16`) ships `pgvector` and ParadeDB `pg_search`; migrations enable the `vector` and `pg_search` extensions.

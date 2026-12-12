@@ -1,24 +1,30 @@
 # Whimsync Database — Agent Coding Rules (`packages/db`)
 
 Instructions for AI coding agents developing PostgreSQL schemas, migrations, and database queries in `packages/db`.
-For schema documentation and connection details, see [README.md](./README.md).
+For schema documentation and connection details, see [README.md](./README.md). The design spec is [`docs/schema.dbml`](./docs/schema.dbml).
 
 ---
 
 ## 1. Schema Design Commandments
-- **Flat Tenant Contract:** Every domain table (`ingestion_records`, `episodes`, `memory_claims`, `memory_relationships`, `entities`) must explicitly define `tenant_id`, `namespace`, and `user_id` as indexed columns.
-- **Strict Namespace Isolation:** Never define cross-namespace relationships, foreign keys, or indexes. Relationships only link entities within the identical `(tenant_id, namespace)`.
+- **Workspace Scope Contract:** Every domain table (`sources`, `ingestions`, `chunks`, `memory_claims`, `memory_relationships`, `entities`, `entity_relationships`) carries non-null `org_id` and `workspace_id` and references `workspaces (id, org_id)` with a composite foreign key.
+- **Strict Workspace Isolation:** Edges between rows (claims, entities, chunks) use composite foreign keys that include `workspace_id`, so cross-workspace links are rejected by PostgreSQL. Never add a foreign key that bypasses this.
+- **Surrogate Keys:** Use immutable `uuid` primary keys. Human identifiers (`slug`, `custom_id`) are unique columns, never keys.
+- **Authorship vs. Ownership:** Author columns (`created_by_user_id`, `granted_by`) use `ON DELETE SET NULL`; ownership (workspace → source → ingestion → chunk, source → claim) uses `ON DELETE CASCADE`.
 - **Primary Database Technology:** Use PostgreSQL 16 + `pgvector`. Never introduce SQLite, Neo4j, Qdrant, or MongoDB.
-- **Entity Deduplication:** Entities are deduplicated at the database level via a unique compound index on `(tenant_id, namespace, canonical_name)`. Always use `ON CONFLICT DO NOTHING` on entity insertions.
+- **Entity Deduplication:** Entities are deduplicated by the unique `(workspace_id, normalized_name)` constraint. Compute `normalized_name` with `normalizeEntityName()` and insert with `ON CONFLICT DO NOTHING`.
+- **Typed Values:** Fixed state machines and categories are Postgres enums (`src/schema/enums.ts`). Open-ended LLM labels (`entities.type`, `entity_relationships.predicate`) stay `text`.
 
 ---
 
 ## 2. Vectors & HNSW Indexing
-- The `vectors` table stores 768-dimensional dense vector embeddings (`vector("embedding", { dimensions: 768 })`).
-- Always maintain the HNSW index configured with cosine distance:
+- Embeddings are stored inline as `vector("embedding", { dimensions: EMBEDDING_DIMENSIONS })` (768) on `memory_claims` and `entities`. There is no separate vectors table.
+- HNSW indexes use cosine distance and are partial, so only searchable rows enter the graph:
   ```typescript
-  index("vector_hnsw_idx").using("hnsw", table.embedding.op("vector_cosine_ops"))
+  index("memory_claims_embedding_hnsw_idx")
+    .using("hnsw", table.embedding.op("vector_cosine_ops"))
+    .where(sql`${table.status} = 'active' AND ${table.embedding} IS NOT NULL`)
   ```
+- Similarity queries must repeat the index predicate and order by `embedding <=> $query` directly (no `COALESCE`) so the planner can use the index.
 
 ---
 

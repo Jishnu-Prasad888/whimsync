@@ -11,7 +11,7 @@ For architectural rationale, strategy details, and environment variables, see [R
 # Testing (run from apps/extractor/)
 uv run pytest                                             # Run all pytest test suites
 uv run pytest tests/test_complexity.py                    # Run a single test file
-uv run pytest -k "test_fast"                              # Run tests matching a name pattern
+uv run pytest -k "test_parse_tier"                        # Run tests matching a name pattern
 
 # Linting & Formatting (run from apps/extractor/)
 uv run ruff check .                                       # Lint Python code with Ruff
@@ -30,19 +30,18 @@ uv run ruff format .                                      # Format Python code
 
 ## 3. Queue Contract & TypeScript Interoperability
 - **BullMQ Integration:** Consumes `document-parsing` and produces jobs to `chunking`.
-- **CamelCase Serialization:** All Pydantic job models in `src/schemas/queue_jobs.py` must use `alias_generator=to_camel` and `serialize_by_alias=True` so serialized JSON fields match TypeScript camelCase naming conventions (`ingestionId`, `storageKey`, `tenantId`).
-- **Database Status Tracking:** Use `db_service.py` to update `ingestion_records` status (`parsing` -> `chunking` or `failed`).
+- **CamelCase Serialization:** All Pydantic job models in `src/schemas/queue_jobs.py` must use `alias_generator=to_camel` and `serialize_by_alias=True` so serialized JSON fields match TypeScript camelCase naming conventions (`orgId`, `workspaceId`, `sourceId`, `ingestionId`, `storageKey`). Every job extends `IngestionJobScope`, whose `storage_prefix` is the ingestion's object storage prefix.
+- **Database Status Tracking:** Use `db_service.py` to update the `ingestions` row: `mark_parsing(ingestion_id)` when work starts (clears an earlier attempt's `error_message` and `completed_at`), and `mark_failed(ingestion_id, error_message)` only on the job's final attempt (`is_final_attempt` in `src/utils/job_attempts.py`), so BullMQ retries never leave a stale failure. The worker moves it to `chunking` afterwards.
 
 ---
 
 ## 4. Parsing Pipeline & Memory Management
 1. **Office Document Conversion (`services/office_converter.py`):**
    - Invokes headless LibreOffice (`soffice --headless --convert-to pdf`).
-   - Persists `converted.pdf` to MinIO (`uploads/{tenantId}/{namespace}/{ingestionId}/converted.pdf`).
+   - Persists `converted.pdf` to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/converted.pdf`).
    - Immediately `unlink()` temporary raw office files to minimize disk footprint.
 2. **Strategy Tiers (`src/parsing/strategies/`):**
-   - **`Fast`:** Deterministic PyMuPDF4LLM extraction with inline link injection.
-   - **`Smart`:** Multi-signal complexity analyzer (`complexity.py`). Digital pages use PyMuPDF4LLM; complex, scanned, or vector table pages route to Gemini VLM. Charts in digital pages are enriched via VLM.
+   - **`Balanced`** *(Default)*: Multi-signal complexity analyzer (`complexity.py`) + `router.py` routes each page to `PyMuPDF` (`clean`, `vector-table`, `embedded-images`, `sparse-raster`) or `LlamaParse` (`scanned`, `no-text`, `garbled`, `vector-graphic`, `sparse-vector`, `dense-vector-table`), with full-page Gemini VLM fallback. `PyMuPDF` pages run `write_images=True`, and `image_enricher.py` filters/hashes/compresses written images and describes them in VLM batches before inline replacement. Never send an org or workspace listed in `LLAMAPARSE_DISABLED_SCOPES` to LlamaParse.
    - **`Max`:** Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.
 3. **VLM Concurrency & Rate Limiting (`services/vlm_service.py`):**
    - Governed by `asyncio.Semaphore(settings.VLM_CONCURRENCY)`.

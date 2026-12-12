@@ -1,40 +1,57 @@
-import type { Schema } from "@google/genai";
 import {
   type CandidateClaim,
   type CognitiveExtractionResult,
+  CognitiveExtractionResultJsonSchema,
   CognitiveExtractionResultSchema,
+  type ModelUsage,
+  type PromptVariant,
 } from "@whimsync/core";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import {
   buildCognitiveExtractionPrompt,
-  COGNITIVE_EXTRACTION_SYSTEM_INSTRUCTION,
+  type ExtractionPromptContext,
+  systemInstructionFor,
 } from "../prompts/prompts";
 import { getAiClient } from "./aiClient";
 
-const EXTRACTION_SCHEMA = zodToJsonSchema(
-  CognitiveExtractionResultSchema as any,
-) as Schema;
+export interface ExtractionOptions extends ExtractionPromptContext {
+  model?: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  promptVariant?: PromptVariant;
+  /** Receives the call's token usage. */
+  onUsage?: (usage: ModelUsage) => void;
+}
 
 export async function executeStructuredExtraction(
   episodeText: string,
   candidateClaims: CandidateClaim[],
+  options: ExtractionOptions = {},
 ): Promise<CognitiveExtractionResult> {
   const ai = getAiClient();
+  const model = options.model ?? (process.env.LLM_MODEL as string);
   const promptText = buildCognitiveExtractionPrompt(
     episodeText,
     candidateClaims,
+    options,
   );
 
   const response = await ai.models.generateContent({
-    model: process.env.LLM_MODEL as string,
+    model,
     contents: promptText,
     config: {
-      systemInstruction: COGNITIVE_EXTRACTION_SYSTEM_INSTRUCTION,
+      systemInstruction: systemInstructionFor(options.promptVariant),
       responseMimeType: "application/json",
-      responseSchema: EXTRACTION_SCHEMA,
-      temperature: 0.0,
-      maxOutputTokens: 2048,
+      responseJsonSchema: CognitiveExtractionResultJsonSchema,
+      temperature: options.temperature ?? 0.0,
+      maxOutputTokens: options.maxOutputTokens ?? 32768,
     },
+  });
+
+  options.onUsage?.({
+    model,
+    calls: 1,
+    inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
+    outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
   });
 
   const responseText = response.text;

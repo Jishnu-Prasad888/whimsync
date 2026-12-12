@@ -8,7 +8,10 @@ code. Inside its `with` block it wraps the functions the strategies already call
 - `inject_links_inline`: always the last per-page step, so its result is the page's
   final Markdown (after VLM replacement and link injection);
 - `vlm_service.process_image` and the Gemini client's `generate_content`: one record
-  per VLM request with its page, attempts, tokens and timing.
+  per VLM request with its page, attempts, tokens and timing;
+- `vlm_service._describe_batch` (router v2): one record per batched figure request,
+  with the crop ids and pages it covered;
+- `llamaparse_service.parse_pages` (router v2): which pages LlamaParse returned.
 
 Everything is restored on exit. Only `src.eval_cli` uses this module; the production
 parser consumer never imports it.
@@ -24,6 +27,7 @@ from typing import Any
 
 import pymupdf4llm
 
+from ..services.llamaparse_service import llamaparse_service
 from ..services.vlm_service import vlm_service
 
 # The module that defines the prompts (not the `vlm_service` instance of the same name).
@@ -36,7 +40,11 @@ _PAGE_SCAN_RE = re.compile(r"page_(\d+)\.png$")
 # PyMuPDF4LLM names embedded images `<file>-<page:04d>-<index>.<ext>` (1-based page).
 _EMBEDDED_IMAGE_RE = re.compile(r"-(\d{4})-\d+\.\w+$")
 
-_PROMPTS = {"full_page_scan": "FULL_PAGE_SCAN_PROMPT", "image": "DEFAULT_IMAGE_PROMPT"}
+_PROMPTS = {
+    "full_page_scan": "FULL_PAGE_SCAN_PROMPT",
+    "image": "DEFAULT_IMAGE_PROMPT",
+    "figures": "FIGURE_BATCH_PROMPT",
+}
 
 _current_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "eval_vlm_call", default=None
@@ -95,6 +103,7 @@ class TraceRecorder:
         self.page_markdown: dict[int, str] = {}
         self._inject_input: dict[int, str] = {}
         self._full_page_results: dict[int, str] = {}
+        self.llamaparse_pages: set[int] = set()
         self._unassigned_calls: list[dict] = []
         self.vlm_calls: list[dict] = []
         self.native_extraction_ms = 0.0
@@ -123,6 +132,16 @@ class TraceRecorder:
             vlm_service, "process_image", self._wrap_process_image(vlm_service.process_image)
         )
         self._patch(vlm_service, "_get_client", self._wrap_get_client(vlm_service._get_client))
+        self._patch(
+            vlm_service,
+            "_describe_batch",
+            self._wrap_describe_batch(vlm_service._describe_batch),
+        )
+        self._patch(
+            llamaparse_service,
+            "parse_pages",
+            self._wrap_llamaparse(llamaparse_service.parse_pages),
+        )
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -178,7 +197,7 @@ class TraceRecorder:
                 "page_number": int(match.group(1)) if match else None,
                 "kind": "full_page" if full_page else "embedded_image",
                 "image": name,
-                "model": vlm_service.model,
+                "model": kwargs.get("model") or vlm_service.model,
                 "prompt_version": prompt_versions().get("full_page_scan" if full_page else "image"),
                 "attempts": 0,
                 "retries": 0,
@@ -211,6 +230,53 @@ class TraceRecorder:
 
         return wrapped
 
+    def _wrap_describe_batch(self, original):
+        async def wrapped(batch, *args, **kwargs):
+            call: dict[str, Any] = {
+                "page_number": None,
+                "pages": sorted({c.page_number + 1 for c in batch}),
+                "crop_ids": [c.id for c in batch],
+                "kind": "figures",
+                "image": None,
+                "model": kwargs.get("model") or vlm_service.model,
+                "prompt_version": prompt_versions().get("figures"),
+                "attempts": 0,
+                "retries": 0,
+                "input_tokens": None,
+                "output_tokens": None,
+                "api_ms": 0.0,
+                "duration_ms": None,
+                "ok": False,
+                "chars": 0,
+                "figures": 0,
+                "finish_reason": None,
+                "errors": [],
+            }
+            self.vlm_calls.append(call)
+            token = _current_call.set(call)
+            start = time.perf_counter()
+            try:
+                result = await original(batch, *args, **kwargs)
+            finally:
+                _current_call.reset(token)
+                call["duration_ms"] = round((time.perf_counter() - start) * 1000, 1)
+                call["api_ms"] = round(call["api_ms"], 1)
+                call["retries"] = max(0, call["attempts"] - 1)
+            call["ok"] = bool(result)
+            call["figures"] = len(result)
+            call["chars"] = sum(len(d.description) for d in result.values())
+            return result
+
+        return wrapped
+
+    def _wrap_llamaparse(self, original):
+        async def wrapped(pdf_path, pages, *args, **kwargs):
+            result = await original(pdf_path, pages, *args, **kwargs)
+            self.llamaparse_pages.update(result.pages)
+            return result
+
+        return wrapped
+
     def _wrap_get_client(self, original):
         def wrapped(*args, **kwargs):
             client = original(*args, **kwargs)
@@ -233,8 +299,10 @@ class TraceRecorder:
                         call["attempts"] += 1
                         call["api_ms"] += (time.perf_counter() - start) * 1000
                         tokens_in, tokens_out = _usage(response)
-                        call["input_tokens"] = tokens_in
-                        call["output_tokens"] = tokens_out
+                        if tokens_in is not None:
+                            call["input_tokens"] = (call["input_tokens"] or 0) + tokens_in
+                        if tokens_out is not None:
+                            call["output_tokens"] = (call["output_tokens"] or 0) + tokens_out
                         call["finish_reason"] = _finish_reason(response)
                     return response
 
@@ -251,9 +319,13 @@ class TraceRecorder:
             return "empty"
         if self.complexities.get(index, {}).get("is_empty"):
             return "empty"
+        # Router v2 appends figure blocks after the page text, so match the start.
+        page_input = self._inject_input.get(index, "").strip()
         vlm_md = self._full_page_results.get(index)
-        if vlm_md and self._inject_input.get(index, "").strip() == vlm_md:
+        if vlm_md and page_input.startswith(vlm_md):
             return "vlm"
+        if index in self.llamaparse_pages:
+            return "llamaparse"
         return "native"
 
     def pages(self, total_pages: int) -> list[dict]:
@@ -272,6 +344,7 @@ class TraceRecorder:
                             "is_empty": complexity["is_empty"],
                             "text_coverage": complexity["text_coverage"],
                             "image_coverage": complexity["image_coverage"],
+                            "raster_coverage": complexity["raster_coverage"],
                             "vg_coverage": complexity["vg_coverage"],
                             "text_length": complexity["text_length"],
                         }
@@ -279,9 +352,20 @@ class TraceRecorder:
                         else None
                     ),
                     "route": route,
-                    "parser": {"vlm": "gemini", "native": "pymupdf4llm"}.get(route),
+                    "parser": {
+                        "vlm": "gemini",
+                        "native": "pymupdf4llm",
+                        "llamaparse": "llamaparse",
+                    }.get(route),
                     "vlm_failed": any(c["kind"] == "full_page" and not c["ok"] for c in calls),
                     "embedded_images_enriched": sum(c["kind"] == "embedded_image" for c in calls),
+                    # Router v2: figure crops of this page sent in batched requests.
+                    "figures_sent": sum(
+                        cid.startswith(f"p{index + 1}_")
+                        for c in self.vlm_calls
+                        if c["kind"] == "figures"
+                        for cid in c["crop_ids"]
+                    ),
                     # VLM time for this page; native pages are extracted in one
                     # document-wide pass (see `native_extraction_ms`).
                     "duration_ms": round(sum(c["api_ms"] for c in calls), 1) if calls else None,

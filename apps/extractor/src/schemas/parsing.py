@@ -43,12 +43,24 @@ class FigureDescription(BaseModel):
         description="True for logos, borders, ornaments and other images with no content"
     )
     kind: str = Field(description="One of: photo, diagram, chart, screenshot, table, other")
-    description: str = Field(description="2-5 sentences on what the image shows, for retrieval")
+    description: str = Field(description="2-4 sentences on what the image shows, for retrieval")
     text_in_image: str = Field(
         default="", description="Verbatim labels and captions that are legible; empty if none"
     )
     data: str = Field(
-        default="", description="For charts: axes, series and key values if legible; else empty"
+        default="",
+        description=(
+            "For charts and tables: the legible values as a GitHub-Flavored Markdown table; "
+            "else empty"
+        ),
+    )
+    # Optional so figure JSON cached before this field existed still validates.
+    mermaid: str = Field(
+        default="",
+        description=(
+            "For diagrams with legible nodes and edges: Mermaid source without code fences "
+            "(flowchart, sequenceDiagram, stateDiagram-v2 or erDiagram); else empty"
+        ),
     )
 
 

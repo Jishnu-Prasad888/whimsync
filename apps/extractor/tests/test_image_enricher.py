@@ -6,6 +6,7 @@ from PIL import Image
 from src.parsing.image_enricher import (
     ImageFilterConfig,
     apply_figure_descriptions,
+    format_inline_figure,
     prepare_markdown_images,
 )
 from src.schemas.parsing import FigureDescription
@@ -155,3 +156,98 @@ def test_decorative_and_cost_guarded_images_strip_placeholders(tmp_path):
     )
     assert decorative == 1
     assert updated[0] == "Keep\n\nEnd"
+
+
+def _structured(**fields) -> FigureDescription:
+    return FigureDescription(
+        id="p1_img1", decorative=False, description="Summary.", **{"kind": "diagram", **fields}
+    )
+
+
+def _assert_no_structure_in_blockquotes(md: str) -> None:
+    for line in md.splitlines():
+        if line.startswith(">"):
+            body = line.lstrip("> ")
+            assert not body.startswith(("```", "~~~", "|")), line
+
+
+def test_diagram_mermaid_is_a_top_level_fence_below_the_summary():
+    desc = _structured(
+        text_in_image="Upload\nParse",
+        mermaid='flowchart TD\n    A["Upload (PDF)"] --> B["Parse"]',
+    )
+
+    md = format_inline_figure(desc)
+
+    assert md == (
+        "\n\n> **[Figure (diagram)]**: Summary.\n"
+        "> Text in image: Upload\n"
+        "> Parse\n\n"
+        '```mermaid\nflowchart TD\n    A["Upload (PDF)"] --> B["Parse"]\n```\n\n'
+    )
+    _assert_no_structure_in_blockquotes(md)
+
+
+def test_mermaid_wrapped_in_fences_by_the_model_is_not_double_fenced():
+    md = format_inline_figure(
+        _structured(mermaid='```mermaid\nsequenceDiagram\n    A->>B: "hi"\n```')
+    )
+
+    assert md.count("```") == 2
+    assert '```mermaid\nsequenceDiagram\n    A->>B: "hi"\n```' in md
+
+
+def test_unsupported_or_empty_mermaid_is_dropped():
+    assert "```" not in format_inline_figure(_structured(mermaid="A --> B"))
+    assert "```" not in format_inline_figure(_structured(mermaid="   "))
+
+
+def test_chart_data_table_is_a_top_level_gfm_table():
+    table = "| Quarter | Revenue |\n| --- | ---: |\n| Q1 | 100 |\n| Q2 | [illegible] |"
+    desc = _structured(kind="chart", data=f"```markdown\n{table}\n```")
+
+    md = format_inline_figure(desc)
+
+    assert md == f"\n\n> **[Figure (chart)]**: Summary.\n\n{table}\n\n"
+    _assert_no_structure_in_blockquotes(md)
+
+
+def test_table_with_notes_keeps_rows_in_their_own_block():
+    data = "Values in USD\n| A | B |\n|---|---|\n| 1 | 2 |\nSource: annual report"
+
+    md = format_inline_figure(_structured(kind="table", data=data))
+
+    assert "Values in USD\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSource: annual report" in md
+    _assert_no_structure_in_blockquotes(md)
+
+
+def test_plain_text_data_from_old_cache_stays_in_the_blockquote():
+    md = format_inline_figure(_structured(kind="chart", data="Series A"))
+
+    assert md == "\n\n> **[Figure (chart)]**: Summary.\n> Data: Series A\n\n"
+
+
+def test_structured_figure_survives_inline_replacement(tmp_path):
+    real = tmp_path / "flow.png"
+    _write_png(real, 300, 200)
+    digital = {0: f"Intro\n\n![]({real})\n\nOutro"}
+    prepared = prepare_markdown_images(digital, tmp_path, total_pages=1, config=CFG)
+    desc = _structured(mermaid='flowchart LR\n    A["x"] --> B["y"]')
+
+    updated, _ = apply_figure_descriptions(digital, prepared, {"p1_img1": desc})
+
+    assert updated[0] == (
+        "Intro\n\n> **[Figure (diagram)]**: Summary.\n\n"
+        '```mermaid\nflowchart LR\n    A["x"] --> B["y"]\n```\n\nOutro'
+    )
+
+
+def test_format_inline_figure_keeps_mermaid_with_frontmatter_and_directives():
+    for source in (
+        "---\ntitle: Flow\n---\nflowchart TD\nA-->B",
+        "%%{init: {'theme': 'dark'}}%%\nflowchart TD\nA-->B",
+    ):
+        desc = FigureDescription(
+            id="f", decorative=False, kind="diagram", description="d", mermaid=source
+        )
+        assert f"```mermaid\n{source}\n```" in format_inline_figure(desc)

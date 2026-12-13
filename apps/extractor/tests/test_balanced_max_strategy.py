@@ -242,3 +242,34 @@ async def test_max_routes_vector_chart_page_to_vlm(tmp_path, work_dir, monkeypat
     assert "VLM-EXTRACTED-PAGE-1" in result.markdown
     # The text page stays digital.
     assert "agentic memory infrastructure" in result.markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", [BalancedParsingStrategy, MaxParsingStrategy])
+async def test_digital_pages_never_leak_picture_text_markers(
+    strategy, tmp_path, work_dir, monkeypatch
+):
+    """Bug guard: picture text stays, its PyMuPDF4LLM markers do not, when no VLM runs."""
+    import pymupdf4llm
+
+    monkeypatch.setattr(VLMService, "is_available", lambda self: False)
+    real_to_markdown = pymupdf4llm.to_markdown
+
+    def _with_picture_text(*args, **kwargs):
+        chunks = real_to_markdown(*args, **kwargs)
+        for c in chunks:
+            c["text"] += (
+                "\n\n<!-- Start of picture text -->\nAxis label<br><!-- End of picture text -->\n"
+            )
+        return chunks
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", _with_picture_text)
+
+    pdf_path = _make_chart_pdf(tmp_path)
+    doc = pymupdf.open(str(pdf_path))
+    result = await strategy().parse(doc, pdf_path, work_dir)
+    doc.close()
+
+    assert "Axis label" in result.markdown
+    assert "picture text" not in result.markdown
+    assert "<br>" not in result.markdown

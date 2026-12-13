@@ -152,7 +152,7 @@ uploads/{orgId}/{workspaceId}/{ingestionId}/
 - **Tier-Based Layout Parsing:**
   - `Balanced` *(Default)*: Per-page routing (`complexity.py`, `router.py`).
     - Text: `clean`, `vector-table`, `embedded-images`, and `sparse-raster` pages run **PyMuPDF4LLM** (`write_images=True`); `scanned`, `no-text`, `garbled`, `vector-graphic`, `sparse-vector`, and `dense-vector-table` pages use **LlamaParse** (`cost_effective` tier, only routed pages billed via `target_pages`).
-    - Images: `pymupdf4llm` writes embedded/rasterized figures on `PyMuPDF` pages; `image_enricher.py` filters tiny icons/dividers/repeating furniture, deduplicates by pixel hash, compresses to JPEG, and describes unique images in batches via Gemini (`VLM_BALANCED_MODEL`) to replace placeholders inline.
+    - Images: `pymupdf4llm` writes embedded/rasterized figures on `PyMuPDF` pages; `image_enricher.py` filters tiny icons/dividers/repeating furniture, deduplicates by pixel hash, compresses to JPEG, and describes unique images in batches via Gemini (`VLM_BALANCED_MODEL`) to replace each image and its picture text inline. Images without a description keep their picture text as plain text.
     - Fallbacks: LlamaParse unavailable, opted out, or failing for a page -> full-page Gemini VLM (`VLM_BALANCED_MODEL`) -> PyMuPDF4LLM.
     - Cost guards: `PARSE_MAX_PAID_PAGES`, `PARSE_MAX_IMAGES`.
   - `Max`: Vision-dominant layout parsing routing non-trivial pages to Gemini VLM.

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
+import { MAX_UPLOAD_BODY_BYTES } from "./config/constants";
 import { allowedOrigins } from "./config/cors";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { memoryRoutes } from "./routes/memoryRoutes";
@@ -34,5 +35,8 @@ export { app };
 
 export default {
   port: Number(process.env.PORT) || 3001,
+  // Bun rejects bodies over 128 MB by default, below the upload limit. The small
+  // margin leaves the 413 to `bodyLimit`, which answers in the error envelope.
+  maxRequestBodySize: MAX_UPLOAD_BODY_BYTES + 1024 * 1024,
   fetch: app.fetch,
 };

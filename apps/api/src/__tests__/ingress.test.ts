@@ -9,7 +9,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { app } from "../index";
+import { MAX_FILE_SIZE_BYTES, MAX_FILES_PER_REQUEST } from "@whimsync/core";
+import server, { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { storageService } from "../services/storageService";
 import { tenantService } from "../services/tenantService";
@@ -87,5 +88,60 @@ describe("error envelope", () => {
     });
     const error = await expectError(res, 404, "NOT_FOUND");
     expect(error.message).toBe("Organization not found");
+  });
+});
+
+describe("body limits", () => {
+  test("a text body over the limit is a 413", async () => {
+    const res = await postText({ text: "a".repeat(2 * 1024 * 1024) });
+    await expectError(res, 413, "PAYLOAD_TOO_LARGE");
+  });
+
+  test("the longest text passes even when fully escaped", async () => {
+    const escaped = "\\u00e9".repeat(50_000);
+    const res = await postText(`{"text":"${escaped}"}`);
+    expect(res.status).toBe(202);
+  });
+
+  test("the largest documented upload passes, and Bun lets it through", async () => {
+    const bytes = new Uint8Array(MAX_FILE_SIZE_BYTES).fill(97);
+    const files = Array.from({ length: MAX_FILES_PER_REQUEST }, (_, i) => {
+      const content = bytes.slice();
+      content[0] = 98 + i; // distinct hashes
+      return new File([content], `file-${i}.txt`);
+    });
+    const form = new FormData();
+    for (const file of files) form.append("file", file);
+    const request = new Request("http://test/v1/memories/upload", {
+      method: "POST",
+      headers: authHeaders,
+      body: form,
+    });
+    const body = await request.arrayBuffer();
+    expect(body.byteLength).toBeLessThan(server.maxRequestBodySize);
+
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "content-type": request.headers.get("content-type") ?? "",
+        "content-length": String(body.byteLength),
+      },
+      body,
+    });
+    expect(res.status).toBe(202);
+  }, 30_000);
+
+  test("an upload over the limit is a 413", async () => {
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "content-type": "multipart/form-data; boundary=x",
+        "content-length": String(200 * 1024 * 1024),
+      },
+      body: "x",
+    });
+    await expectError(res, 413, "PAYLOAD_TOO_LARGE");
   });
 });

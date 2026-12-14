@@ -65,18 +65,13 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 logger.info(f"[MaxTier] Page {i + 1} -> EMPTY (skip) ({signals})")
                 continue
 
-            # 2. Purely digital text: no raster images, no garbling, no table grid,
-            #    no vector chart/diagram, no textless visual page, and a real text
+            # 2. Purely digital text: no complexity reason at all (so a reason added
+            #    later goes to the VLM by default), no raster images, and a real text
             #    layer. Benign vector decorations (underlines, borders, highlight
-            #    boxes) do NOT force a VLM call anymore.
+            #    boxes) raise no reason and do not force a VLM call.
             is_pure_digital = (
-                c.raster_coverage == 0
-                and not c.is_garbled
-                and "vector-table" not in c.reasons
-                and "vector-graphic" not in c.reasons
-                and "no-text" not in c.reasons
-                and "sparse-vector" not in c.reasons
-                and "sparse-raster" not in c.reasons
+                not c.reasons
+                and c.raster_coverage == 0
                 and c.text_length > 50
                 and c.text_coverage > 0.10
             )

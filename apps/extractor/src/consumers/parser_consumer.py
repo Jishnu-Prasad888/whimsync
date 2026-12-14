@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,8 @@ async def _parse_and_hand_off(data: DocumentParsingJobData) -> None:
         )
 
         markdown_key = f"{data.storage_prefix}/document.md"
-        storage_service.upload_bytes(
+        await asyncio.to_thread(
+            storage_service.upload_bytes,
             data=parsed_doc.markdown.encode("utf-8"),
             storage_key=markdown_key,
             content_type="text/markdown; charset=utf-8",
@@ -111,17 +113,23 @@ async def _fetch_pdf(data: DocumentParsingJobData, temp_dir: Path) -> tuple[Path
     if ext not in OFFICE_EXTENSIONS | PDF_EXTENSIONS:
         raise ValueError(f"Unsupported binary document extension: '{ext}'")
 
+    # Blocking I/O runs in threads: a blocked event loop cannot renew job locks, and
+    # BullMQ would hand the jobs to another worker.
     raw_file = temp_dir / f"raw{ext}"
-    storage_service.download_file(data.storage_key, raw_file)
+    await asyncio.to_thread(storage_service.download_file, data.storage_key, raw_file)
     if ext in PDF_EXTENSIONS:
         return raw_file, None
 
-    pdf_path = office_converter.convert_to_pdf(raw_file, out_dir=temp_dir / "converted")
+    pdf_path = await asyncio.to_thread(
+        office_converter.convert_to_pdf, raw_file, out_dir=temp_dir / "converted"
+    )
     # Immediately delete raw office document to minimize disk footprint
     raw_file.unlink(missing_ok=True)
 
     converted_pdf_key = f"{data.storage_prefix}/converted.pdf"
-    storage_service.upload_file(pdf_path, converted_pdf_key, content_type="application/pdf")
+    await asyncio.to_thread(
+        storage_service.upload_file, pdf_path, converted_pdf_key, content_type="application/pdf"
+    )
     return pdf_path, converted_pdf_key
 
 

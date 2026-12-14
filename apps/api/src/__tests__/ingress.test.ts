@@ -10,6 +10,8 @@ import {
   test,
 } from "bun:test";
 import { MAX_FILE_SIZE_BYTES, MAX_FILES_PER_REQUEST } from "@whimsync/core";
+import { db, schema } from "@whimsync/db";
+import { eq } from "drizzle-orm";
 import server, { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { storageService } from "../services/storageService";
@@ -51,6 +53,14 @@ async function expectError(res: Response, status: number, code: string) {
   expect(json.success).toBe(false);
   expect(json.error.code).toBe(code);
   return json.error;
+}
+
+async function getIngestion(id: string) {
+  const [row] = await db
+    .select()
+    .from(schema.ingestions)
+    .where(eq(schema.ingestions.id, id));
+  return row;
 }
 
 beforeAll(async () => {
@@ -178,5 +188,28 @@ describe("NUL characters", () => {
   test("an escaped backslash sequence is ordinary text", async () => {
     const res = await postText({ text: "ok", metadata: { key: "\\u0000" } });
     expect(res.status).toBe(202);
+  });
+});
+
+describe("workspace selection", () => {
+  test("the body's workspace is used for every JSON content type", async () => {
+    const [workspace] = await db
+      .insert(schema.workspaces)
+      .values({ orgId, slug: "research", name: "Research" })
+      .returning();
+
+    for (const contentType of [
+      "application/json; charset=utf-8",
+      "application/vnd.api+json",
+    ]) {
+      const res = await postText(
+        { text: "Scoped memory.", workspace: "research" },
+        contentType,
+      );
+      expect(res.status).toBe(202);
+      const { data } = (await res.json()) as Json;
+      const row = await getIngestion(data.ingestionId);
+      expect(row.workspaceId).toBe(workspace.id);
+    }
   });
 });

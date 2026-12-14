@@ -3,6 +3,9 @@ import { CHUNK_SIZE, MAX_TOTAL_BYTES } from "@whimsync/core";
 // Plain text at or under one chunk skips the chunking engine.
 export const FAST_PATH_CHAR_LIMIT = CHUNK_SIZE;
 
+// How long a request waits for the queue's Redis connection before it fails.
+export const QUEUE_READY_TIMEOUT_MS = 2000;
+
 // Body of a text ingestion: 50,000 characters, JSON-escaped, plus metadata.
 export const MAX_JSON_BODY_BYTES = 1024 * 1024;
 

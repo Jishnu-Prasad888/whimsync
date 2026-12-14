@@ -77,6 +77,19 @@ describe("error envelope", () => {
     await expectError(await postText("{bad"), 400, "VALIDATION_ERROR");
   });
 
+  test("an oversized upload is a 413", async () => {
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "multipart/form-data; boundary=x",
+        "Content-Length": String(200 * 1024 * 1024),
+      },
+      body: "x",
+    });
+    await expectError(res, 413, "PAYLOAD_TOO_LARGE");
+  });
+
   test("an unknown route is a 404 in the envelope", async () => {
     await expectError(await app.request("/v1/nope"), 404, "NOT_FOUND");
   });

@@ -1,7 +1,16 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
+
+# Retry and retention settings of every pipeline job. Mirrors PIPELINE_JOB_OPTIONS in
+# packages/core/src/queue/constants.ts; tests/test_queue_contract.py compares them.
+PIPELINE_JOB_OPTIONS: dict[str, Any] = {
+    "attempts": 3,
+    "backoff": {"type": "exponential", "delay": 2000},
+    "removeOnComplete": {"age": 86400, "count": 1000},
+    "removeOnFail": {"age": 604800},
+}
 
 
 class BaseQueueJob(BaseModel):

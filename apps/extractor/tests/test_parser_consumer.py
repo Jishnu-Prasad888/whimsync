@@ -5,16 +5,17 @@ import pytest
 from src.config import settings
 from src.consumers import parser_consumer
 from src.schemas.parsing import ParsedDocument, ParseTier
+from src.schemas.queue_jobs import PIPELINE_JOB_OPTIONS
 
 
 class FakeQueue:
-    added: list[tuple[str, dict]] = []
+    added: list[tuple[str, dict, dict]] = []
 
     def __init__(self, *_args, **_kwargs):
         pass
 
-    async def add(self, name, data):
-        FakeQueue.added.append((name, data))
+    async def add(self, name, data, opts=None):
+        FakeQueue.added.append((name, data, opts or {}))
 
     async def close(self):
         pass
@@ -24,7 +25,16 @@ class FakeQueue:
 def env(monkeypatch):
     """Consumer with storage, DB, queue and parsing engine replaced by fakes."""
     state = SimpleNamespace(
-        options=None, metadata_writes=[], statuses=[], metadata_error=None, error_message=None
+        options=None,
+        metadata_writes=[],
+        statuses=[],
+        metadata_error=None,
+        error_message=None,
+        exists_before=True,
+        exists_after=True,
+        markdown="# Parsed",
+        metadata={"strategy": "router_v2", "cost_guard_degraded_pages": [3]},
+        uploads=[],
     )
     FakeQueue.added = []
 
@@ -33,24 +43,29 @@ def env(monkeypatch):
         dest.write_bytes(b"%PDF-1.7")
         return dest
 
+    def upload_bytes(data, storage_key, content_type=None):
+        state.uploads.append(storage_key)
+        return storage_key
+
     async def parse(pdf_path, work_dir, tier, options=None):
         state.options = options
         return ParsedDocument(
-            markdown="# Parsed",
+            markdown=state.markdown,
             total_pages=1,
             tier_used=ParseTier.BALANCED,
-            metadata={"strategy": "router_v2", "cost_guard_degraded_pages": [3]},
+            metadata=state.metadata,
         )
 
     async def mark_parsing(ingestion_id):
         state.statuses.append("parsing")
+        return state.exists_before
 
     async def mark_failed(ingestion_id, error_message):
         state.statuses.append("failed")
         state.error_message = error_message
 
     async def update_parsing_complete(**_kwargs):
-        pass
+        return state.exists_after
 
     async def update_parse_metadata(ingestion_id, metadata):
         if state.metadata_error:
@@ -58,7 +73,7 @@ def env(monkeypatch):
         state.metadata_writes.append((ingestion_id, metadata))
 
     monkeypatch.setattr(parser_consumer.storage_service, "download_file", download_file)
-    monkeypatch.setattr(parser_consumer.storage_service, "upload_bytes", lambda *a, **k: "key")
+    monkeypatch.setattr(parser_consumer.storage_service, "upload_bytes", upload_bytes)
     monkeypatch.setattr(parser_consumer.parsing_engine, "parse", parse)
     monkeypatch.setattr(parser_consumer.db_service, "mark_parsing", mark_parsing)
     monkeypatch.setattr(parser_consumer.db_service, "mark_failed", mark_failed)
@@ -153,3 +168,9 @@ async def test_retried_failure_leaves_the_ingestion_in_flight(env, monkeypatch):
 
     assert env.statuses[-1] == "failed"
     assert env.error_message == "temporary outage"
+
+
+async def test_handoff_uses_the_shared_retry_settings(env):
+    await parser_consumer.process_parsing_job(_job())
+
+    assert FakeQueue.added[0][2] == PIPELINE_JOB_OPTIONS

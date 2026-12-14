@@ -31,6 +31,7 @@ uv run ruff format .                                      # Format Python code
 ## 3. Queue Contract & TypeScript Interoperability
 - **BullMQ Integration:** Consumes `document-parsing` and produces jobs to `chunking`.
 - **CamelCase Serialization:** All Pydantic job models in `src/schemas/queue_jobs.py` must use `alias_generator=to_camel` and `serialize_by_alias=True` so serialized JSON fields match TypeScript camelCase naming conventions (`orgId`, `workspaceId`, `sourceId`, `ingestionId`, `storageKey`). Every job extends `IngestionJobScope`, whose `storage_prefix` is the ingestion's object storage prefix.
+- **Job Options:** Enqueue with `PIPELINE_JOB_OPTIONS`, which mirrors `packages/core/src/queue/constants.ts`. `tests/test_queue_contract.py` compares the job fields, options and queue names with the TypeScript source.
 - **Database Status Tracking:** Use `db_service.py` to update the `ingestions` row: `mark_parsing(ingestion_id)` when work starts (clears an earlier attempt's `error_message` and `completed_at`), and `mark_failed(ingestion_id, error_message)` only on the job's final attempt (`is_final_attempt` in `src/utils/job_attempts.py`), so BullMQ retries never leave a stale failure. The worker moves it to `chunking` afterwards.
 
 ---

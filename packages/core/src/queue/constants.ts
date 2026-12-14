@@ -5,6 +5,17 @@ export const CONSOLIDATION_QUEUE = "consolidation";
 export const CITATION_BBOX_QUEUE = "citation-bbox";
 export const STORAGE_SWEEP_QUEUE = "storage-sweep";
 
+/**
+ * Retry and retention settings of every pipeline job, whichever service enqueues
+ * it. apps/extractor mirrors them in `src/schemas/queue_jobs.py`.
+ */
+export const PIPELINE_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: { type: "exponential", delay: 2000 },
+  removeOnComplete: { age: 86400, count: 1000 },
+  removeOnFail: { age: 604800 },
+};
+
 export const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
 export const MAX_FILES_PER_REQUEST = 10;
 export const MAX_TOTAL_BYTES = MAX_FILES_PER_REQUEST * MAX_FILE_SIZE_BYTES; // 150 MB

@@ -52,7 +52,7 @@ export class OrgController {
     }
     const org = await tenantService.getOrgById(user.id, id);
     if (!org) {
-      throw new NotFoundError("Organization not found or access denied");
+      throw new NotFoundError("Organization");
     }
     return c.json(org, 200);
   }

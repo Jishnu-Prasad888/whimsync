@@ -52,6 +52,7 @@ Place code strictly in its designated directory to maintain clean separation of 
   - `throw new NotFoundError(resource)` -> `404 NOT_FOUND`
   - `throw new ValidationError(message, details)` -> `400 VALIDATION_ERROR`
   - `throw new ConflictError(message)` -> `409 CONFLICT`
+- Strings stored in Postgres must not contain NUL: build their schemas from `schemas/text.ts`.
 - Postgres errors are mapped by SQLSTATE in `lib/pgErrorMap.ts`; read the code with `getPgErrorCode(err)`, because Drizzle wraps driver errors and puts the code on `err.cause`.
 - The global error handler (`middleware/errorHandler.ts`) intercepts exceptions and wraps them in `{ success: false, error: { code, message, details? } }`.
 

@@ -34,6 +34,17 @@ function postText(body: unknown, contentType = "application/json") {
   });
 }
 
+function upload(files: File[], fields: Record<string, string> = {}) {
+  const form = new FormData();
+  for (const file of files) form.append("file", file);
+  for (const [key, value] of Object.entries(fields)) form.append(key, value);
+  return app.request("/v1/memories/upload", {
+    method: "POST",
+    headers: authHeaders,
+    body: form,
+  });
+}
+
 async function expectError(res: Response, status: number, code: string) {
   expect(res.status).toBe(status);
   const json = (await res.json()) as Json;
@@ -143,5 +154,29 @@ describe("body limits", () => {
       body: "x",
     });
     await expectError(res, 413, "PAYLOAD_TOO_LARGE");
+  });
+});
+
+describe("NUL characters", () => {
+  test("are a 400 in every stored field", async () => {
+    for (const body of [
+      { text: "a\0b" },
+      { text: "ok", title: "a\0b" },
+      { text: "ok", customId: "a\0b" },
+      { text: "ok", metadata: { key: "\0" } },
+      { text: "ok", metadata: { "\0": 1 } },
+      { text: "ok", metadata: { nested: [{ deep: "a\0" }] } },
+    ]) {
+      await expectError(await postText(body), 400, "VALIDATION_ERROR");
+    }
+    const res = await upload([new File(["x"], "x.txt")], {
+      metadata: JSON.stringify({ key: "\0" }),
+    });
+    await expectError(res, 400, "VALIDATION_ERROR");
+  });
+
+  test("an escaped backslash sequence is ordinary text", async () => {
+    const res = await postText({ text: "ok", metadata: { key: "\\u0000" } });
+    expect(res.status).toBe(202);
   });
 });

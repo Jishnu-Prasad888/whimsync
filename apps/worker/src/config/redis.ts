@@ -10,7 +10,9 @@ if (!redisUrl) {
 
 export const redisOptions: RedisOptions = {
   maxRetriesPerRequest: null, // Required by BullMQ workers
-  lazyConnect: true, // Connect only when commands are issued or worker starts
+  // No `lazyConnect`: BullMQ would then call `connect()` itself and keep the
+  // rejection if Redis is down at boot, so workers would stay alive without ever
+  // taking a job. Without it ioredis reconnects in the background.
 };
 
 export const redisConnection = new Redis(redisUrl, redisOptions);

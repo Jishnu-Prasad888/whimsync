@@ -17,9 +17,10 @@ import asyncio
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from ..config import settings
 from ..utils.logger import get_logger
@@ -34,6 +35,60 @@ _MAX_BACKOFF_SECONDS = 60.0
 
 class LlamaParseError(Exception):
     """A LlamaParse call or job that did not produce a result."""
+
+
+# ---- Responses: only the fields used here, everything else is ignored -----------
+
+
+class _File(BaseModel):
+    id: str | None = None
+
+
+class _Job(BaseModel):
+    id: str | None = None
+    status: str | None = None
+    error_message: str | None = None
+
+
+class _CreatedJob(BaseModel):
+    id: str | None = None
+    job: _Job | None = None
+
+
+class _JobStatus(BaseModel):
+    job: _Job | None = None
+
+
+class _Page(BaseModel):
+    page_number: int
+    success: bool | None = None
+    markdown: str | None = None
+
+
+class _Markdown(BaseModel):
+    # Validated one by one in `_parsed_pages`, so a bad page does not discard the others
+    pages: list[Any] | None = None
+
+
+class _JobResult(BaseModel):
+    markdown: _Markdown | None = None
+
+
+_Response = TypeVar("_Response", bound=BaseModel)
+
+
+def _parsed_pages(result: _JobResult) -> dict[int, str]:
+    """0-indexed page -> Markdown, without pages that failed or are malformed."""
+    out: dict[int, str] = {}
+    for raw in (result.markdown.pages if result.markdown else None) or []:
+        try:
+            page = _Page.model_validate(raw)
+        except ValidationError as e:
+            logger.warning(f"Ignoring a malformed LlamaParse page ({e.error_count()} errors)")
+            continue
+        if page.success is not False:
+            out[page.page_number - 1] = page.markdown or ""
+    return out
 
 
 @dataclass
@@ -123,7 +178,14 @@ class LlamaParseService:
 
     # ---- HTTP -----------------------------------------------------------------
 
-    async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs) -> Any:
+    async def _request(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        response_model: type[_Response],
+        **kwargs,
+    ) -> _Response:
         for attempt in range(self.max_retries + 1):
             try:
                 resp = await client.request(method, url, **kwargs)
@@ -147,27 +209,24 @@ class LlamaParseService:
             if resp.status_code >= 400:
                 raise LlamaParseError(f"{method} {url}: HTTP {resp.status_code} {resp.text[:300]}")
             try:
-                body = resp.json()
-            except ValueError as e:
-                raise LlamaParseError(f"{method} {url}: response is not JSON") from e
-            if not isinstance(body, dict):
-                raise LlamaParseError(f"{method} {url}: unexpected response body")
-            return body
+                return response_model.model_validate_json(resp.content)
+            except ValidationError as e:
+                raise LlamaParseError(f"{method} {url}: unexpected response body") from e
         raise LlamaParseError(f"{method} {url}: retries exhausted")
 
     async def _upload(self, client: httpx.AsyncClient, pdf_path: Path) -> str:
         with pdf_path.open("rb") as fh:
-            body = await self._request(
+            uploaded = await self._request(
                 client,
                 "POST",
                 "/api/v1/beta/files",
+                _File,
                 data={"purpose": "parse"},
                 files={"file": (pdf_path.name, fh.read(), "application/pdf")},
             )
-        file_id = body.get("id")
-        if not file_id:
+        if not uploaded.id:
             raise LlamaParseError(f"Upload of {pdf_path.name} returned no file id")
-        return file_id
+        return uploaded.id
 
     async def _run_job(
         self, client: httpx.AsyncClient, file_id: str, pages: list[int]
@@ -181,17 +240,17 @@ class LlamaParseService:
             "output_options": {"markdown": {"tables": {"output_tables_as_markdown": True}}},
         }
         async with self._jobs_semaphore():
-            created = await self._request(client, "POST", "/api/v2/parse", json=config)
-            job_id = created.get("id") or (created.get("job") or {}).get("id")
+            created = await self._request(client, "POST", "/api/v2/parse", _CreatedJob, json=config)
+            job_id = created.id or (created.job.id if created.job else None)
             if not job_id:
                 raise LlamaParseError("Parse job creation returned no job id")
 
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self.job_timeout_seconds
             while True:
-                status_body = await self._request(client, "GET", f"/api/v2/parse/{job_id}")
-                job = status_body.get("job") or {}
-                status = str(job.get("status", "")).upper()
+                polled = await self._request(client, "GET", f"/api/v2/parse/{job_id}", _JobStatus)
+                job = polled.job or _Job()
+                status = (job.status or "").upper()
                 if status in _TERMINAL:
                     break
                 if loop.time() > deadline:
@@ -201,22 +260,18 @@ class LlamaParseService:
                 await asyncio.sleep(self.poll_seconds)
 
             if status != "COMPLETED":
-                raise LlamaParseError(f"Job {job_id} {status}: {job.get('error_message')}")
+                raise LlamaParseError(f"Job {job_id} {status}: {job.error_message}")
 
             result = await self._request(
-                client, "GET", f"/api/v2/parse/{job_id}", params={"expand": "markdown"}
+                client,
+                "GET",
+                f"/api/v2/parse/{job_id}",
+                _JobResult,
+                params={"expand": "markdown"},
             )
 
         wanted = set(pages)
-        out: dict[int, str] = {}
-        for page in (result.get("markdown") or {}).get("pages") or []:
-            number = page.get("page_number")
-            if not isinstance(number, int) or page.get("success") is False:
-                continue
-            idx = number - 1
-            if idx in wanted:
-                out[idx] = page.get("markdown") or ""
-        return out
+        return {i: text for i, text in _parsed_pages(result).items() if i in wanted}
 
     async def _parse_chunk(
         self, client: httpx.AsyncClient, file_id: str, chunk: list[int], result: LlamaParseResult

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { calculateChunkOffsets } from "../chunking";
+import { calculateChunkOffsets } from "../chunking/offsets/offsetCalculator";
 
 const spans = (chunks: ReturnType<typeof calculateChunkOffsets>) =>
   chunks.map((c) => [
@@ -44,10 +44,59 @@ describe("calculateChunkOffsets", () => {
     expect(last.offsetsApproximate).toBe(false);
     expect(middle.offsetsApproximate).toBe(true);
     expect(middle.chunkStartOffset).toBe(first.chunkEndOffset);
-    expect(middle.chunkEndOffset).toBeLessThanOrEqual(source.length);
+    expect(middle.chunkEndOffset).toBe(last.chunkStartOffset);
     // Start offsets never decrease
     const starts = result.map((c) => c.chunkStartOffset as number);
     expect(starts).toEqual([...starts].sort((a, b) => a - b));
+  });
+
+  test("consecutive unlocated chunks stay inside the gap before located text", () => {
+    const source = "First. Last.";
+    expect(
+      spans(
+        calculateChunkOffsets(source, [
+          { text: "First." },
+          { text: "A long synthesized summary." },
+          { text: "Another synthesized summary." },
+          { text: "Last." },
+        ]),
+      ),
+    ).toEqual([
+      [0, 6, false],
+      [6, 7, true],
+      [7, 7, true],
+      [7, 12, false],
+    ]);
+  });
+
+  test("prefix estimates count the source's CRLF and LF line endings", () => {
+    const prefix = "A sufficiently long alphabetic line";
+    expect(prefix).toHaveLength(35);
+    const firstChunk = `${prefix}\nrewritten`;
+    const secondPrefix = "Another sufficiently long prefix!!!";
+    expect(secondPrefix).toHaveLength(35);
+    const secondChunk = `${secondPrefix}\nshort`;
+    const firstSource = `${prefix}\r\noriginal!`;
+    const secondSource = `${secondPrefix}\nother`;
+    const source = `${firstSource}\n${secondSource}\nTail.`;
+
+    expect(
+      spans(
+        calculateChunkOffsets(source, [
+          { text: firstChunk },
+          { text: secondChunk },
+          { text: "Tail." },
+        ]),
+      ),
+    ).toEqual([
+      [0, firstSource.length, true],
+      [
+        firstSource.length + 1,
+        firstSource.length + 1 + secondSource.length,
+        true,
+      ],
+      [source.length - 5, source.length, false],
+    ]);
   });
 
   test("an unlocated final chunk is clamped to the document length", () => {

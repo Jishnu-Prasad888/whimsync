@@ -60,7 +60,7 @@ Place code strictly in its designated directory to maintain clean separation of 
 
 ## 5. Middleware & Security Guards
 Every authenticated route must apply the proper guard chain:
-1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`).
+1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`), which are accepted only when `NODE_ENV` is `test` or `development`.
 2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and its default workspace (`findOrProvisionUser`).
 3. `tenantGuard()`: Strictly validates the `x-tenant-id` header (must be a UUID, else 400) against user memberships. Sets `orgId` and `orgRole` in context.
 4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace; a present but malformed or empty slug is a 400, validated with `WorkspaceSelectorSchema` from `schemas/workspace.ts`), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.

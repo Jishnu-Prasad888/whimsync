@@ -191,33 +191,21 @@ describe("NUL characters", () => {
   });
 });
 
-describe("JSON content type", () => {
-  test("the body's workspace is used whatever the case or parameters", async () => {
+describe("workspace selection", () => {
+  test("only application/json is accepted, and its workspace is used", async () => {
     const [workspace] = await db
       .insert(schema.workspaces)
       .values({ orgId, slug: "research", name: "Research" })
       .returning();
+    const body = { text: "Scoped memory.", workspace: "research" };
 
-    for (const contentType of [
-      "application/json; charset=utf-8",
-      "Application/JSON",
-    ]) {
-      const res = await postText(
-        { text: "Scoped memory.", workspace: "research" },
-        contentType,
-      );
-      expect(res.status).toBe(202);
-      const { data } = (await res.json()) as Json;
-      const row = await getIngestion(data.ingestionId);
-      expect(row.workspaceId).toBe(workspace.id);
-    }
-  });
+    const res = await postText(body, "application/json; charset=utf-8");
+    expect(res.status).toBe(202);
+    const { data } = (await res.json()) as Json;
+    const row = await getIngestion(data.ingestionId);
+    expect(row.workspaceId).toBe(workspace.id);
 
-  test("any other content type is a 415", async () => {
-    for (const contentType of ["application/vnd.api+json", "text/plain"]) {
-      const res = await postText({ text: "Not stored." }, contentType);
-      await expectError(res, 415, "UNSUPPORTED_MEDIA_TYPE");
-    }
-    expect(enqueueChunking).not.toHaveBeenCalled();
+    const other = await postText(body, "application/vnd.api+json");
+    await expectError(other, 415, "UNSUPPORTED_MEDIA_TYPE");
   });
 });

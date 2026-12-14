@@ -8,7 +8,6 @@ import {
   UnauthorizedError,
   ValidationError,
 } from "../lib/errors";
-import { getMimeType } from "../lib/validate";
 import { WorkspaceSelectorSchema } from "../schemas/workspace";
 import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
@@ -106,13 +105,13 @@ async function readWorkspaceField(
     return undefined;
   }
 
-  const mimeType = getMimeType(c);
+  const contentType = c.req.header("content-type") ?? "";
   try {
-    if (mimeType === "application/json") {
+    if (contentType.includes("application/json")) {
       const body = await c.req.json();
       return body?.workspace ?? undefined;
     }
-    if (mimeType === "multipart/form-data") {
+    if (contentType.includes("multipart/form-data")) {
       return (await c.req.formData()).get("workspace") ?? undefined;
     }
   } catch {

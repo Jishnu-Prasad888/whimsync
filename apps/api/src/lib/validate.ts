@@ -1,16 +1,11 @@
 import { zValidator } from "@hono/zod-validator";
-import type { Context, ValidationTargets } from "hono";
+import type { ValidationTargets } from "hono";
 import type { ZodSchema } from "zod";
 import { errorResponse } from "./apiResponse";
-
-/** The request's `Content-Type`, lowercased and without parameters. */
-export const getMimeType = (c: Context) =>
-  (c.req.header("content-type") ?? "").split(";")[0].trim().toLowerCase();
 
 /**
  * Standardized Zod schema validation middleware (`validate("json", schema)`).
  * Automatically intercepts Zod errors and formats them into our API error envelope.
- * JSON bodies must be sent as `application/json`.
  */
 export const validate = <
   Target extends keyof ValidationTargets,
@@ -20,9 +15,11 @@ export const validate = <
   schema: Schema,
 ) =>
   zValidator(target, schema, (result, c) => {
-    // Hono also parses `application/*+json`, but the workspace guard does not
-    // read it, so accepting it would write to the default workspace.
-    if (target === "json" && getMimeType(c) !== "application/json") {
+    // Same check as the workspace guard: Hono alone would also accept `+json`
+    if (
+      target === "json" &&
+      !c.req.header("content-type")?.includes("application/json")
+    ) {
       return errorResponse(
         c,
         415,

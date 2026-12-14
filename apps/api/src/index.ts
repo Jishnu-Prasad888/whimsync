@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { allowedOrigins } from "./config/cors";
-import { errorHandler } from "./middleware/errorHandler";
+import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { memoryRoutes } from "./routes/memoryRoutes";
 import { orgRoutes } from "./routes/orgRoutes";
 import { userRoutes } from "./routes/userRoutes";
@@ -28,6 +28,7 @@ app.route("/v1/memories", memoryRoutes);
 
 // Global Error Handler
 app.onError(errorHandler);
+app.notFound(notFoundHandler);
 
 export { app };
 

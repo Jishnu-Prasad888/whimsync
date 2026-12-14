@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from ..config import settings
 from ..parsing.engine import parsing_engine
-from ..schemas.parsing import ParseOptions, ParseTier
+from ..schemas.parsing import ParsedDocument, ParseOptions, ParseTier
 from ..schemas.queue_jobs import (
     PIPELINE_JOB_OPTIONS,
     ChunkingJobData,
@@ -93,6 +93,7 @@ async def _parse_and_hand_off(data: DocumentParsingJobData) -> None:
                 cache_prefix=data.storage_prefix,
             ),
         )
+        _require_content(parsed_doc)
 
         markdown_key = f"{data.storage_prefix}/document.md"
         await asyncio.to_thread(
@@ -144,6 +145,20 @@ async def _fetch_pdf(data: DocumentParsingJobData, temp_dir: Path) -> tuple[Path
         storage_service.upload_file, pdf_path, converted_pdf_key, content_type="application/pdf"
     )
     return pdf_path, converted_pdf_key
+
+
+def _require_content(parsed_doc: ParsedDocument) -> None:
+    """
+    Fails a document that came out empty because its pages could not be read. Without
+    this it would complete with no chunks, and the loss would go unnoticed. A document
+    that really is blank has no failed pages and passes.
+    """
+    failed_pages = parsed_doc.metadata.get("failed_pages") or []
+    if failed_pages and not parsed_doc.markdown.strip():
+        raise RuntimeError(
+            f"No text could be extracted: {len(failed_pages)} of {parsed_doc.total_pages} "
+            "pages need OCR, and the OCR services failed or are unavailable."
+        )
 
 
 async def _store_parse_metadata(ingestion_id: str, metadata: dict[str, Any]) -> None:

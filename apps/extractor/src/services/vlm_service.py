@@ -45,7 +45,7 @@ class VLMService:
         )
         self.max_retries = max_retries if max_retries is not None else settings.VLM_MAX_RETRIES
         self._semaphore = asyncio.Semaphore(concurrency or settings.VLM_CONCURRENCY)
-        # Calls that ultimately failed and yielded empty Markdown (observable by callers/benchmarks).
+        # Calls that ultimately failed and yielded no Markdown (observable by callers/benchmarks).
         self.failed_calls = 0
         self.rate_limiter = RequestRateLimiter(rpm if rpm is not None else settings.VLM_RPM)
         self._client = None
@@ -60,13 +60,16 @@ class VLMService:
     def is_available(self) -> bool:
         return bool(self.api_key)
 
-    async def process_image(self, image_path: Path, model: str | None = None) -> str:
-        """Transcribe one rendered page to Markdown. Returns "" when the call fails."""
+    async def process_image(self, image_path: Path, model: str | None = None) -> str | None:
+        """
+        Transcribe one rendered page to Markdown. Returns None when the call fails;
+        "" means the model answered and found nothing on the page.
+        """
         if not self.is_available():
             logger.warning(
                 "VLM is requested but GEMINI_API_KEY is not set. Skipping VLM extraction."
             )
-            return ""
+            return None
 
         target_model = model or self.model
         return await self._generate(
@@ -77,11 +80,13 @@ class VLMService:
             model=target_model,
         )
 
-    async def _generate(self, label: str, request: Callable[[Any], str], *, model: str) -> str:
+    async def _generate(
+        self, label: str, request: Callable[[Any], str], *, model: str
+    ) -> str | None:
         """
         Run `request(client)` in a worker thread under the concurrency semaphore
         and rate limiter, retrying rate limits and transient overload with
-        backoff. Returns "" when the call ultimately fails.
+        backoff. Returns None when the call ultimately fails.
         """
         async with self._semaphore:
             for attempt in range(self.max_retries + 1):
@@ -112,7 +117,7 @@ class VLMService:
                             f"Gemini quota exhausted for {label}: server asked to wait "
                             f"{backoff:.0f}s (> {MAX_RETRY_WAIT_SECONDS:.0f}s cap); giving up."
                         )
-                        return ""
+                        return None
                     if retryable and attempt < self.max_retries:
                         logger.warning(
                             f"Gemini VLM transient error on {label}. "
@@ -124,8 +129,8 @@ class VLMService:
                         logger.error(
                             f"Failed to process {label} with VLM (attempt {attempt + 1}): {e}"
                         )
-                        return ""
-        return ""
+                        return None
+        return None
 
     async def describe_figures(
         self, images: list[FigureImage], model: str | None = None
@@ -180,7 +185,7 @@ class VLMService:
 
     @staticmethod
     def _parse_figures(
-        raw: str, batch: list[FigureImage], label: str
+        raw: str | None, batch: list[FigureImage], label: str
     ) -> dict[str, FigureDescription]:
         if not raw:
             return {}

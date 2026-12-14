@@ -45,7 +45,13 @@ from ..image_enricher import (
 )
 from ..link_injector import inject_links_inline
 from ..router import PagePlan, TextEngine, load_reason_policy, plan_page
-from .base import BaseParsingStrategy, format_page_signals, log_routing_summary, resolve_vlm_model
+from .base import (
+    BaseParsingStrategy,
+    format_page_signals,
+    log_failed_pages,
+    log_routing_summary,
+    resolve_vlm_model,
+)
 
 logger = get_logger("balanced_strategy")
 
@@ -275,7 +281,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         # 5. LlamaParse, full-page VLM fallback, and batched image descriptions in parallel.
         scans_dir = work_dir / "scans"
         scans_dir.mkdir(parents=True, exist_ok=True)
-        lp_result, vlm_text, (figures, figures_cached) = await asyncio.gather(
+        lp_result, vlm_answers, (figures, figures_cached) = await asyncio.gather(
             self._llamaparse(pdf_path, lp_pages, options.cache_prefix),
             self._full_page_vlm(doc, sorted(vlm_pages), scans_dir, vlm_model),
             self._describe_figures(prepared.unique_images, options.cache_prefix, vlm_model),
@@ -294,7 +300,8 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         )
         second_pass_set = set(second_pass)
         if second_pass and can_vlm:
-            vlm_text.update(await self._full_page_vlm(doc, second_pass, scans_dir, vlm_model))
+            vlm_answers.update(await self._full_page_vlm(doc, second_pass, scans_dir, vlm_model))
+        vlm_text = {i: t for i, t in vlm_answers.items() if t}
 
         text_pages = set(lp_pages) | set(vlm_pages) | set(digital_pages)
         have_text = set(digital_text) | set(lp_text) | set(vlm_text)
@@ -317,6 +324,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         sources: dict[int, str] = {}
         final_routes: dict[int, str] = {}
         assembled: list[str] = []
+        failed_pages: list[int] = []
         for plan in plans:
             i = plan.page_number
             if i in vlm_text and (i not in lp_text or len(vlm_text[i]) > len(lp_text[i])):
@@ -348,11 +356,17 @@ class BalancedParsingStrategy(BaseParsingStrategy):
 
             page_md = text.strip()
             if not page_md:
+                # Blank because no engine answered, not because the page is blank
+                needs_ocr = plan.text_engine == TextEngine.LLAMAPARSE or i in rerouted_pages
+                answered = i in lp_text or vlm_answers.get(i) is not None
+                if needs_ocr and not answered and i not in degraded_set:
+                    failed_pages.append(i)
                 continue
             # Link injection as the ABSOLUTE LAST STEP
             assembled.append(inject_links_inline(doc[i], page_md).strip())
 
         log_routing_summary(logger, "BalancedTier", complexities, final_routes)
+        log_failed_pages(logger, "BalancedTier", failed_pages)
         full_markdown = "\n\n".join(part for part in assembled if part)
 
         # 8. Usage & cost telemetry.
@@ -374,6 +388,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
             "llamaparse_cached_pages": len(lp_result.cached),
             "llamaparse_jobs": lp_result.jobs,
             "llamaparse_failed_pages": lp_result.failed,
+            "failed_pages": failed_pages,
             "est_llamaparse_cost_usd": round(
                 (len(lp_result.pages) - len(lp_result.cached)) * settings.LLAMAPARSE_COST_PER_PAGE,
                 4,
@@ -503,14 +518,14 @@ class BalancedParsingStrategy(BaseParsingStrategy):
 
     async def _full_page_vlm(
         self, doc: pymupdf.Document, pages: list[int], scans_dir: Path, model: str
-    ) -> dict[int, str]:
-        """Fallback: render each page and transcribe it with the VLM."""
+    ) -> dict[int, str | None]:
+        """Fallback: render each page and transcribe it with the VLM (None = call failed)."""
 
-        async def _one(i: int) -> tuple[int, str]:
+        async def _one(i: int) -> tuple[int, str | None]:
             pix = await asyncio.to_thread(doc[i].get_pixmap, matrix=pymupdf.Matrix(2.5, 2.5))
             scan = scans_dir / f"page_{i + 1}.png"
             await asyncio.to_thread(pix.save, str(scan))
             return i, await vlm_service.process_image(scan, model=model)
 
         results = await asyncio.gather(*(_one(i) for i in pages)) if pages else []
-        return {i: t.strip() for i, t in results if t.strip()}
+        return {i: t.strip() if t is not None else None for i, t in results}

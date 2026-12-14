@@ -50,6 +50,7 @@ uv run ruff format .                                      # Format Python code
 3. **VLM Concurrency & Rate Limiting (`services/vlm_service.py`):**
    - Governed by `asyncio.Semaphore(settings.VLM_CONCURRENCY)`.
    - Automatic exponential backoff on `429` / `RESOURCE_EXHAUSTED` errors (`vlm_retry.py`).
+   - `process_image` returns `None` when the call failed and `""` when the page is blank. Strategies list pages that have content but could not be read in `metadata["failed_pages"]`; the consumer fails a document that is empty because of them.
    - Prompts live in `vlm_prompts.py`, batching and token budgets in `vlm_batching.py`. Only `gemini_transport.py` may use the google-genai SDK.
    - Pass the model per call (`ParseOptions.vlm_model` overrides a tier's model); never mutate `vlm_service.model`.
 4. **Link Injection (`parsing/link_injector.py`):**

@@ -247,6 +247,32 @@ async def test_invalid_payload_is_not_retried(env):
     assert env.statuses == []
 
 
+async def test_document_with_only_failed_pages_is_retried_then_failed(env):
+    env.markdown = ""
+    env.metadata = {"failed_pages": [0]}
+
+    with pytest.raises(RuntimeError) as retried:
+        await parser_consumer.process_parsing_job(_job(attempts_made=0, attempts=3))
+    assert not isinstance(retried.value, UnrecoverableError)
+    assert "failed" not in env.statuses
+
+    with pytest.raises(RuntimeError):
+        await parser_consumer.process_parsing_job(_job(attempts_made=2, attempts=3))
+    assert env.statuses[-1] == "failed"
+    assert "OCR" in env.error_message
+    assert env.uploads == []
+    assert not FakeQueue.added
+
+
+async def test_blank_document_still_completes(env):
+    env.markdown = ""
+    env.metadata = {"failed_pages": []}
+
+    await parser_consumer.process_parsing_job(_job())
+
+    assert FakeQueue.added
+
+
 async def test_office_conversion_does_not_block_the_event_loop(env, monkeypatch):
     """BullMQ renews job locks on the event loop, so it has to keep running."""
     heartbeats_during_conversion = []

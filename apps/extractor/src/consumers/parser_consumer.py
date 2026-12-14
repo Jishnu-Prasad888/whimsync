@@ -28,6 +28,9 @@ logger = get_logger("parser_consumer")
 OFFICE_EXTENSIONS = {".docx", ".pptx", ".xlsx"}
 PDF_EXTENSIONS = {".pdf"}
 
+# Pause before a worker whose job loop ended is replaced
+WORKER_RESTART_DELAY_SECONDS = 5.0
+
 
 async def process_parsing_job(job: Job, token: str | None = None) -> None:
     """
@@ -210,7 +213,10 @@ async def _enqueue_chunking(
 
 
 def create_parser_worker(concurrency: int = 2) -> Worker:
-    """Creates a BullMQ Worker instance listening on DOCUMENT_PARSING_QUEUE."""
+    """
+    Creates a BullMQ Worker for DOCUMENT_PARSING_QUEUE. It takes no jobs until its
+    `run()` is awaited: see `run_parser_worker`.
+    """
     logger.info(
         f"Initializing BullMQ Worker on queue '{settings.DOCUMENT_PARSING_QUEUE}' "
         f"with concurrency={concurrency}"
@@ -221,6 +227,7 @@ def create_parser_worker(concurrency: int = 2) -> Worker:
         {
             "connection": settings.REDIS_URL,
             "concurrency": concurrency,
+            "autorun": False,
         },
     )
 
@@ -240,3 +247,35 @@ def create_parser_worker(concurrency: int = 2) -> Worker:
     )
 
     return worker
+
+
+async def run_parser_worker(stop: asyncio.Event, concurrency: int = 2) -> None:
+    """
+    Processes parsing jobs until `stop` is set, then waits for the active ones.
+
+    BullMQ ends a worker's job loop for good on some errors, e.g. when Redis stays
+    unreachable for minutes at startup. The process would live on without taking jobs,
+    so the worker is replaced. It cannot be reused: its lock renewal stays off.
+    """
+    while not stop.is_set():
+        worker = create_parser_worker(concurrency)
+        job_loop = asyncio.create_task(worker.run())
+        stopping = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait({job_loop, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if not stop.is_set():
+                reason = job_loop.exception() or "it returned unexpectedly"
+                logger.error(
+                    f"Worker job loop ended ({reason}); "
+                    f"starting a new worker in {WORKER_RESTART_DELAY_SECONDS:g}s"
+                )
+        finally:
+            await worker.close()
+            job_loop.cancel()
+            stopping.cancel()
+            await asyncio.gather(job_loop, stopping, return_exceptions=True)
+
+        try:
+            await asyncio.wait_for(stop.wait(), WORKER_RESTART_DELAY_SECONDS)
+        except TimeoutError:
+            pass

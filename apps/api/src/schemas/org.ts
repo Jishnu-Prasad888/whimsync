@@ -1,7 +1,11 @@
 import { z } from "zod";
+import { hasNoNul, NUL_MESSAGE } from "./text";
 
 export const CreateOrgSchema = z.object({
-  name: z.string().min(1, "Organization name cannot be empty"),
+  name: z
+    .string()
+    .min(1, "Organization name cannot be empty")
+    .refine(hasNoNul, NUL_MESSAGE),
 });
 
 export const OrgSummarySchema = z.object({

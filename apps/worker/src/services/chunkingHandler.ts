@@ -90,6 +90,9 @@ export async function handleChunkingJob(
     if (!indexed) {
       if (preChunked) {
         const existing = await deps.repo.loadIngestionChunks(ingestionId);
+        if (existing.length === 0) {
+          throw new Error("Pre-chunked ingestion has no existing chunks");
+        }
         const embeddings = await deps.embedBatch(
           existing.map((c) => c.rawText),
         );
@@ -109,6 +112,8 @@ export async function handleChunkingJob(
           sourceText = rawTextInline || "";
         } else if (storageKey) {
           sourceText = await deps.getObjectAsString(storageKey);
+        } else {
+          throw new Error("File ingestion is missing a storage key");
         }
 
         if (!sourceText.trim()) {

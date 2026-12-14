@@ -47,10 +47,16 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
         f"workspace={data.workspace_id}"
     )
 
+    # A database error is not proof that the ingestion is gone: carry on and let the
+    # writes at the end decide.
     try:
-        await db_service.mark_parsing(ingestion_id)
+        exists = await db_service.mark_parsing(ingestion_id)
     except Exception as e:
         logger.warning(f"Failed to update status to 'parsing' in database: {e}")
+        exists = True
+    if not exists:
+        logger.info(f"Ingestion {ingestion_id} was deleted before parsing; skipping job {job.id}")
+        return
 
     try:
         await _parse_and_hand_off(data)
@@ -94,11 +100,16 @@ async def _parse_and_hand_off(data: DocumentParsingJobData) -> None:
             content_type="text/markdown; charset=utf-8",
         )
 
-    await db_service.update_parsing_complete(
+    stored = await db_service.update_parsing_complete(
         ingestion_id=ingestion_id,
         markdown_storage_key=markdown_key,
         converted_pdf_storage_key=converted_pdf_key,
     )
+    if not stored:
+        # The storage sweep removes the artifacts written above
+        logger.info(f"Ingestion {ingestion_id} was deleted during parsing; not chunking it")
+        return
+
     await _store_parse_metadata(ingestion_id, parsed_doc.metadata)
     await _enqueue_chunking(data, markdown_key, converted_pdf_key or data.storage_key)
     logger.info(f"Stage 2 parsing completed successfully for ingestion {ingestion_id}")

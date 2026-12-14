@@ -178,6 +178,36 @@ async def test_handoff_uses_the_shared_retry_settings(env):
     assert FakeQueue.added[0][2] == PIPELINE_JOB_OPTIONS
 
 
+async def test_deleted_ingestion_is_not_parsed(env):
+    env.exists_before = False
+
+    await parser_consumer.process_parsing_job(_job())
+
+    assert env.options is None, "the parsing engine must not run"
+    assert env.uploads == []
+    assert not FakeQueue.added
+
+
+async def test_ingestion_deleted_during_parsing_is_not_chunked(env):
+    env.exists_after = False
+
+    await parser_consumer.process_parsing_job(_job())
+
+    assert not FakeQueue.added
+    assert "failed" not in env.statuses
+
+
+async def test_database_error_is_not_treated_as_a_deleted_ingestion(env, monkeypatch):
+    async def mark_parsing(_ingestion_id):
+        raise ConnectionError("database restarting")
+
+    monkeypatch.setattr(parser_consumer.db_service, "mark_parsing", mark_parsing)
+
+    await parser_consumer.process_parsing_job(_job())
+
+    assert FakeQueue.added
+
+
 async def test_office_conversion_does_not_block_the_event_loop(env, monkeypatch):
     """BullMQ renews job locks on the event loop, so it has to keep running."""
     heartbeats_during_conversion = []

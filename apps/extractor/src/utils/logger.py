@@ -1,5 +1,6 @@
 import logging
 import sys
+from urllib.parse import urlsplit
 
 _configured = False
 
@@ -23,3 +24,10 @@ def get_logger(name: str = "whimsync-extractor") -> logging.Logger:
         root_logger.handlers = [handler]
         _configured = True
     return logging.getLogger(name)
+
+
+def redact_url(url: str) -> str:
+    """Scheme, host and path of a connection URL, without credentials or query string."""
+    parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return f"{parts.scheme}://{host}{parts.path}"

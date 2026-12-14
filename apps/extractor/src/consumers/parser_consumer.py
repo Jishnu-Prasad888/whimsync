@@ -3,7 +3,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from bullmq import Job, Queue, Worker
+from bullmq import Job, Queue, UnrecoverableError, Worker
+from pydantic import ValidationError
 
 from ..config import settings
 from ..parsing.engine import parsing_engine
@@ -17,6 +18,7 @@ from ..services.db_service import db_service
 from ..services.llamaparse_service import scope_allowed
 from ..services.office_converter import office_converter
 from ..services.storage_service import storage_service
+from ..utils.errors import UnparseableDocumentError
 from ..utils.job_attempts import is_final_attempt
 from ..utils.logger import get_logger
 from ..utils.temp_manager import TempDirectoryManager
@@ -36,9 +38,9 @@ async def process_parsing_job(job: Job, token: str | None = None) -> None:
 
     try:
         data = DocumentParsingJobData.model_validate(job.data)
-    except Exception as e:
+    except ValidationError as e:
         logger.error(f"Invalid job payload on job {job.id}: {e}")
-        raise
+        raise UnrecoverableError("Invalid document parsing job payload") from e
 
     ingestion_id = data.ingestion_id
     logger.info(
@@ -122,7 +124,7 @@ async def _fetch_pdf(data: DocumentParsingJobData, temp_dir: Path) -> tuple[Path
     """
     ext = data.file_extension.lower()
     if ext not in OFFICE_EXTENSIONS | PDF_EXTENSIONS:
-        raise ValueError(f"Unsupported binary document extension: '{ext}'")
+        raise UnparseableDocumentError(f"Unsupported binary document extension: '{ext}'")
 
     # Blocking I/O runs in threads: a blocked event loop cannot renew job locks, and
     # BullMQ would hand the jobs to another worker.

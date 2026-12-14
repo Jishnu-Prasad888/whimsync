@@ -3,11 +3,13 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from bullmq import UnrecoverableError
 
 from src.config import settings
 from src.consumers import parser_consumer
 from src.schemas.parsing import ParsedDocument, ParseTier
 from src.schemas.queue_jobs import PIPELINE_JOB_OPTIONS
+from src.utils.errors import UnparseableDocumentError
 
 
 class FakeQueue:
@@ -206,6 +208,43 @@ async def test_database_error_is_not_treated_as_a_deleted_ingestion(env, monkeyp
     await parser_consumer.process_parsing_job(_job())
 
     assert FakeQueue.added
+
+
+async def test_unparseable_document_fails_on_the_first_attempt(env, monkeypatch):
+    async def parse(*_args, **_kwargs):
+        raise UnparseableDocumentError("The document is password-protected.")
+
+    monkeypatch.setattr(parser_consumer.parsing_engine, "parse", parse)
+
+    with pytest.raises(UnrecoverableError):
+        await parser_consumer.process_parsing_job(_job(attempts_made=0, attempts=3))
+
+    assert env.statuses[-1] == "failed"
+    assert env.error_message == "The document is password-protected."
+
+
+async def test_unsupported_extension_fails_without_a_download(env, monkeypatch):
+    def download_file(*_args):
+        raise AssertionError("must not download")
+
+    monkeypatch.setattr(parser_consumer.storage_service, "download_file", download_file)
+    job = _job(attempts=3)
+    job.data["fileExtension"] = ".odt"
+
+    with pytest.raises(UnrecoverableError, match=".odt"):
+        await parser_consumer.process_parsing_job(job)
+
+    assert env.statuses[-1] == "failed"
+
+
+async def test_invalid_payload_is_not_retried(env):
+    job = _job(attempts=3)
+    del job.data["storageKey"]
+
+    with pytest.raises(UnrecoverableError):
+        await parser_consumer.process_parsing_job(job)
+
+    assert env.statuses == []
 
 
 async def test_office_conversion_does_not_block_the_event_loop(env, monkeypatch):

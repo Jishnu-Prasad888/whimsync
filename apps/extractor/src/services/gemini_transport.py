@@ -13,14 +13,18 @@ from typing import Any
 
 from PIL import Image
 
+from ..config import settings
 from ..schemas.parsing import FigureDescription, FigureImage
 from .vlm_batching import media_resolution_for
 
 
 def create_client(api_key: str) -> Any:
     from google import genai
+    from google.genai import types
 
-    return genai.Client(api_key=api_key)
+    # Without a timeout, a stalled connection would hold its concurrency slot forever
+    timeout_ms = int(settings.VLM_TIMEOUT_SECONDS * 1000)
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms))
 
 
 def transcribe_page(client: Any, *, model: str, prompt: str, image_path: Path) -> str:

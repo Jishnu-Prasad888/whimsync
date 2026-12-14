@@ -9,7 +9,11 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { MAX_FILE_SIZE_BYTES, MAX_FILES_PER_REQUEST } from "@whimsync/core";
+import {
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILES_PER_REQUEST,
+  PIPELINE_JOB_OPTIONS,
+} from "@whimsync/core";
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
 import server, { app } from "../index";
@@ -61,6 +65,19 @@ async function getIngestion(id: string) {
     .from(schema.ingestions)
     .where(eq(schema.ingestions.id, id));
   return row;
+}
+
+async function ingestionsOf(customId: string) {
+  const rows = await db
+    .select({ ingestion: schema.ingestions })
+    .from(schema.ingestions)
+    .innerJoin(
+      schema.sources,
+      eq(schema.ingestions.sourceId, schema.sources.id),
+    )
+    .where(eq(schema.sources.customId, customId))
+    .orderBy(schema.ingestions.createdAt);
+  return rows.map((r) => r.ingestion);
 }
 
 beforeAll(async () => {
@@ -231,6 +248,74 @@ describe("workspace selection", () => {
       const row = await getIngestion(data.ingestionId);
       expect(row.workspaceId).toBe(workspace.id);
     }
+  });
+});
+
+describe("enqueue failures", () => {
+  const redisDown = new Error("redis down");
+
+  test("jobs carry the shared retry settings", () => {
+    for (const queue of [chunkingQueue, documentParsingQueue]) {
+      expect(queue.defaultJobOptions).toMatchObject(PIPELINE_JOB_OPTIONS);
+    }
+  });
+
+  test("inline text is a 503 and its ingestion is failed", async () => {
+    const customId = crypto.randomUUID();
+    enqueueChunking.mockRejectedValueOnce(redisDown);
+
+    const res = await postText({ text: "Hello.", customId });
+
+    const error = await expectError(res, 503, "SERVICE_UNAVAILABLE");
+    expect(error.message).not.toContain("redis");
+    const [ingestion] = await ingestionsOf(customId);
+    expect(ingestion.status).toBe("failed");
+    expect(ingestion.errorMessage).toBeTruthy();
+    expect(ingestion.completedAt).not.toBeNull();
+  });
+
+  test("uploading the same bytes again starts a new ingestion", async () => {
+    const customId = crypto.randomUUID();
+    const file = () => new File([`# ${customId}`], "notes.md");
+    enqueueChunking.mockRejectedValueOnce(redisDown);
+    await expectError(
+      await upload([file()], { customId }),
+      503,
+      "SERVICE_UNAVAILABLE",
+    );
+    enqueueChunking.mockClear();
+
+    const res = await upload([file()], { customId });
+
+    expect(res.status).toBe(202);
+    const { data } = (await res.json()) as Json;
+    expect(data.results[0].status).toBe("processing");
+    expect(enqueueChunking).toHaveBeenCalledTimes(1);
+    expect((await ingestionsOf(customId)).map((i) => i.status)).toEqual([
+      "failed",
+      "queued",
+    ]);
+  });
+
+  test("a multi-file upload reports which file failed", async () => {
+    enqueueChunking
+      // biome-ignore lint/suspicious/noExplicitAny: queue stubs return no job
+      .mockResolvedValueOnce(undefined as any)
+      .mockRejectedValueOnce(redisDown);
+    const files = [1, 2, 3].map(
+      (i) => new File([`${i} ${crypto.randomUUID()}`], `${i}.md`),
+    );
+
+    const res = await upload(files);
+
+    expect(res.status).toBe(202);
+    const { results } = ((await res.json()) as Json).data;
+    expect(results.map((r: Json) => r.status)).toEqual([
+      "processing",
+      "failed",
+      "processing",
+    ]);
+    expect((await getIngestion(results[1].ingestionId)).status).toBe("failed");
   });
 });
 

@@ -71,7 +71,7 @@ async def test_non_retryable_error_fails_fast_and_is_counted(tmp_path, monkeypat
 
     svc = VLMService(api_key="k", max_retries=3, delay_seconds=0)
     monkeypatch.setattr(svc, "_get_client", lambda: FakeClient())
-    assert await svc.process_image(img) == ""
+    assert await svc.process_image(img) is None
     assert calls == 1, "non-retryable errors must not be retried"
     assert svc.failed_calls == 1
 
@@ -128,7 +128,7 @@ async def test_exhausted_daily_quota_fails_fast(tmp_path, monkeypatch):
     svc = VLMService(api_key="k", max_retries=3, delay_seconds=0)
     monkeypatch.setattr(svc, "_get_client", lambda: FakeClient())
     start = time.monotonic()
-    assert await svc.process_image(img) == ""
+    assert await svc.process_image(img) is None
     assert time.monotonic() - start < 1.0, "must not sleep out a daily quota"
     assert calls == 1
     assert svc.failed_calls == 1

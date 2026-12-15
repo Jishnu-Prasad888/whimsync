@@ -10,7 +10,13 @@ from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..image_enricher import unwrap_picture_text
 from ..link_injector import inject_links_inline
-from .base import BaseParsingStrategy, format_page_signals, log_routing_summary, resolve_vlm_model
+from .base import (
+    BaseParsingStrategy,
+    format_page_signals,
+    log_failed_pages,
+    log_routing_summary,
+    resolve_vlm_model,
+)
 
 logger = get_logger("max_strategy")
 
@@ -43,6 +49,8 @@ class MaxParsingStrategy(BaseParsingStrategy):
             )
 
         pages_to_vlm: list[int] = []
+        # Pages that need the VLM but get no answer from it
+        unanswered: set[int] = set()
         complexities: list[PageComplexity] = []
 
         for i in range(total_pages):
@@ -77,6 +85,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL ({signals})")
             elif not can_use_vlm:
                 logger.info(f"[MaxTier] Page {i + 1} -> DIGITAL (VLM unavailable) ({signals})")
+                unanswered.add(i)
             else:
                 pages_to_vlm.append(i)
                 logger.info(f"[MaxTier] Page {i + 1} -> VLM ({signals})")
@@ -117,7 +126,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
         scans_dir = work_dir / "max_scans"
         scans_dir.mkdir(parents=True, exist_ok=True)
 
-        async def _process_vlm_page(page_idx: int) -> tuple[int, str]:
+        async def _process_vlm_page(page_idx: int) -> tuple[int, str | None]:
             page = doc[page_idx]
             pix = await asyncio.to_thread(page.get_pixmap, matrix=pymupdf.Matrix(2.5, 2.5))
             scan_img = scans_dir / f"page_{page_idx + 1}.png"
@@ -131,7 +140,9 @@ class MaxParsingStrategy(BaseParsingStrategy):
 
         # Lazy fallback: pages whose VLM call failed are digitally extracted on
         # demand, scoped to just those pages.
-        failed_vlm_pages = [i for i in pages_to_vlm if not vlm_results.get(i, "").strip()]
+        unanswered.update(i for i in pages_to_vlm if vlm_results[i] is None)
+        vlm_text = {i: text.strip() for i, text in vlm_results.items() if text and text.strip()}
+        failed_vlm_pages = [i for i in pages_to_vlm if i not in vlm_text]
         failed_vlm_set = set(failed_vlm_pages)
         if failed_vlm_pages:
             logger.warning(
@@ -143,14 +154,14 @@ class MaxParsingStrategy(BaseParsingStrategy):
 
         # Assemble pages
         assembled_pages: list[str] = []
+        failed_pages: list[int] = []
         final_routes: dict[int, str] = {}
         for i in range(total_pages):
             if complexities[i].is_empty:
                 final_routes[i] = "empty (skipped)"
-            if i in vlm_results and vlm_results[i].strip():
+            if i in vlm_text:
                 final_routes[i] = "vlm"
-                page_md = vlm_results[i].strip()
-                final_page_md = inject_links_inline(doc[i], page_md)
+                final_page_md = inject_links_inline(doc[i], vlm_text[i])
                 assembled_pages.append(final_page_md)
             else:
                 if not complexities[i].is_empty:
@@ -158,8 +169,11 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 digital_page_text = unwrap_picture_text(digital_text.get(i, ""))
                 final_page_md = inject_links_inline(doc[i], digital_page_text)
                 assembled_pages.append(final_page_md.strip())
+                if i in unanswered and not digital_page_text.strip():
+                    failed_pages.append(i)
 
         log_routing_summary(logger, "MaxTier", complexities, final_routes)
+        log_failed_pages(logger, "MaxTier", failed_pages)
         full_markdown = "\n\n".join(part for part in assembled_pages if part)
         logger.info(
             f"[MaxTier] Completed {pdf_path.name}: {len(full_markdown)} chars "
@@ -174,5 +188,6 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 "strategy": "vision_dominant_max",
                 "vlm_page_count": len(pages_to_vlm),
                 "vlm_pages": pages_to_vlm,
+                "failed_pages": failed_pages,
             },
         )

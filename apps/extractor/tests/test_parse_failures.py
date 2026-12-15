@@ -2,12 +2,37 @@
 
 import pymupdf
 import pytest
+from PIL import Image
 
 from src.parsing.engine import ParsingEngine
+from src.services.llamaparse_service import LlamaParseService
+from src.services.vlm_service import VLMService
 from src.utils.errors import UnparseableDocumentError
 
 TIERS = ["balanced", "max"]
 TEXT = "Readable digital text on this page, long enough to count as a text layer. " * 3
+
+
+@pytest.fixture
+def vlm(monkeypatch):
+    """VLM whose answer per page is set by the test (None = the call failed)."""
+    state = {"answer": None, "calls": []}
+
+    async def process_image(self, image_path, model=None):
+        state["calls"].append(image_path.name)
+        return state["answer"]
+
+    monkeypatch.setattr(LlamaParseService, "is_available", lambda self: False)
+    monkeypatch.setattr(VLMService, "is_available", lambda self: True)
+    monkeypatch.setattr(VLMService, "process_image", process_image)
+    return state
+
+
+def _add_scan(doc, tmp_path):
+    image = tmp_path / "scan.png"
+    Image.new("RGB", (600, 800), (250, 250, 250)).save(image)
+    page = doc.new_page(width=600, height=800)
+    page.insert_image(page.rect, filename=str(image))
 
 
 def _add_text(doc):
@@ -20,6 +45,60 @@ def _save(doc, path, **kwargs):
     doc.save(str(path), **kwargs)
     doc.close()
     return path
+
+
+@pytest.fixture
+def scanned_pdf(tmp_path):
+    doc = pymupdf.open()
+    _add_scan(doc, tmp_path)
+    return _save(doc, tmp_path / "scanned.pdf")
+
+
+# ---- unreadable pages ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("tier", TIERS)
+async def test_scanned_page_is_reported_when_the_vlm_fails(tier, vlm, scanned_pdf, tmp_path):
+    parsed = await ParsingEngine().parse(scanned_pdf, tmp_path, tier)
+
+    assert vlm["calls"]
+    assert parsed.markdown == ""
+    assert parsed.metadata["failed_pages"] == [0]
+
+
+@pytest.mark.parametrize("tier", TIERS)
+async def test_scanned_page_is_reported_without_any_vlm(
+    tier, vlm, scanned_pdf, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(VLMService, "is_available", lambda self: False)
+
+    parsed = await ParsingEngine().parse(scanned_pdf, tmp_path, tier)
+
+    assert parsed.metadata["failed_pages"] == [0]
+
+
+@pytest.mark.parametrize("tier", TIERS)
+async def test_scan_of_a_blank_sheet_is_not_a_failure(tier, vlm, scanned_pdf, tmp_path):
+    vlm["answer"] = ""
+
+    parsed = await ParsingEngine().parse(scanned_pdf, tmp_path, tier)
+
+    assert parsed.markdown == ""
+    assert parsed.metadata["failed_pages"] == []
+
+
+@pytest.mark.parametrize("tier", TIERS)
+async def test_failed_page_does_not_hide_the_readable_ones(tier, vlm, tmp_path):
+    doc = pymupdf.open()
+    _add_text(doc)
+    _add_scan(doc, tmp_path)
+    doc.new_page()  # blank pages are never failures
+    pdf = _save(doc, tmp_path / "mixed.pdf")
+
+    parsed = await ParsingEngine().parse(pdf, tmp_path, tier)
+
+    assert "Readable digital text" in parsed.markdown
+    assert parsed.metadata["failed_pages"] == [1]
 
 
 # ---- unparseable documents -----------------------------------------------------

@@ -33,6 +33,15 @@ def log_routing_summary(
         )
 
 
+def log_failed_pages(logger: logging.Logger, tier_label: str, failed_pages: list[int]) -> None:
+    """Warn about pages whose content is missing from the Markdown (0-indexed)."""
+    if failed_pages:
+        logger.warning(
+            f"[{tier_label}] Pages {[i + 1 for i in failed_pages]} have content but no text: "
+            "their OCR/VLM pass failed or is unavailable"
+        )
+
+
 def resolve_vlm_model(tier: ParseTier, override: str | None = None) -> str:
     """The caller's override, else the tier's model (the Max one if Balanced is blank)."""
     if override:

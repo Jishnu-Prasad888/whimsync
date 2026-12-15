@@ -39,6 +39,7 @@ uv run ruff format .                                      # Format Python code
 ## 4. Parsing Pipeline & Memory Management
 1. **Office Document Conversion (`services/office_converter.py`):**
    - Invokes headless LibreOffice (`soffice --headless --convert-to pdf`).
+   - Blocks, so call it through `asyncio.to_thread` (as with all `storage_service` calls in the consumer): a blocked event loop cannot renew BullMQ job locks. Each conversion uses its own LibreOffice profile.
    - Persists `converted.pdf` to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/converted.pdf`).
    - Immediately `unlink()` temporary raw office files to minimize disk footprint.
 2. **Strategy Tiers (`src/parsing/strategies/`):**

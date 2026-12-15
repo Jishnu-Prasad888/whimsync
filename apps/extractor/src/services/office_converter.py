@@ -1,12 +1,26 @@
 import os
 import shutil
+import signal
 import subprocess
+import tempfile
 from pathlib import Path
 
 from ..config import settings
 from ..utils.logger import get_logger
 
 logger = get_logger("office_converter")
+
+
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """`soffice` is a wrapper: killing it alone would leave `soffice.bin` running."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        process.kill()
+    process.communicate()
 
 
 class OfficeConverterService:
@@ -29,10 +43,14 @@ class OfficeConverterService:
     def is_available(self) -> bool:
         return self.executable is not None
 
-    def convert_to_pdf(self, input_file: Path, out_dir: Path, timeout_seconds: int = 90) -> Path:
+    def convert_to_pdf(self, input_file: Path, out_dir: Path, timeout_seconds: float = 90) -> Path:
         """
         Converts an Office document (.docx, .pptx, .xlsx) to PDF using headless LibreOffice.
         Returns the Path to the converted PDF.
+
+        Blocks until LibreOffice exits: call it from a worker thread. Every conversion
+        gets its own LibreOffice profile, because instances sharing one fail or hand
+        their file over to the instance that is already running.
         """
         if not self.executable:
             raise RuntimeError(
@@ -45,35 +63,11 @@ class OfficeConverterService:
 
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd = [
-            self.executable,
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(out_dir),
-            str(input_file),
-        ]
-
         logger.info(f"Converting office doc to PDF: {input_file.name}")
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            raise TimeoutError(
-                f"Office conversion timed out after {timeout_seconds}s for {input_file.name}"
-            )
-
-        if result.returncode != 0:
-            logger.error(
-                f"LibreOffice conversion failed (exit code {result.returncode}): {result.stderr}"
-            )
-            raise RuntimeError(f"Office conversion failed: {result.stderr.strip()}")
+        with tempfile.TemporaryDirectory(
+            prefix="whimsync_soffice_", ignore_cleanup_errors=True
+        ) as profile_dir:
+            self._run_soffice(input_file, out_dir, Path(profile_dir), timeout_seconds)
 
         expected_pdf_name = f"{input_file.stem}.pdf"
         output_pdf = out_dir / expected_pdf_name
@@ -92,6 +86,37 @@ class OfficeConverterService:
             f"Successfully converted {input_file.name} -> {output_pdf.name} ({output_pdf.stat().st_size} bytes)"
         )
         return output_pdf
+
+    def _run_soffice(
+        self, input_file: Path, out_dir: Path, profile_dir: Path, timeout_seconds: float
+    ) -> None:
+        process = subprocess.Popen(
+            [
+                self.executable,
+                f"-env:UserInstallation={profile_dir.as_uri()}",
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(out_dir),
+                str(input_file),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,  # own process group, see _kill_process_tree
+        )
+        try:
+            _, stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(process)
+            raise TimeoutError(f"Office conversion timed out after {timeout_seconds}s") from None
+
+        if process.returncode != 0:
+            logger.error(
+                f"LibreOffice conversion failed (exit code {process.returncode}): {stderr}"
+            )
+            raise RuntimeError(f"Office conversion failed (exit code {process.returncode})")
 
 
 office_converter = OfficeConverterService()

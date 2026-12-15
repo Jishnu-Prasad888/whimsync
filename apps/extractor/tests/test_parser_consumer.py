@@ -1,3 +1,5 @@
+import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -174,3 +176,33 @@ async def test_handoff_uses_the_shared_retry_settings(env):
     await parser_consumer.process_parsing_job(_job())
 
     assert FakeQueue.added[0][2] == PIPELINE_JOB_OPTIONS
+
+
+async def test_office_conversion_does_not_block_the_event_loop(env, monkeypatch):
+    """BullMQ renews job locks on the event loop, so it has to keep running."""
+    heartbeats_during_conversion = []
+    beats = 0
+
+    def convert_to_pdf(raw_file, out_dir):
+        before = beats
+        time.sleep(0.3)
+        heartbeats_during_conversion.append(beats - before)
+        return raw_file
+
+    async def heartbeat():
+        nonlocal beats
+        while True:
+            beats += 1
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(parser_consumer.office_converter, "convert_to_pdf", convert_to_pdf)
+    monkeypatch.setattr(parser_consumer.storage_service, "upload_file", lambda *a, **k: "key")
+    job = _job()
+    job.data["fileExtension"] = ".docx"
+
+    task = asyncio.create_task(heartbeat())
+    await parser_consumer.process_parsing_job(job)
+    task.cancel()
+
+    assert heartbeats_during_conversion[0] > 5
+    assert FakeQueue.added[0][1]["pdfStorageKey"] == "uploads/o1/w1/ing-1/converted.pdf"

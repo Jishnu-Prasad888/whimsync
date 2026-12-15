@@ -1,4 +1,11 @@
-import { CHUNK_SIZE } from "@whimsync/core";
+import { CHUNK_SIZE, MAX_TOTAL_BYTES } from "@whimsync/core";
 
 // Plain text at or under one chunk skips the chunking engine.
 export const FAST_PATH_CHAR_LIMIT = CHUNK_SIZE;
+
+// Body of a text ingestion: 50,000 characters, JSON-escaped, plus metadata.
+export const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
+// `MAX_TOTAL_BYTES` caps the files alone. The multipart body also carries
+// boundaries, part headers and the other form fields.
+export const MAX_UPLOAD_BODY_BYTES = MAX_TOTAL_BYTES + 1024 * 1024;

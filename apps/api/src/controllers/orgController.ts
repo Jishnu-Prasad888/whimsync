@@ -29,11 +29,7 @@ export class OrgController {
     if (!user) {
       throw new UnauthorizedError();
     }
-    const body = c.req.valid("json");
-    const name = body.name.trim();
-    if (!name) {
-      throw new ValidationError("Organization name is required");
-    }
+    const { name } = c.req.valid("json");
     const org = await tenantService.createOrg(user.id, name);
     return c.json(org, 201);
   }
@@ -52,7 +48,7 @@ export class OrgController {
     }
     const org = await tenantService.getOrgById(user.id, id);
     if (!org) {
-      throw new NotFoundError("Organization not found or access denied");
+      throw new NotFoundError("Organization");
     }
     return c.json(org, 200);
   }

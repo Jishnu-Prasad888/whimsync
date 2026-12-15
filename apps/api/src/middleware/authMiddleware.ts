@@ -87,10 +87,6 @@ export const tenantGuard = () =>
     await next();
   });
 
-// Every JSON type Hono's validator accepts, including `application/*+json`. A
-// narrower check here would miss the body's workspace and use the default one.
-const JSON_MIME_RE = /^application\/([a-z0-9.-]+\+)?json$/;
-
 /**
  * Reads the raw `workspace` value from the query/path parameter or the
  * `workspace` field of a JSON or multipart body (undefined when absent). Hono
@@ -109,16 +105,13 @@ async function readWorkspaceField(
     return undefined;
   }
 
-  const mimeType = (c.req.header("content-type") ?? "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
+  const contentType = c.req.header("content-type") ?? "";
   try {
-    if (JSON_MIME_RE.test(mimeType)) {
+    if (contentType.includes("application/json")) {
       const body = await c.req.json();
       return body?.workspace ?? undefined;
     }
-    if (mimeType === "multipart/form-data") {
+    if (contentType.includes("multipart/form-data")) {
       return (await c.req.formData()).get("workspace") ?? undefined;
     }
   } catch {

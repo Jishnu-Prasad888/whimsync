@@ -20,14 +20,9 @@ def _open_pdf(pdf_path: Path) -> pymupdf.Document:
         logger.warning(f"Cannot open {pdf_path.name}: {e}")
         raise UnparseableDocumentError("The document is corrupt and could not be opened.") from e
 
-    problem = None
     if doc.needs_pass:
-        problem = "The document is password-protected."
-    elif len(doc) == 0:
-        problem = "The document has no pages."
-    if problem:
         doc.close()
-        raise UnparseableDocumentError(problem)
+        raise UnparseableDocumentError("The document is password-protected.")
     return doc
 
 

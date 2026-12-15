@@ -37,6 +37,7 @@ All authenticated endpoints require an authenticated identity and an explicit or
 ### Ingestion (`/v1/memories`)
 - `POST /v1/memories`: Ingests plain text.
   - Body: `{ "text": string, "workspace"?: string, "sourceId"?: uuid, "customId"?: string, "mode"?: "append" | "replace", "title"?: string, "metadata"?: object }`
+  - `Content-Type` must be `application/json`; anything else gets `415 UNSUPPORTED_MEDIA_TYPE`.
   - `workspace` is a slug; omit it for the org's default workspace.
   - Every ingestion belongs to a **source**. Pass `sourceId` or `customId` (not both) to append to an existing source, e.g. one source per chat session (`customId: "chat_session_1"`); a new `customId` creates the source. With neither, a new source is created. `mode: "replace"` deletes the source's earlier ingestions and claims first.
   - `metadata` is merged into the source's metadata and copied onto its extracted claims.

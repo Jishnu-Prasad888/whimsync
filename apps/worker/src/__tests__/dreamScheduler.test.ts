@@ -669,6 +669,11 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
       "storage key",
     ],
     [
+      "missing inline text",
+      { ...baseJob, rawTextInline: undefined },
+      "raw text",
+    ],
+    [
       "no pre-chunked rows",
       { ...baseJob, preChunked: true },
       "existing chunks",
@@ -698,7 +703,8 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
   });
 
   test.each([
-    ["inline", { ...baseJob, rawTextInline: " " }],
+    ["inline whitespace", { ...baseJob, rawTextInline: " " }],
+    ["inline empty string", { ...baseJob, rawTextInline: "" }],
     ["file", { ...baseJob, sourceType: "text_file", storageKey: "empty.txt" }],
   ] as const)("still completes a genuinely empty %s document", async (_name, data) => {
     const { repo, calls } = makeRepo("queued");

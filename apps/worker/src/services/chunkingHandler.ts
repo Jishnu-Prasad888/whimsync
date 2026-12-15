@@ -109,7 +109,10 @@ export async function handleChunkingJob(
 
         let sourceText = "";
         if (sourceType === "inline_text") {
-          sourceText = rawTextInline || "";
+          if (typeof rawTextInline !== "string") {
+            throw new Error("Inline ingestion is missing raw text");
+          }
+          sourceText = rawTextInline;
         } else if (storageKey) {
           sourceText = await deps.getObjectAsString(storageKey);
         } else {

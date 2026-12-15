@@ -9,7 +9,7 @@ import {
 import { type Database, db, schema } from "@whimsync/db";
 import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { FAST_PATH_CHAR_LIMIT } from "../config/constants";
-import { NotFoundError } from "../lib/errors";
+import { NotFoundError, ServiceUnavailableError } from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import {
@@ -23,6 +23,9 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Source = typeof schema.sources.$inferSelect;
 type IngestionOperation = "create" | "append" | "replace";
 type ParsingTier = "balanced" | "max";
+
+const ENQUEUE_FAILED_MESSAGE =
+  "The ingestion could not be queued for processing. Please try again.";
 
 interface ResolvedSource {
   source: Source;
@@ -65,7 +68,8 @@ export interface FileIngestResult {
   fileName: string;
   sourceId: string;
   ingestionId: string;
-  status: "processing" | "existing";
+  // `failed`: stored but not queued; uploading the file again starts a new run
+  status: "processing" | "existing" | "failed";
   // True when Stage 2 artifacts of identical bytes were reused from the workspace
   parseCacheHit: boolean;
 }
@@ -148,7 +152,12 @@ export class MemoryIngestService {
           rawTextInline: input.text,
           fileExtension: ".txt",
         };
-    await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
+    const enqueued = await this.enqueueOrFail(scope.ingestionId, () =>
+      chunkingQueue.add(CHUNKING_QUEUE, jobPayload),
+    );
+    if (!enqueued) {
+      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
+    }
 
     return {
       sourceId: scope.sourceId,
@@ -165,6 +174,9 @@ export class MemoryIngestService {
    * Identical bytes already in the source are reported as `existing`.
    * Identical bytes elsewhere in the workspace reuse the stored raw file and,
    * for binary documents, the parsed Markdown, so Stage 2 is not paid twice.
+   *
+   * A file that cannot be queued is reported as `failed` next to the accepted
+   * ones; the request itself fails (503) only when no file was accepted.
    */
   async ingestFiles(input: IngestFilesInput): Promise<FileIngestResult[]> {
     const results: FileIngestResult[] = [];
@@ -223,45 +235,72 @@ export class MemoryIngestService {
         ingestionId: prepared.ingestionId,
       };
 
-      if (prepared.markdownStorageKey) {
-        // Parse cache hit: chunk the previously parsed Markdown directly
-        await chunkingQueue.add(CHUNKING_QUEUE, {
-          ...scope,
-          sourceType: "text_file",
-          storageKey: prepared.markdownStorageKey,
-          fileName: file.name,
-          fileExtension: ".md",
-        });
-      } else if (isBinary) {
-        const jobPayload: DocumentParsingJobData = {
-          ...scope,
-          storageKey: prepared.rawStorageKey,
-          fileName: file.name,
-          fileExtension: ext,
-          tier: input.tier ?? "balanced",
-        };
-        await documentParsingQueue.add(DOCUMENT_PARSING_QUEUE, jobPayload);
-      } else {
+      const enqueued = await this.enqueueOrFail(scope.ingestionId, () => {
+        if (isBinary && !prepared.markdownStorageKey) {
+          const jobPayload: DocumentParsingJobData = {
+            ...scope,
+            storageKey: prepared.rawStorageKey,
+            fileName: file.name,
+            fileExtension: ext,
+            tier: input.tier ?? "balanced",
+          };
+          return documentParsingQueue.add(DOCUMENT_PARSING_QUEUE, jobPayload);
+        }
+        // Text file, or parse cache hit: chunk the stored Markdown directly
         const jobPayload: ChunkingJobData = {
           ...scope,
           sourceType: "text_file",
-          storageKey: prepared.rawStorageKey,
+          storageKey: prepared.markdownStorageKey ?? prepared.rawStorageKey,
           fileName: file.name,
-          fileExtension: ext,
+          fileExtension: prepared.markdownStorageKey ? ".md" : ext,
         };
-        await chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
-      }
+        return chunkingQueue.add(CHUNKING_QUEUE, jobPayload);
+      });
 
       results.push({
         fileName: file.name,
         sourceId: prepared.source.id,
         ingestionId: prepared.ingestionId,
-        status: "processing",
+        status: enqueued ? "processing" : "failed",
         parseCacheHit: Boolean(prepared.markdownStorageKey),
       });
     }
 
+    if (results.every((result) => result.status === "failed")) {
+      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
+    }
     return results;
+  }
+
+  /**
+   * Enqueues the job of a committed ingestion. If the queue is unreachable the
+   * ingestion is marked `failed` and false is returned: an in-flight row without
+   * a job would never finish, and would make a retried upload look `existing`.
+   */
+  private async enqueueOrFail(
+    ingestionId: string,
+    enqueue: () => Promise<unknown>,
+  ): Promise<boolean> {
+    try {
+      await enqueue();
+      return true;
+    } catch (err) {
+      console.error(
+        `[MemoryIngest] Failed to enqueue ingestion ${ingestionId}:`,
+        err,
+      );
+      const now = new Date();
+      await db
+        .update(schema.ingestions)
+        .set({
+          status: "failed",
+          errorMessage: ENQUEUE_FAILED_MESSAGE,
+          completedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.ingestions.id, ingestionId));
+      return false;
+    }
   }
 
   /**

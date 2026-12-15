@@ -9,7 +9,9 @@ if (!redisUrl) {
 }
 
 export const redisOptions: RedisOptions = {
-  maxRetriesPerRequest: null, // Required by BullMQ
+  // The API only produces jobs (BullMQ requires `null` for workers alone). With
+  // `null`, a request would hang for as long as Redis is down.
+  maxRetriesPerRequest: 3,
   lazyConnect: true, // Connect only when commands are issued to avoid eager connection errors during boot/tests
 };
 

@@ -52,6 +52,7 @@ Place code strictly in its designated directory to maintain clean separation of 
   - `throw new NotFoundError(resource)` -> `404 NOT_FOUND`
   - `throw new ValidationError(message, details)` -> `400 VALIDATION_ERROR`
   - `throw new ConflictError(message)` -> `409 CONFLICT`
+  - `throw new ServiceUnavailableError(message)` -> `503 SERVICE_UNAVAILABLE`
 - Strings stored in Postgres must not contain NUL: build their schemas from `schemas/text.ts`.
 - Postgres errors are mapped by SQLSTATE in `lib/pgErrorMap.ts`; read the code with `getPgErrorCode(err)`, because Drizzle wraps driver errors and puts the code on `err.cause`.
 - The global error handler (`middleware/errorHandler.ts`) intercepts exceptions and wraps them in `{ success: false, error: { code, message, details? } }`.
@@ -77,7 +78,7 @@ Every authenticated route must apply the proper guard chain:
   - Binary documents (`.pdf`, `.docx`, `.pptx`) -> enqueue to `DOCUMENT_PARSING_QUEUE`.
   - Code & text files -> enqueue directly to `CHUNKING_QUEUE`.
 - **Replace:** `mode: "replace"` deletes the source's ingestions and claims, resets `metadata` (to the request's) and `summary`, and after commit releases the deleted ingestions' storage artifacts that no remaining ingestion references (`releaseIngestionArtifacts`). A file name titles only new or replaced sources; appends change the title only when `title` is given.
-- Always return `202 Accepted` immediately with the `ingestionId`.
+- Return `202 Accepted` immediately with the `ingestionId`. Enqueue through `enqueueOrFail`: if the queue is unreachable it marks the ingestion `failed`, so the row is never stuck in flight and a retried upload is not reported as `existing`. The request is a `503` only when nothing was accepted.
 
 ---
 

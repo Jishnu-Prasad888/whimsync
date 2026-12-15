@@ -175,6 +175,21 @@ describe("NUL characters", () => {
     await expectError(res, 400, "VALIDATION_ERROR");
   });
 
+  test("an organization name is trimmed, required and bounded", async () => {
+    const createOrg = (name: string) =>
+      app.request("/v1/orgs", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    for (const name of ["a\0b", "   ", "x".repeat(256)]) {
+      await expectError(await createOrg(name), 400, "VALIDATION_ERROR");
+    }
+    const res = await createOrg("  Acme  ");
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as Json).name).toBe("Acme");
+  });
+
   test("an escaped backslash sequence is ordinary text", async () => {
     const res = await postText({ text: "ok", metadata: { key: "\\u0000" } });
     expect(res.status).toBe(202);

@@ -29,11 +29,7 @@ export class OrgController {
     if (!user) {
       throw new UnauthorizedError();
     }
-    const body = c.req.valid("json");
-    const name = body.name.trim();
-    if (!name) {
-      throw new ValidationError("Organization name is required");
-    }
+    const { name } = c.req.valid("json");
     const org = await tenantService.createOrg(user.id, name);
     return c.json(org, 201);
   }

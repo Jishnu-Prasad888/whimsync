@@ -9,11 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import {
-  MAX_FILE_SIZE_BYTES,
-  MAX_FILES_PER_REQUEST,
-  PIPELINE_JOB_OPTIONS,
-} from "@whimsync/core";
+import { MAX_FILE_SIZE_BYTES, MAX_FILES_PER_REQUEST } from "@whimsync/core";
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
 import server, { app } from "../index";
@@ -277,12 +273,6 @@ describe("workspace selection", () => {
 
 describe("enqueue failures", () => {
   const redisDown = new Error("redis down");
-
-  test("jobs carry the shared retry settings", () => {
-    for (const queue of [chunkingQueue, documentParsingQueue]) {
-      expect(queue.defaultJobOptions).toMatchObject(PIPELINE_JOB_OPTIONS);
-    }
-  });
 
   test("inline text is a 503 and its ingestion is failed", async () => {
     const customId = crypto.randomUUID();

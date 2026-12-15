@@ -103,9 +103,6 @@ async def _parse_and_hand_off(data: DocumentParsingJobData) -> None:
             content_type="text/markdown; charset=utf-8",
         )
 
-    # Before the Markdown key: once that is set, the API's parse cache may reuse this
-    # parse, and it relies on `failed_pages` to reject an incomplete one.
-    await _store_parse_metadata(ingestion_id, parsed_doc.metadata)
     stored = await db_service.update_parsing_complete(
         ingestion_id=ingestion_id,
         markdown_storage_key=markdown_key,
@@ -116,6 +113,7 @@ async def _parse_and_hand_off(data: DocumentParsingJobData) -> None:
         logger.info(f"Ingestion {ingestion_id} was deleted during parsing; not chunking it")
         return
 
+    await _store_parse_metadata(ingestion_id, parsed_doc.metadata)
     await _enqueue_chunking(data, markdown_key, converted_pdf_key or data.storage_key)
     logger.info(f"Stage 2 parsing completed successfully for ingestion {ingestion_id}")
 

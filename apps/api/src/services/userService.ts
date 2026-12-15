@@ -1,6 +1,7 @@
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
 
+import { ConflictError } from "../lib/errors";
 import type { ClerkUserIdentity, User } from "../types";
 import { tenantService } from "./tenantService";
 
@@ -59,19 +60,8 @@ export class UserService {
       return existing;
     }
 
-    // Brand new user: Execute atomic transaction with unique constraints handling
+    // Brand new user: user, org and workspace are created in one transaction
     return await db.transaction(async (tx) => {
-      // Re-check within transaction for concurrent request safety
-      const [txExisting] = await tx
-        .select()
-        .from(schema.users)
-        .where(eq(schema.users.id, clerkUser.id))
-        .limit(1);
-
-      if (txExisting) {
-        return txExisting;
-      }
-
       const [newUser] = await tx
         .insert(schema.users)
         .values({
@@ -80,7 +70,24 @@ export class UserService {
           name: clerkUser.name || "WhimSync User",
           avatarUrl: clerkUser.image || null,
         })
+        // No target: a parallel insert of the same user can conflict on the
+        // email index before the primary key
+        .onConflictDoNothing()
         .returning();
+
+      // Either a parallel request provisioned this user first (the insert waited
+      // for it to commit, so its row is visible here) or the email is taken.
+      if (!newUser) {
+        const [provisioned] = await tx
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.id, clerkUser.id))
+          .limit(1);
+        if (!provisioned) {
+          throw new ConflictError("Email already belongs to another user");
+        }
+        return provisioned;
+      }
 
       // Personal org, owner membership and default workspace
       const orgName = clerkUser.name ? `${clerkUser.name}'s Org` : "My Org";

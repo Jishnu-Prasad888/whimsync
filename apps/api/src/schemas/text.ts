@@ -1,10 +1,9 @@
 import { z } from "zod";
 
-const NUL = "\0";
-const NUL_MESSAGE = "Must not contain NUL characters";
+export const NUL_MESSAGE = "Must not contain NUL characters";
 
 /** Postgres can store NUL in neither `text` nor `jsonb`. */
-export const hasNoNul = (value: string) => !value.includes(NUL);
+export const hasNoNul = (value: string) => !value.includes("\0");
 
 /** Non-empty trimmed string, safe to store in a `text` column. */
 export const storableString = (maxLength: number) =>
@@ -25,5 +24,3 @@ function jsonHasNoNul(value: unknown): boolean {
 export const StorableJsonObjectSchema = z
   .record(z.string(), z.unknown())
   .refine(jsonHasNoNul, NUL_MESSAGE);
-
-export { NUL_MESSAGE };

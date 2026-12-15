@@ -5,14 +5,14 @@ import sys
 from .config import settings
 from .consumers.parser_consumer import create_parser_worker
 from .services.db_service import db_service
-from .utils.logger import get_logger
+from .utils.logger import get_logger, redact_url
 
 logger = get_logger("main")
 
 
 async def main():
     logger.info("Starting Whimsync Binary Parser Worker (Stage 2)...")
-    logger.info(f"Connecting to Redis at: {settings.REDIS_URL}")
+    logger.info(f"Connecting to Redis at: {redact_url(settings.REDIS_URL)}")
     logger.info(f"Listening on queue: '{settings.DOCUMENT_PARSING_QUEUE}'")
     logger.info(f"Using MinIO bucket: '{settings.MINIO_BUCKET}' at {settings.minio_url}")
 

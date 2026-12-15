@@ -11,6 +11,7 @@ from src.services.llamaparse_service import LlamaParseService
 from src.services.vlm_retry import is_retryable
 from src.services.vlm_service import VLMService
 from src.utils.errors import UnparseableDocumentError
+from src.utils.logger import redact_url
 
 TIERS = ["balanced", "max"]
 TEXT = "Readable digital text on this page, long enough to count as a text layer. " * 3
@@ -213,3 +214,19 @@ async def test_invalid_llamaparse_response_falls_back(body, scanned_pdf):
 
     assert result.failed == [0]
     assert result.pages == {}
+
+
+# ---- logging -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "logged"),
+    [
+        ("redis://localhost:6379", "redis://localhost:6379"),
+        ("redis://:secret@host:6379/0", "redis://host:6379/0"),
+        ("rediss://user:p%40ss@host:6380", "rediss://host:6380"),
+        ("redis://host:6379?password=secret", "redis://host:6379"),
+    ],
+)
+def test_redact_url_removes_credentials(url, logged):
+    assert redact_url(url) == logged

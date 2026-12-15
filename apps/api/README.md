@@ -32,6 +32,7 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - `x-test-clerk-user-id`: Simulates an authenticated user ID without an external Clerk call.
   - `x-test-clerk-email`: Simulates user email.
   - `x-test-clerk-name`: Simulates user display name.
+  - These headers work only when `NODE_ENV` is `development` or `test`. Any other value, or none, disables them.
 
 ### Ingestion (`/v1/memories`)
 - `POST /v1/memories`: Ingests plain text.

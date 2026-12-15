@@ -125,6 +125,26 @@ describe("error envelope", () => {
   });
 });
 
+describe("mock authentication", () => {
+  const originalEnv = process.env.NODE_ENV;
+  const setEnv = (value: string | undefined) => {
+    if (value === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = value;
+  };
+  afterEach(() => setEnv(originalEnv));
+
+  test("header identities are refused unless NODE_ENV is test or development", async () => {
+    for (const env of [undefined, "production"]) {
+      setEnv(env);
+      const res = await app.request("/v1/users/me", { headers: authHeaders });
+      expect(res.status).not.toBe(200);
+    }
+    setEnv("development");
+    const res = await app.request("/v1/users/me", { headers: authHeaders });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe("body limits", () => {
   test("a text body over the limit is a 413", async () => {
     const res = await postText({ text: "a".repeat(2 * 1024 * 1024) });

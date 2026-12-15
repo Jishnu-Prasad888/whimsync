@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from ..config import settings
+from ..utils.errors import UnparseableDocumentError
 from ..utils.logger import get_logger
 
 logger = get_logger("office_converter")
@@ -78,8 +79,10 @@ class OfficeConverterService:
             if generated_pdfs:
                 output_pdf = generated_pdfs[0]
             else:
-                raise FileNotFoundError(
-                    f"LibreOffice exited cleanly but no PDF was generated in {out_dir}"
+                # LibreOffice reports an unreadable input by exiting cleanly without output
+                raise UnparseableDocumentError(
+                    "The document could not be converted to PDF. "
+                    "It may be corrupt or password-protected."
                 )
 
         logger.info(

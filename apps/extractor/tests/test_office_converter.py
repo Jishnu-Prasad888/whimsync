@@ -10,6 +10,7 @@ import pymupdf
 import pytest
 
 from src.services.office_converter import OfficeConverterService
+from src.utils.errors import UnparseableDocumentError
 
 needs_libreoffice = pytest.mark.skipif(
     shutil.which("soffice") is None, reason="LibreOffice is not installed"
@@ -84,15 +85,26 @@ def test_timeout_kills_the_whole_process_tree(tmp_path):
     assert not _is_running(child)
 
 
-def test_crash_hides_server_paths(tmp_path):
+def test_crash_is_retryable_and_hides_server_paths(tmp_path):
     converter = _fake_soffice(tmp_path, "echo 'failed at /srv/secret' >&2\nexit 81")
     source = _docx(tmp_path / "raw.docx", "x")
 
     with pytest.raises(RuntimeError) as exc_info:
         converter.convert_to_pdf(source, tmp_path / "out")
 
+    assert not isinstance(exc_info.value, UnparseableDocumentError)
     assert "81" in str(exc_info.value)
     assert "/srv" not in str(exc_info.value)
+
+
+def test_clean_exit_without_output_is_permanent(tmp_path):
+    converter = _fake_soffice(tmp_path, "exit 0")
+    source = _docx(tmp_path / "raw.docx", "x")
+
+    with pytest.raises(UnparseableDocumentError) as exc_info:
+        converter.convert_to_pdf(source, tmp_path / "out")
+
+    assert str(tmp_path) not in str(exc_info.value)
 
 
 @needs_libreoffice
@@ -114,3 +126,12 @@ def test_parallel_conversions_succeed(tmp_path, monkeypatch):
         texts = list(pool.map(convert, range(3)))
 
     assert texts == [f"Document number {i}" for i in range(3)]
+
+
+@needs_libreoffice
+def test_corrupt_document_is_permanent(tmp_path):
+    source = tmp_path / "raw.docx"
+    source.write_bytes(b"PK\x03\x04 not a real archive")
+
+    with pytest.raises(UnparseableDocumentError):
+        OfficeConverterService().convert_to_pdf(source, tmp_path / "out")

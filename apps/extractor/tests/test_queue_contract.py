@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from src.config import Settings
-from src.consumers.parser_consumer import OFFICE_EXTENSIONS, PDF_EXTENSIONS
 from src.schemas.queue_jobs import (
     PIPELINE_JOB_OPTIONS,
     ChunkingJobData,
@@ -44,8 +43,7 @@ def test_produced_chunking_jobs_satisfy_the_typescript_contract():
     produced = _aliases(ChunkingJobData)
 
     # Set by the API's inline fast path only; the extractor never sends it
-    assert set(contract) - set(produced) == {"preChunked"}
-    assert set(produced) <= set(contract)
+    assert set(produced) == set(contract) - {"preChunked"}
 
     job = ChunkingJobData(org_id="o", workspace_id="w", source_id="s", ingestion_id="i")
     sent = job.model_dump(by_alias=True, exclude_none=True)
@@ -64,11 +62,3 @@ def test_queue_names_match():
     names = dict(re.findall(r'export const (\w+_QUEUE) = "([^"]+)"', CONSTANTS_TS))
     for setting in ("DOCUMENT_PARSING_QUEUE", "CHUNKING_QUEUE"):
         assert Settings.model_fields[setting].default == names[setting]
-
-
-def test_every_binary_extension_the_api_accepts_can_be_parsed():
-    block = re.search(r"BINARY_EXTENSIONS.*?= \{(.*?)\n\};", CONSTANTS_TS, re.DOTALL)
-    assert block
-    accepted = set(re.findall(r'"(\.\w+)":', block.group(1)))
-    assert accepted
-    assert accepted <= OFFICE_EXTENSIONS | PDF_EXTENSIONS

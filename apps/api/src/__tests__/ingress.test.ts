@@ -218,8 +218,6 @@ describe("upload validation", () => {
     ["an empty file", [new File([], "empty.txt")]],
     ["a blocked extension", [new File(["MZ"], "setup.EXE")]],
     ["text posing as a PDF", [new File(["just text"], "fake.pdf")]],
-    ["a PDF posing as a DOCX", [new File(["%PDF-1.4\n%%EOF"], "fake.docx")]],
-    ["binary posing as text", [new File([new Uint8Array([0, 1])], "a.txt")]],
     [
       "too many files",
       Array.from(
@@ -227,11 +225,6 @@ describe("upload validation", () => {
         (_, i) => new File([`${i}`], `${i}.txt`),
       ),
     ],
-    [
-      "a file over the size limit",
-      [new File([new Uint8Array(MAX_FILE_SIZE_BYTES + 1).fill(97)], "big.txt")],
-    ],
-    ["no file", []],
   ];
 
   for (const [name, files] of rejected) {

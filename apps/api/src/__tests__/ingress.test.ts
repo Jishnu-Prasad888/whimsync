@@ -99,6 +99,19 @@ describe("error envelope", () => {
     await expectError(await postText("{bad"), 400, "VALIDATION_ERROR");
   });
 
+  test("an oversized upload is a 413", async () => {
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "multipart/form-data; boundary=x",
+        "Content-Length": String(200 * 1024 * 1024),
+      },
+      body: "x",
+    });
+    await expectError(res, 413, "PAYLOAD_TOO_LARGE");
+  });
+
   test("an unknown route is a 404 in the envelope", async () => {
     await expectError(await app.request("/v1/nope"), 404, "NOT_FOUND");
   });
@@ -183,6 +196,21 @@ describe("NUL characters", () => {
       metadata: JSON.stringify({ key: "\0" }),
     });
     await expectError(res, 400, "VALIDATION_ERROR");
+  });
+
+  test("an organization name is trimmed, required and bounded", async () => {
+    const createOrg = (name: string) =>
+      app.request("/v1/orgs", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    for (const name of ["a\0b", "   ", "x".repeat(256)]) {
+      await expectError(await createOrg(name), 400, "VALIDATION_ERROR");
+    }
+    const res = await createOrg("  Acme  ");
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as Json).name).toBe("Acme");
   });
 
   test("an escaped backslash sequence is ordinary text", async () => {

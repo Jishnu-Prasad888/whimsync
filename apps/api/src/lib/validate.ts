@@ -15,6 +15,18 @@ export const validate = <
   schema: Schema,
 ) =>
   zValidator(target, schema, (result, c) => {
+    // Same check as the workspace guard: Hono alone would also accept `+json`
+    if (
+      target === "json" &&
+      !c.req.header("content-type")?.includes("application/json")
+    ) {
+      return errorResponse(
+        c,
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Content-Type must be application/json",
+      );
+    }
     if (!result.success) {
       return errorResponse(
         c,

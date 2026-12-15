@@ -3,9 +3,11 @@ import { clerk } from "../config/clerk";
 
 export const clerkAuth = createMiddleware(async (c, next) => {
   const testUserId = c.req.header("x-test-clerk-user-id") || null;
+  // Header identities are opt-in: an unset or unknown NODE_ENV must never let a
+  // deployed API trust them
   const isMockAuthEnabled =
     process.env.NODE_ENV === "test" ||
-    (process.env.NODE_ENV !== "production" && Boolean(testUserId));
+    (process.env.NODE_ENV === "development" && Boolean(testUserId));
 
   if (isMockAuthEnabled) {
     c.set("clerkAuth", (() => ({

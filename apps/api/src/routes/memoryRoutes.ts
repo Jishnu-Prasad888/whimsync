@@ -1,6 +1,9 @@
-import { MAX_TOTAL_BYTES } from "@whimsync/core/queue";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import {
+  MAX_JSON_BODY_BYTES,
+  MAX_UPLOAD_BODY_BYTES,
+} from "../config/constants";
 import { memoryController } from "../controllers/memoryController";
 import { validate } from "../lib/validate";
 import {
@@ -18,6 +21,8 @@ router.use("*", clerkAuth, authGuard(), tenantGuard());
 
 router.post(
   "/",
+  // Size limits run before the workspace guard reads the body
+  bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
   workspaceAuthGuard("write"),
   validate("json", CreateMemorySchema),
   (c) => memoryController.ingestText(c),
@@ -25,8 +30,7 @@ router.post(
 
 router.post(
   "/upload",
-  // The size limit runs before the workspace guard reads the body
-  bodyLimit({ maxSize: MAX_TOTAL_BYTES }),
+  bodyLimit({ maxSize: MAX_UPLOAD_BODY_BYTES }),
   workspaceAuthGuard("write"),
   validate("form", UploadMemorySchema),
   (c) => memoryController.ingestFiles(c),

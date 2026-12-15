@@ -69,6 +69,7 @@ def env(monkeypatch):
         state.error_message = error_message
 
     async def update_parsing_complete(**_kwargs):
+        state.metadata_stored_first = bool(state.metadata_writes)
         return state.exists_after
 
     async def update_parse_metadata(ingestion_id, metadata):
@@ -301,3 +302,11 @@ async def test_office_conversion_does_not_block_the_event_loop(env, monkeypatch)
 
     assert heartbeats_during_conversion[0] > 5
     assert FakeQueue.added[0][1]["pdfStorageKey"] == "uploads/o1/w1/ing-1/converted.pdf"
+
+
+async def test_parse_metadata_is_stored_before_the_markdown_key(env):
+    env.metadata = {"failed_pages": [1]}
+
+    await parser_consumer.process_parsing_job(_job())
+
+    assert env.metadata_stored_first

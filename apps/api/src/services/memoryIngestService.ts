@@ -386,11 +386,7 @@ export class MemoryIngestService {
           if (!rawStorageKey) {
             throw new ParseCacheGoneError();
           }
-          // Parsed artifacts are reused only when produced at the same tier
-          const reuseParse =
-            isBinary &&
-            Boolean(cached?.markdownStorageKey) &&
-            cached?.parsingTier === tier;
+          const reuseParse = isBinary && Boolean(cached?.parseReusable);
 
           await tx.insert(schema.ingestions).values({
             id: ingestionId,
@@ -579,8 +575,9 @@ export class MemoryIngestService {
 
   /**
    * Latest non-failed ingestion of identical bytes in the workspace with a
-   * stored raw file, preferring one whose Markdown was already produced at
-   * the requested parsing tier. With `lock`, the row is held `FOR KEY SHARE`
+   * stored raw file, preferring one whose Markdown can be reused
+   * (`parseReusable`): produced at the requested parsing tier, with no pages
+   * the extractor failed to read. With `lock`, the row is held `FOR KEY SHARE`
    * until the transaction ends, so it cannot be deleted meanwhile.
    */
   private async findParseCache(
@@ -590,13 +587,20 @@ export class MemoryIngestService {
     tier: ParsingTier | null,
     options: { lock?: boolean } = {},
   ) {
+    const { markdownStorageKey, parsingTier, parseMetadata } =
+      schema.ingestions;
+    const parseReusable = sql<boolean>`(
+      ${markdownStorageKey} IS NOT NULL
+      AND ${parsingTier} IS NOT DISTINCT FROM ${tier}
+      AND coalesce(${parseMetadata}->'failed_pages', '[]'::jsonb) = '[]'::jsonb
+    )`;
     const query = executor
       .select({
         rawStorageKey: schema.ingestions.rawStorageKey,
         convertedPdfStorageKey: schema.ingestions.convertedPdfStorageKey,
-        markdownStorageKey: schema.ingestions.markdownStorageKey,
-        parsingTier: schema.ingestions.parsingTier,
-        parseMetadata: schema.ingestions.parseMetadata,
+        markdownStorageKey,
+        parseMetadata,
+        parseReusable,
       })
       .from(schema.ingestions)
       .where(
@@ -607,10 +611,7 @@ export class MemoryIngestService {
           isNotNull(schema.ingestions.rawStorageKey),
         ),
       )
-      .orderBy(
-        sql`${schema.ingestions.markdownStorageKey} IS NULL OR ${schema.ingestions.parsingTier} IS DISTINCT FROM ${tier}`,
-        desc(schema.ingestions.createdAt),
-      )
+      .orderBy(desc(parseReusable), desc(schema.ingestions.createdAt))
       .limit(1);
     const [row] = await (options.lock ? query.for("key share") : query);
     return row;

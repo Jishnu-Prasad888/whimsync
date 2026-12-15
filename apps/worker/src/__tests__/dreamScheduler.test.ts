@@ -640,6 +640,85 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
     return { repo, calls };
   }
 
+  const makeInputDeps = (repo: ChunkerRepoLike, calls: string[]) => ({
+    repo,
+    getObjectAsString: async () => {
+      calls.push("getObjectAsString");
+      return " ";
+    },
+    split: async (text: string) => {
+      calls.push("split");
+      return [{ text }];
+    },
+    embedBatch: async (texts: string[]) => {
+      calls.push("embedBatch");
+      return texts.map(() => [0.1]);
+    },
+    schedule: async () => {
+      calls.push("schedule");
+      return { delayMs: 180_000, scheduled: true };
+    },
+    queue: new FakeConsolidationQueue(),
+    scheduleConfig: schedule,
+  });
+
+  test.each([
+    [
+      "missing storage key",
+      { ...baseJob, sourceType: "text_file" },
+      "storage key",
+    ],
+    [
+      "missing inline text",
+      { ...baseJob, rawTextInline: undefined },
+      "raw text",
+    ],
+    [
+      "no pre-chunked rows",
+      { ...baseJob, preChunked: true },
+      "existing chunks",
+    ],
+  ] as const)("fails %s only after the final attempt", async (_name, data, message) => {
+    const { repo, calls } = makeRepo("queued");
+    const deps = makeInputDeps(repo, calls);
+    const job = { id: "c-job", data, attemptsMade: 0, opts: { attempts: 2 } };
+
+    await expect(handleChunkingJob(job, deps)).rejects.toThrow(message);
+    expect(calls).not.toContain("markFailed");
+
+    await expect(
+      handleChunkingJob({ ...job, attemptsMade: 1 }, deps),
+    ).rejects.toThrow(message);
+    expect(calls.filter((call) => call === "markFailed")).toHaveLength(1);
+    for (const call of [
+      "getObjectAsString",
+      "split",
+      "embedBatch",
+      "persistIndexedChunks",
+      "markCompletedEmpty",
+      "schedule",
+    ]) {
+      expect(calls).not.toContain(call);
+    }
+  });
+
+  test.each([
+    ["inline whitespace", { ...baseJob, rawTextInline: " " }],
+    ["inline empty string", { ...baseJob, rawTextInline: "" }],
+    ["file", { ...baseJob, sourceType: "text_file", storageKey: "empty.txt" }],
+  ] as const)("still completes a genuinely empty %s document", async (_name, data) => {
+    const { repo, calls } = makeRepo("queued");
+
+    await handleChunkingJob(
+      { id: "c-job", data, attemptsMade: 0, opts: { attempts: 1 } },
+      makeInputDeps(repo, calls),
+    );
+
+    expect(calls).toContain("markCompletedEmpty");
+    expect(calls).not.toContain("markFailed");
+    expect(calls).not.toContain("embedBatch");
+  });
+
   test("skips chunking and embedding on retry when ingestion is already completed", async () => {
     const { repo, calls } = makeRepo("completed");
     let scheduled = 0;

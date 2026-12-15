@@ -1,11 +1,14 @@
 """What each tier reports when a document, or the service reading it, fails."""
 
+import httpx
 import pymupdf
 import pytest
+from google.genai import errors as genai_errors
 from PIL import Image
 
 from src.parsing.engine import ParsingEngine
 from src.services.llamaparse_service import LlamaParseService
+from src.services.vlm_retry import is_retryable
 from src.services.vlm_service import VLMService
 from src.utils.errors import UnparseableDocumentError
 
@@ -128,3 +131,37 @@ async def test_corrupt_pdf_is_unparseable(content, tmp_path):
         await ParsingEngine().parse(pdf, tmp_path)
 
     assert str(tmp_path) not in str(exc_info.value)
+
+
+# ---- service errors ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        *(genai_errors.APIError(code, {}) for code in (408, 429, 500, 502, 503, 504)),
+        httpx.ReadTimeout("The read operation timed out"),
+        httpx.ConnectError("connection refused"),
+        ConnectionResetError(104, "Connection reset by peer"),
+        TimeoutError(),
+        RuntimeError("503 UNAVAILABLE: model overloaded"),
+    ],
+    ids=repr,
+)
+def test_temporary_errors_are_retryable(error):
+    assert is_retryable(error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # The message mentions a retryable code, but the status decides
+        genai_errors.APIError(400, {"error": {"message": "max 429 tokens"}}),
+        genai_errors.APIError(403, {}),
+        genai_errors.APIError(404, {}),
+        ValueError("bad argument"),
+    ],
+    ids=repr,
+)
+def test_permanent_errors_are_not_retryable(error):
+    assert not is_retryable(error)

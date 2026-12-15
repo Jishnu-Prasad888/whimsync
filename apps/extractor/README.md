@@ -39,7 +39,7 @@ Create `.env` in `apps/extractor` (or rely on the root `.env`):
 | `VLM_MAX_MODEL` | Gemini vision model (Max tier) | `gemini-3.5-flash` |
 | `VLM_BALANCED_MODEL` | Cheaper Gemini vision model for Balanced tier images & fallback | `gemini-3.1-flash-lite` |
 | `VLM_CONCURRENCY` | Max concurrent VLM image requests | `3` |
-| `VLM_MAX_RETRIES` | Max retries on rate limits (429) | `3` |
+| `VLM_MAX_RETRIES` | Max retries per call on temporary failures (408, 429, 5xx, network errors) | `3` |
 | `PARSE_ROUTE_POLICY` | JSON overrides of the per-reason routing policy | unset |
 | `PARSE_MAX_PAID_PAGES` / `PARSE_MAX_IMAGES` | Per-document cost guards (0 = off) | `0` |
 | `LLAMA_CLOUD_API_KEY` | LlamaParse key; unset disables the LlamaParse lane | unset |

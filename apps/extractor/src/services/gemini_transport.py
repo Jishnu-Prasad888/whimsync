@@ -19,8 +19,10 @@ from .vlm_batching import media_resolution_for
 
 def create_client(api_key: str) -> Any:
     from google import genai
+    from google.genai import types
 
-    return genai.Client(api_key=api_key)
+    # Without a timeout, a stalled connection would hold its concurrency slot forever
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=300_000))
 
 
 def transcribe_page(client: Any, *, model: str, prompt: str, image_path: Path) -> str:

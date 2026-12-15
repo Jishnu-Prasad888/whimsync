@@ -3,6 +3,8 @@
 import random
 import re
 
+import httpx
+
 # Longest backoff worth waiting for. Per-minute limits ask for <60s; anything longer
 # indicates an exhausted daily quota, which no retry will fix in a useful timeframe.
 MAX_RETRY_WAIT_SECONDS = 120.0
@@ -23,8 +25,9 @@ def retry_delay(error_text: str, attempt: int) -> float:
     return base * (1 + random.uniform(0, 0.25))
 
 
-# Rate limits and transient overload are worth retrying; anything else (bad key,
-# unknown model, invalid request) will not succeed on retry.
+# Rate limits, server errors and network failures are worth retrying; anything else
+# (bad key, unknown model, invalid request) will not succeed on retry. These markers
+# are for errors that carry no status code.
 _RETRYABLE_MARKERS = (
     "429",
     "resource_exhausted",
@@ -35,6 +38,15 @@ _RETRYABLE_MARKERS = (
 )
 
 
-def is_retryable(error_text: str) -> bool:
-    text = error_text.lower()
+def is_retryable(error: BaseException) -> bool:
+    """
+    Decides by HTTP status when the error carries one (google-genai's `APIError.code`),
+    then by type for network failures, and only then by the message.
+    """
+    code = getattr(error, "code", None)
+    if isinstance(code, int):
+        return code in (408, 429) or 500 <= code < 600
+    if isinstance(error, (httpx.TransportError, ConnectionError, TimeoutError)):
+        return True
+    text = str(error).lower()
     return any(marker in text for marker in _RETRYABLE_MARKERS)

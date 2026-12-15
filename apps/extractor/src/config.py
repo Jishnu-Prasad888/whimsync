@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     # Free-tier Gemini keys are capped at ~15 RPM per model.
     VLM_RPM: float = 0
     VLM_DELAY_SECONDS: float = 0.5
-    VLM_MAX_RETRIES: int = 3
+    VLM_MAX_RETRIES: int = 3  # per call, on 408 / 429 / 5xx / network errors
 
     # Batched figure descriptions: images per Gemini request, bounded by an
     # image-token budget. Gemini 3 bills images by media resolution, not size:

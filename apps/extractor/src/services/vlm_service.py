@@ -85,8 +85,8 @@ class VLMService:
     ) -> str | None:
         """
         Run `request(client)` in a worker thread under the concurrency semaphore
-        and rate limiter, retrying rate limits and transient overload with
-        backoff. Returns None when the call ultimately fails.
+        and rate limiter, retrying temporary failures with backoff. Returns None
+        when the call ultimately fails.
         """
         async with self._semaphore:
             for attempt in range(self.max_retries + 1):
@@ -107,7 +107,7 @@ class VLMService:
                     return result
 
                 except Exception as e:
-                    retryable = is_retryable(str(e))
+                    retryable = is_retryable(e)
                     backoff = retry_delay(str(e), attempt) if retryable else 0.0
                     if retryable and backoff > MAX_RETRY_WAIT_SECONDS:
                         # A multi-minute retryDelay means the quota window (usually the

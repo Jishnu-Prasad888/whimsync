@@ -1,4 +1,5 @@
-import type { ErrorHandler } from "hono";
+import type { ErrorHandler, NotFoundHandler } from "hono";
+import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { errorResponse } from "../lib/apiResponse";
@@ -6,9 +7,24 @@ import { AppError } from "../lib/errors";
 import { getPgErrorCode, pgErrorMap } from "../lib/pgErrorMap";
 import type { AppVariables } from "../types";
 
+/** Error codes for client errors raised by Hono itself (validator, body limit). */
+const HTTP_EXCEPTION_CODES: Record<number, string> = {
+  400: "VALIDATION_ERROR",
+  401: "UNAUTHORIZED",
+  403: "FORBIDDEN",
+  404: "NOT_FOUND",
+  413: "PAYLOAD_TOO_LARGE",
+};
+
+/** Unknown routes (`app.notFound(notFoundHandler)`), in the standard envelope. */
+export const notFoundHandler: NotFoundHandler<{ Variables: AppVariables }> = (
+  c,
+) => errorResponse(c, 404, "NOT_FOUND", "Route not found");
+
 /**
  * Global Error Handler (`app.onError(errorHandler)`).
- * Intercepts Zod validation issues, Postgres driver errors, and operational AppError subclasses.
+ * Intercepts Zod validation issues, Postgres driver errors, operational AppError
+ * subclasses, and client errors thrown by Hono.
  */
 export const errorHandler: ErrorHandler<{ Variables: AppVariables }> = (
   err,
@@ -43,6 +59,15 @@ export const errorHandler: ErrorHandler<{ Variables: AppVariables }> = (
       err.code,
       err.message,
       err.details,
+    );
+  }
+
+  if (err instanceof HTTPException && err.status < 500) {
+    return errorResponse(
+      c,
+      err.status as ContentfulStatusCode,
+      HTTP_EXCEPTION_CODES[err.status] ?? "BAD_REQUEST",
+      err.message || "Invalid request",
     );
   }
 

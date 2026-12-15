@@ -64,18 +64,12 @@ export class StorageService {
     try {
       const dataStream = await this.client.getObject(this.bucket, storageKey);
 
-      return new Promise((resolve, reject) => {
-        let data = "";
-        dataStream.on("data", (chunk: Buffer | string) => {
-          data += chunk;
-        });
-        dataStream.on("end", () => {
-          resolve(data);
-        });
-        dataStream.on("error", (err: Error) => {
-          reject(err);
-        });
-      });
+      // Decoded only once complete: a multi-byte character may span two chunks
+      const chunks: Buffer[] = [];
+      for await (const chunk of dataStream) {
+        chunks.push(Buffer.from(chunk));
+      }
+      return Buffer.concat(chunks).toString("utf-8");
     } catch (error) {
       console.error(
         `[StorageService] Error fetching object ${storageKey}:`,

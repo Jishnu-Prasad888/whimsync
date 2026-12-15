@@ -237,3 +237,46 @@ describe("workspace selection", () => {
     await expectError(other, 415, "UNSUPPORTED_MEDIA_TYPE");
   });
 });
+
+describe("first sign-in", () => {
+  test("parallel requests provision the user exactly once", async () => {
+    // Which unique index conflicts first varies, so try several users
+    const newUserIds = Array.from(
+      { length: 20 },
+      () => `memory-test-user-${crypto.randomUUID()}`,
+    );
+    // Open the pool's connections first: on a cold pool the requests would be
+    // spread out by connection setup and never overlap
+    await Promise.all(
+      Array.from({ length: 10 }, () => db.select().from(schema.users).limit(1)),
+    );
+    try {
+      for (const newUserId of newUserIds) {
+        const statuses = await Promise.all(
+          Array.from({ length: 10 }, async () => {
+            const res = await app.request("/v1/users/me", {
+              headers: { "x-test-clerk-user-id": newUserId },
+            });
+            return res.status;
+          }),
+        );
+        expect(statuses).toEqual(Array(10).fill(200));
+        const orgs = await tenantService.getUserOrgs(newUserId);
+        expect(orgs).toHaveLength(1);
+        expect(await tenantService.resolveWorkspace(orgs[0].id)).not.toBeNull();
+      }
+    } finally {
+      await cleanupUsersAndOrgs(newUserIds);
+    }
+  });
+
+  test("an email that belongs to another user is still a 409", async () => {
+    const res = await app.request("/v1/users/me", {
+      headers: {
+        "x-test-clerk-user-id": `memory-test-user-${crypto.randomUUID()}`,
+        "x-test-clerk-email": `${userId}@whimsync.test`,
+      },
+    });
+    await expectError(res, 409, "CONFLICT");
+  });
+});

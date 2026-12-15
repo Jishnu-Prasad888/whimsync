@@ -12,7 +12,9 @@ export const redisOptions: RedisOptions = {
   // The API only produces jobs (BullMQ requires `null` for workers alone). With
   // `null`, a request would hang for as long as Redis is down.
   maxRetriesPerRequest: 3,
-  lazyConnect: true, // Connect only when commands are issued to avoid eager connection errors during boot/tests
+  // No `lazyConnect`: BullMQ would then call `connect()` itself and keep the
+  // rejection if Redis is down at boot, so the queue would fail until a restart.
+  // Without it ioredis reconnects in the background and the queue recovers.
 };
 
 export const redisConnection = new Redis(redisUrl, redisOptions);

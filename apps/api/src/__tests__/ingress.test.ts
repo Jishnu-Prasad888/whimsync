@@ -213,6 +213,29 @@ describe("body limits", () => {
   });
 });
 
+describe("upload validation", () => {
+  const rejected: [string, File[]][] = [
+    ["an empty file", [new File([], "empty.txt")]],
+    ["a blocked extension", [new File(["MZ"], "setup.EXE")]],
+    ["text posing as a PDF", [new File(["just text"], "fake.pdf")]],
+    [
+      "too many files",
+      Array.from(
+        { length: MAX_FILES_PER_REQUEST + 1 },
+        (_, i) => new File([`${i}`], `${i}.txt`),
+      ),
+    ],
+  ];
+
+  for (const [name, files] of rejected) {
+    test(`rejects ${name} without storing it`, async () => {
+      await expectError(await upload(files), 400, "VALIDATION_ERROR");
+      expect(storageService.uploadFile).not.toHaveBeenCalled();
+      expect(enqueueChunking).not.toHaveBeenCalled();
+    });
+  }
+});
+
 describe("NUL characters", () => {
   test("are a 400 in every stored field", async () => {
     for (const body of [

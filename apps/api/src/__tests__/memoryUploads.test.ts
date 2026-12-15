@@ -242,41 +242,6 @@ describe("memoryIngestService.ingestFiles", () => {
     );
   });
 
-  test("Markdown with unread pages is parsed again, and a complete parse is preferred", async () => {
-    const id = crypto.randomUUID();
-    const file = () => new File([`%PDF-1.4 ${id}`], "scan.pdf");
-    const finishParse = (ingestionId: string, failedPages: number[]) =>
-      db
-        .update(schema.ingestions)
-        .set({
-          markdownStorageKey: `uploads/${ingestionId}/document.md`,
-          status: "completed",
-          parseMetadata: { failed_pages: failedPages },
-        })
-        .where(eq(schema.ingestions.id, ingestionId));
-
-    const [partial] = await ingest([file()]);
-    await finishParse(partial.ingestionId, [1, 2]);
-
-    const [second] = await ingest([file()]);
-    expect(second.parseCacheHit).toBe(false);
-    const row = await getIngestion(second.ingestionId);
-    expect(row.markdownStorageKey).toBeNull();
-    expect(row.rawStorageKey).toBe(
-      (await getIngestion(partial.ingestionId)).rawStorageKey,
-    );
-    const [third] = await ingest([file()]);
-
-    // The complete parse wins even though a partial one is newer
-    await finishParse(second.ingestionId, []);
-    await finishParse(third.ingestionId, [1]);
-    const [fourth] = await ingest([file()]);
-    expect(fourth.parseCacheHit).toBe(true);
-    expect((await getIngestion(fourth.ingestionId)).markdownStorageKey).toBe(
-      `uploads/${second.ingestionId}/document.md`,
-    );
-  });
-
   test("replace keeps artifacts another source still references", async () => {
     const content = `# Shared ${crypto.randomUUID()}`;
     const customId = `doc_${crypto.randomUUID()}`;

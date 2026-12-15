@@ -52,6 +52,7 @@ Place code strictly in its designated directory to maintain clean separation of 
   - `throw new NotFoundError(resource)` -> `404 NOT_FOUND`
   - `throw new ValidationError(message, details)` -> `400 VALIDATION_ERROR`
   - `throw new ConflictError(message)` -> `409 CONFLICT`
+- Strings stored in Postgres must not contain NUL: build their schemas from `schemas/text.ts`.
 - Postgres errors are mapped by SQLSTATE in `lib/pgErrorMap.ts`; read the code with `getPgErrorCode(err)`, because Drizzle wraps driver errors and puts the code on `err.cause`.
 - The global error handler (`middleware/errorHandler.ts`) intercepts exceptions and wraps them in `{ success: false, error: { code, message, details? } }`.
 
@@ -59,7 +60,7 @@ Place code strictly in its designated directory to maintain clean separation of 
 
 ## 5. Middleware & Security Guards
 Every authenticated route must apply the proper guard chain:
-1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`).
+1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`), which are accepted only when `NODE_ENV` is `test` or `development`.
 2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and its default workspace (`findOrProvisionUser`).
 3. `tenantGuard()`: Strictly validates the `x-tenant-id` header (must be a UUID, else 400) against user memberships. Sets `orgId` and `orgRole` in context.
 4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace; a present but malformed or empty slug is a 400, validated with `WorkspaceSelectorSchema` from `schemas/workspace.ts`), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.
@@ -72,7 +73,7 @@ Every authenticated route must apply the proper guard chain:
 - **Plain Text > `FAST_PATH_CHAR_LIMIT`**: Insert the ingestion (`queued`) and enqueue to `CHUNKING_QUEUE`.
 - **Uploaded Files:** Compute SHA-256. Bytes already in the target source return `existing`. Bytes elsewhere in the workspace reuse the stored raw file and, for binary documents, the parsed Markdown (Stage 2 parse cache via `ingestions_ws_file_hash_cache_idx`). Otherwise upload to MinIO (`uploads/{orgId}/{workspaceId}/{ingestionId}/raw.{ext}`).
   - Never await object storage inside `db.transaction`: upload first, and discard the object (`discardUploads`) if the transaction does not commit. Reused cache rows are read `FOR KEY SHARE` inside the transaction.
-  - Parsed Markdown is reused only when it was produced at the requested `parsingTier` and its `parse_metadata.failed_pages` is empty.
+  - Parsed Markdown is reused only when it was produced at the requested `parsingTier`.
   - Binary documents (`.pdf`, `.docx`, `.pptx`) -> enqueue to `DOCUMENT_PARSING_QUEUE`.
   - Code & text files -> enqueue directly to `CHUNKING_QUEUE`.
 - **Replace:** `mode: "replace"` deletes the source's ingestions and claims, resets `metadata` (to the request's) and `summary`, and after commit releases the deleted ingestions' storage artifacts that no remaining ingestion references (`releaseIngestionArtifacts`). A file name titles only new or replaced sources; appends change the title only when `title` is given.

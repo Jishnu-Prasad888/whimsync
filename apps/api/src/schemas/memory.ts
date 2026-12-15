@@ -11,6 +11,12 @@ import {
   isTextLike,
   matchesMagicBytes,
 } from "../lib/fileValidation";
+import {
+  hasNoNul,
+  NUL_MESSAGE,
+  StorableJsonObjectSchema,
+  storableString,
+} from "./text";
 import { WorkspaceSlugSchema } from "./workspace";
 
 /**
@@ -22,9 +28,9 @@ const SourceTargetFields = {
   // Omitted means the org's default workspace
   workspace: WorkspaceSlugSchema.optional(),
   sourceId: z.uuid().optional(),
-  customId: z.string().trim().min(1).max(255).optional(),
+  customId: storableString(255).optional(),
   mode: z.enum(["append", "replace"]).default("append"),
-  title: z.string().trim().min(1).max(500).optional(),
+  title: storableString(500).optional(),
 };
 
 /**
@@ -36,8 +42,6 @@ const IngestionModeFields = {
   taskType: z.enum(["memory", "only_rag"]).default("memory"),
   dreaming: z.enum(["dynamic", "instant"]).default("dynamic"),
 };
-
-const SourceMetadataSchema = z.record(z.string(), z.unknown());
 
 const exclusiveSourceTarget = {
   check: (v: { sourceId?: string; customId?: string }) =>
@@ -53,10 +57,11 @@ export const CreateMemorySchema = z
       .max(
         50000,
         "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
-      ),
+      )
+      .refine(hasNoNul, NUL_MESSAGE),
     ...SourceTargetFields,
     ...IngestionModeFields,
-    metadata: SourceMetadataSchema.optional(),
+    metadata: StorableJsonObjectSchema.optional(),
   })
   .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message);
 
@@ -118,11 +123,11 @@ export const UploadMemorySchema = z
       .string()
       .transform((raw, ctx) => {
         try {
-          return SourceMetadataSchema.parse(JSON.parse(raw));
+          return StorableJsonObjectSchema.parse(JSON.parse(raw));
         } catch {
           ctx.addIssue({
             code: "custom",
-            message: "metadata must be a JSON object",
+            message: "metadata must be a JSON object without NUL characters",
           });
           return z.NEVER;
         }

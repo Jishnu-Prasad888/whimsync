@@ -10,6 +10,8 @@ import {
   test,
 } from "bun:test";
 import { MAX_FILE_SIZE_BYTES, MAX_FILES_PER_REQUEST } from "@whimsync/core";
+import { db, schema } from "@whimsync/db";
+import { eq } from "drizzle-orm";
 import server, { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { storageService } from "../services/storageService";
@@ -51,6 +53,14 @@ async function expectError(res: Response, status: number, code: string) {
   expect(json.success).toBe(false);
   expect(json.error.code).toBe(code);
   return json.error;
+}
+
+async function getIngestion(id: string) {
+  const [row] = await db
+    .select()
+    .from(schema.ingestions)
+    .where(eq(schema.ingestions.id, id));
+  return row;
 }
 
 beforeAll(async () => {
@@ -206,5 +216,24 @@ describe("NUL characters", () => {
   test("an escaped backslash sequence is ordinary text", async () => {
     const res = await postText({ text: "ok", metadata: { key: "\\u0000" } });
     expect(res.status).toBe(202);
+  });
+});
+
+describe("workspace selection", () => {
+  test("only application/json is accepted, and its workspace is used", async () => {
+    const [workspace] = await db
+      .insert(schema.workspaces)
+      .values({ orgId, slug: "research", name: "Research" })
+      .returning();
+    const body = { text: "Scoped memory.", workspace: "research" };
+
+    const res = await postText(body, "application/json; charset=utf-8");
+    expect(res.status).toBe(202);
+    const { data } = (await res.json()) as Json;
+    const row = await getIngestion(data.ingestionId);
+    expect(row.workspaceId).toBe(workspace.id);
+
+    const other = await postText(body, "application/vnd.api+json");
+    await expectError(other, 415, "UNSUPPORTED_MEDIA_TYPE");
   });
 });

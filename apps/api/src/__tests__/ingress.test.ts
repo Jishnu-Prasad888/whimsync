@@ -99,6 +99,19 @@ describe("error envelope", () => {
     await expectError(await postText("{bad"), 400, "VALIDATION_ERROR");
   });
 
+  test("an oversized upload is a 413", async () => {
+    const res = await app.request("/v1/memories/upload", {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "multipart/form-data; boundary=x",
+        "Content-Length": String(200 * 1024 * 1024),
+      },
+      body: "x",
+    });
+    await expectError(res, 413, "PAYLOAD_TOO_LARGE");
+  });
+
   test("an unknown route is a 404 in the envelope", async () => {
     await expectError(await app.request("/v1/nope"), 404, "NOT_FOUND");
   });
@@ -185,6 +198,21 @@ describe("NUL characters", () => {
     await expectError(res, 400, "VALIDATION_ERROR");
   });
 
+  test("an organization name is trimmed, required and bounded", async () => {
+    const createOrg = (name: string) =>
+      app.request("/v1/orgs", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    for (const name of ["a\0b", "   ", "x".repeat(256)]) {
+      await expectError(await createOrg(name), 400, "VALIDATION_ERROR");
+    }
+    const res = await createOrg("  Acme  ");
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as Json).name).toBe("Acme");
+  });
+
   test("an escaped backslash sequence is ordinary text", async () => {
     const res = await postText({ text: "ok", metadata: { key: "\\u0000" } });
     expect(res.status).toBe(202);
@@ -192,25 +220,21 @@ describe("NUL characters", () => {
 });
 
 describe("workspace selection", () => {
-  test("the body's workspace is used for every JSON content type", async () => {
+  test("only application/json is accepted, and its workspace is used", async () => {
     const [workspace] = await db
       .insert(schema.workspaces)
       .values({ orgId, slug: "research", name: "Research" })
       .returning();
+    const body = { text: "Scoped memory.", workspace: "research" };
 
-    for (const contentType of [
-      "application/json; charset=utf-8",
-      "application/vnd.api+json",
-    ]) {
-      const res = await postText(
-        { text: "Scoped memory.", workspace: "research" },
-        contentType,
-      );
-      expect(res.status).toBe(202);
-      const { data } = (await res.json()) as Json;
-      const row = await getIngestion(data.ingestionId);
-      expect(row.workspaceId).toBe(workspace.id);
-    }
+    const res = await postText(body, "application/json; charset=utf-8");
+    expect(res.status).toBe(202);
+    const { data } = (await res.json()) as Json;
+    const row = await getIngestion(data.ingestionId);
+    expect(row.workspaceId).toBe(workspace.id);
+
+    const other = await postText(body, "application/vnd.api+json");
+    await expectError(other, 415, "UNSUPPORTED_MEDIA_TYPE");
   });
 });
 

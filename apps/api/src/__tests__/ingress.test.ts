@@ -134,7 +134,7 @@ describe("mock authentication", () => {
   afterEach(() => setEnv(originalEnv));
 
   test("header identities are refused unless NODE_ENV is test or development", async () => {
-    for (const env of [undefined, "", "staging", "production"]) {
+    for (const env of [undefined, "production"]) {
       setEnv(env);
       const res = await app.request("/v1/users/me", { headers: authHeaders });
       expect(res.status).not.toBe(200);

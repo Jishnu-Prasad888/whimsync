@@ -104,6 +104,40 @@ async def test_failed_page_does_not_hide_the_readable_ones(tier, vlm, tmp_path):
     assert parsed.metadata["failed_pages"] == [1]
 
 
+# ---- Max tier routing ----------------------------------------------------------
+
+
+async def test_max_tier_sends_dense_tables_to_the_vlm(vlm, tmp_path):
+    vlm["answer"] = "| transcribed |"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    rows, cols = 30, 8
+    for r in range(rows + 1):
+        page.draw_line((40, 60 + r * 22), (40 + cols * 64, 60 + r * 22))
+    for c in range(cols + 1):
+        page.draw_line((40 + c * 64, 60), (40 + c * 64, 60 + rows * 22))
+    for r in range(rows):
+        for c in range(cols):
+            page.insert_text((44 + c * 64, 75 + r * 22), f"val {r}-{c}xx", fontsize=10)
+    pdf = _save(doc, tmp_path / "table.pdf")
+
+    parsed = await ParsingEngine().parse(pdf, tmp_path, "max")
+
+    assert parsed.metadata["vlm_pages"] == [0]
+    assert parsed.markdown == "| transcribed |"
+
+
+async def test_max_tier_still_reads_plain_text_digitally(vlm, tmp_path):
+    doc = pymupdf.open()
+    _add_text(doc)
+    pdf = _save(doc, tmp_path / "text.pdf")
+
+    parsed = await ParsingEngine().parse(pdf, tmp_path, "max")
+
+    assert vlm["calls"] == []
+    assert "Readable digital text" in parsed.markdown
+
+
 # ---- unparseable documents -----------------------------------------------------
 
 

@@ -2,6 +2,16 @@ export const PG_UNIQUE_VIOLATION = "23505";
 export const PG_CHECK_VIOLATION = "23514";
 export const PG_FOREIGN_KEY_VIOLATION = "23503";
 export const PG_INVALID_TEXT_REPRESENTATION = "22P02";
+export const PG_CHARACTER_NOT_IN_REPERTOIRE = "22021";
+export const PG_UNTRANSLATABLE_CHARACTER = "22P05";
+
+// NUL cannot be stored in text (22021) or jsonb (22P05). Schemas reject it
+// first; this covers strings that reach a query some other way.
+const UNSUPPORTED_CHARACTER = {
+  status: 400,
+  code: "VALIDATION_ERROR",
+  message: "Text contains characters that cannot be stored.",
+};
 
 /**
  * SQLSTATE of a Postgres error. Drizzle wraps driver errors in a
@@ -43,4 +53,6 @@ export const pgErrorMap: Record<
     code: "VALIDATION_ERROR",
     message: "Invalid identifier format.",
   },
+  [PG_CHARACTER_NOT_IN_REPERTOIRE]: UNSUPPORTED_CHARACTER,
+  [PG_UNTRANSLATABLE_CHARACTER]: UNSUPPORTED_CHARACTER,
 };

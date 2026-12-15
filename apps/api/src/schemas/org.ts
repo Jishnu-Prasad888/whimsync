@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { storableString } from "./text";
 
 export const CreateOrgSchema = z.object({
-  name: z.string().min(1, "Organization name cannot be empty"),
+  name: storableString(255),
 });
 
 export const OrgSummarySchema = z.object({

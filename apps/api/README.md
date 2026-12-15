@@ -32,18 +32,22 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - `x-test-clerk-user-id`: Simulates an authenticated user ID without an external Clerk call.
   - `x-test-clerk-email`: Simulates user email.
   - `x-test-clerk-name`: Simulates user display name.
+  - These headers work only when `NODE_ENV` is `development` or `test`. Any other value, or none, disables them.
 
 ### Ingestion (`/v1/memories`)
 - `POST /v1/memories`: Ingests plain text.
   - Body: `{ "text": string, "workspace"?: string, "sourceId"?: uuid, "customId"?: string, "mode"?: "append" | "replace", "title"?: string, "metadata"?: object }`
+  - `Content-Type` must be `application/json`; anything else gets `415 UNSUPPORTED_MEDIA_TYPE`.
   - `workspace` is a slug; omit it for the org's default workspace.
   - Every ingestion belongs to a **source**. Pass `sourceId` or `customId` (not both) to append to an existing source, e.g. one source per chat session (`customId: "chat_session_1"`); a new `customId` creates the source. With neither, a new source is created. `mode: "replace"` deletes the source's earlier ingestions and claims first.
   - `metadata` is merged into the source's metadata and copied onto its extracted claims.
   - Returns `202 Accepted` with `{ sourceId, ingestionId, chunkId?, status: "accepted" }`.
+  - Returns `413 PAYLOAD_TOO_LARGE` for bodies over 1 MB.
 - `POST /v1/memories/upload`: Accepts `multipart/form-data` with one or more files in the `file` field.
   - Form fields: `file` (files), `workspace`, `sourceId`, `customId`, `mode`, `title`, `metadata` (JSON string), `tier` (`"balanced" | "max"`, default `"balanced"`).
   - Without `sourceId`/`customId` each file becomes its own source; with one, every file is an ingestion of that source.
   - Returns `202 Accepted` with per-file `{ fileName, sourceId, ingestionId, status, parseCacheHit }`. `status` is `"existing"` when identical bytes are already in the target source. Identical bytes elsewhere in the workspace reuse the stored file and parsed Markdown (`parseCacheHit: true`).
+  - Limits: 15 MB per file, 10 files per request. Larger bodies get `413 PAYLOAD_TOO_LARGE`.
 
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.

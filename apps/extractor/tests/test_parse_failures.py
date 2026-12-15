@@ -7,7 +7,6 @@ from google.genai import errors as genai_errors
 from PIL import Image
 
 from src.parsing.engine import ParsingEngine
-from src.services.gemini_transport import create_client
 from src.services.llamaparse_service import LlamaParseService
 from src.services.vlm_retry import is_retryable
 from src.services.vlm_service import VLMService
@@ -166,8 +165,3 @@ def test_temporary_errors_are_retryable(error):
 )
 def test_permanent_errors_are_not_retryable(error):
     assert not is_retryable(error)
-
-
-def test_gemini_client_has_a_request_timeout():
-    client = create_client("test-key")
-    assert client._api_client._http_options.timeout == 300_000

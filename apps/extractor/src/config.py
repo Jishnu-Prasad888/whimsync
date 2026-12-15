@@ -52,7 +52,6 @@ class Settings(BaseSettings):
     VLM_RPM: float = 0
     VLM_DELAY_SECONDS: float = 0.5
     VLM_MAX_RETRIES: int = 3  # per call, on 408 / 429 / 5xx / network errors
-    VLM_TIMEOUT_SECONDS: float = 300.0  # per request
 
     # Batched figure descriptions: images per Gemini request, bounded by an
     # image-token budget. Gemini 3 bills images by media resolution, not size:

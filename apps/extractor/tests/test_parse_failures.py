@@ -25,8 +25,7 @@ def _save(doc, path, **kwargs):
 # ---- unparseable documents -----------------------------------------------------
 
 
-@pytest.mark.parametrize("tier", TIERS)
-async def test_encrypted_pdf_is_unparseable(tier, tmp_path):
+async def test_encrypted_pdf_is_unparseable(tmp_path):
     doc = pymupdf.open()
     _add_text(doc)
     pdf = _save(
@@ -38,7 +37,7 @@ async def test_encrypted_pdf_is_unparseable(tier, tmp_path):
     )
 
     with pytest.raises(UnparseableDocumentError, match="password-protected"):
-        await ParsingEngine().parse(pdf, tmp_path, tier)
+        await ParsingEngine().parse(pdf, tmp_path)
 
 
 @pytest.mark.parametrize("content", [b"", b"%PDF-1.4\n% junk\n%%EOF\n"])

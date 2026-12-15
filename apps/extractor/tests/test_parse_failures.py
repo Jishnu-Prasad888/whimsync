@@ -199,3 +199,17 @@ def test_temporary_errors_are_retryable(error):
 )
 def test_permanent_errors_are_not_retryable(error):
     assert not is_retryable(error)
+
+
+@pytest.mark.parametrize("body", ["<html>gateway</html>", "[]"])
+async def test_invalid_llamaparse_response_falls_back(body, scanned_pdf):
+    service = LlamaParseService(
+        api_key="key",
+        max_retries=0,
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, text=body)),
+    )
+
+    result = await service.parse_pages(scanned_pdf, [0])
+
+    assert result.failed == [0]
+    assert result.pages == {}

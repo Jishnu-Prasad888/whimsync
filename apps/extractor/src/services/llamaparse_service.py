@@ -146,7 +146,13 @@ class LlamaParseService:
                 continue
             if resp.status_code >= 400:
                 raise LlamaParseError(f"{method} {url}: HTTP {resp.status_code} {resp.text[:300]}")
-            return resp.json()
+            try:
+                body = resp.json()
+            except ValueError as e:
+                raise LlamaParseError(f"{method} {url}: response is not JSON") from e
+            if not isinstance(body, dict):
+                raise LlamaParseError(f"{method} {url}: unexpected response body")
+            return body
         raise LlamaParseError(f"{method} {url}: retries exhausted")
 
     async def _upload(self, client: httpx.AsyncClient, pdf_path: Path) -> str:

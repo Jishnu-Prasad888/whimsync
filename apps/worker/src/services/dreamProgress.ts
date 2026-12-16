@@ -31,7 +31,6 @@ export interface ClaimedChunk {
 
 export interface PendingDreamStats {
   count: number;
-  approxTokens: number;
   oldestPendingAt: Date | null;
   hasInstant: boolean;
 }
@@ -44,7 +43,6 @@ export async function getPendingDreamStats(
   const [row] = await db
     .select({
       count: sql<number>`count(*)::int`,
-      approxTokens: sql<number>`COALESCE(SUM(CEIL(char_length(${schema.chunks.rawText}) / 4.0)), 0)::int`,
       oldestPendingAt: sql<
         Date | string | null
       >`MIN(${schema.chunks.createdAt})`,
@@ -64,7 +62,6 @@ export async function getPendingDreamStats(
     );
   return {
     count: row?.count ?? 0,
-    approxTokens: row?.approxTokens ?? 0,
     oldestPendingAt: row?.oldestPendingAt
       ? new Date(row.oldestPendingAt)
       : null,

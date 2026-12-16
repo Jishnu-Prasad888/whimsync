@@ -37,30 +37,21 @@ export interface ScheduleDeps {
 
 /**
  * Delay before a source's consolidation runs:
- * - `instant` or pending chunks reaching `flushChunkThreshold` /
- *   `flushTokenThreshold`: 0ms (flush now).
+ * - `instant` or pending chunks reaching `flushChunkThreshold`: 0ms (flush now).
  * - Otherwise: `inactivityDelayMs`, clamped by `maxWaitMs` since the oldest
  *   pending chunk so a slow drip cannot reset the timer forever.
  */
 export function computeScheduleDelayMs(
   params: {
     mode: DreamingMode;
-    pending: Pick<
-      PendingDreamStats,
-      "count" | "approxTokens" | "oldestPendingAt"
-    >;
+    pending: Pick<PendingDreamStats, "count" | "oldestPendingAt">;
     now?: Date;
   },
   schedule: DreamingConfig["schedule"],
 ): number {
   if (params.mode === "instant") return 0;
   const { pending } = params;
-  if (
-    pending.count >= schedule.flushChunkThreshold ||
-    pending.approxTokens >= schedule.flushTokenThreshold
-  ) {
-    return 0;
-  }
+  if (pending.count >= schedule.flushChunkThreshold) return 0;
   const nowMs = (params.now ?? new Date()).getTime();
   const ageMs = pending.oldestPendingAt
     ? Math.max(0, nowMs - pending.oldestPendingAt.getTime())

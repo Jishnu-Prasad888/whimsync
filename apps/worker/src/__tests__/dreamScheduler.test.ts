@@ -132,7 +132,7 @@ describe("computeScheduleDelayMs", () => {
       computeScheduleDelayMs(
         {
           mode: "dynamic",
-          pending: { count: 4, approxTokens: 200, oldestPendingAt: NOW },
+          pending: { count: 4, oldestPendingAt: NOW },
           now: NOW,
         },
         schedule,
@@ -148,7 +148,6 @@ describe("computeScheduleDelayMs", () => {
           mode: "dynamic",
           pending: {
             count: 4,
-            approxTokens: 200,
             oldestPendingAt: fourteenMinAgo,
           },
           now: NOW,
@@ -164,7 +163,6 @@ describe("computeScheduleDelayMs", () => {
           mode: "dynamic",
           pending: {
             count: 4,
-            approxTokens: 200,
             oldestPendingAt: sixteenMinAgo,
           },
           now: NOW,
@@ -174,23 +172,12 @@ describe("computeScheduleDelayMs", () => {
     ).toBe(0);
   });
 
-  test("flushes immediately at chunk threshold, token threshold, or instant mode", () => {
+  test("flushes immediately at chunk threshold or instant mode", () => {
     expect(
       computeScheduleDelayMs(
         {
           mode: "dynamic",
-          pending: { count: 15, approxTokens: 500, oldestPendingAt: NOW },
-          now: NOW,
-        },
-        schedule,
-      ),
-    ).toBe(0);
-
-    expect(
-      computeScheduleDelayMs(
-        {
-          mode: "dynamic",
-          pending: { count: 2, approxTokens: 3000, oldestPendingAt: NOW },
+          pending: { count: 15, oldestPendingAt: NOW },
           now: NOW,
         },
         schedule,
@@ -201,7 +188,7 @@ describe("computeScheduleDelayMs", () => {
       computeScheduleDelayMs(
         {
           mode: "instant",
-          pending: { count: 1, approxTokens: 10, oldestPendingAt: NOW },
+          pending: { count: 1, oldestPendingAt: NOW },
           now: NOW,
         },
         schedule,
@@ -222,7 +209,6 @@ describe("scheduleConsolidation", () => {
       {
         getPendingStats: async () => ({
           count: 0,
-          approxTokens: 0,
           oldestPendingAt: null,
           hasInstant: false,
         }),
@@ -248,7 +234,6 @@ describe("scheduleConsolidation", () => {
         now: NOW,
         getPendingStats: async () => ({
           count: 4,
-          approxTokens: 200,
           oldestPendingAt: NOW,
           hasInstant: false,
         }),
@@ -271,7 +256,6 @@ describe("scheduleConsolidation", () => {
         now: NOW,
         getPendingStats: async () => ({
           count: 11,
-          approxTokens: 400,
           oldestPendingAt: NOW,
           hasInstant: false,
         }),
@@ -293,7 +277,6 @@ describe("scheduleConsolidation", () => {
     const queue = new FakeConsolidationQueue();
     let stats: PendingDreamStats = {
       count: 4,
-      approxTokens: 200,
       oldestPendingAt: NOW,
       hasInstant: false,
     };
@@ -321,7 +304,6 @@ describe("scheduleConsolidation", () => {
 
     stats = {
       count: 15,
-      approxTokens: 900,
       oldestPendingAt: NOW,
       hasInstant: false,
     };
@@ -362,7 +344,6 @@ describe("scheduleConsolidation", () => {
         now: NOW,
         getPendingStats: async () => ({
           count: 1,
-          approxTokens: 20,
           oldestPendingAt: NOW,
           hasInstant: true,
         }),
@@ -392,7 +373,6 @@ describe("scheduleConsolidation", () => {
         now: NOW,
         getPendingStats: async () => ({
           count: 2,
-          approxTokens: 40,
           oldestPendingAt: NOW,
           hasInstant: false,
         }),
@@ -452,7 +432,6 @@ describe("acquireSourceLock and handleConsolidationJob", () => {
           },
           getPendingStats: async () => ({
             count: 0,
-            approxTokens: 0,
             oldestPendingAt: null,
             hasInstant: false,
           }),
@@ -506,7 +485,6 @@ describe("acquireSourceLock and handleConsolidationJob", () => {
         }),
         getPendingStats: async () => ({
           count: 2,
-          approxTokens: 80,
           oldestPendingAt: NOW,
           hasInstant: false,
         }),
@@ -567,7 +545,6 @@ describe("acquireSourceLock and handleConsolidationJob", () => {
         }),
         getPendingStats: async () => ({
           count: 1,
-          approxTokens: 40,
           oldestPendingAt: NOW,
           hasInstant: false,
         }),

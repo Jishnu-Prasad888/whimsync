@@ -216,7 +216,7 @@ Paragraph two is here.`;
     expect(withOffsets[0].chunkStartOffset).toBe(0);
     expect(withOffsets[0].chunkEndOffset).toBeGreaterThan(0);
     expect(withOffsets[1].chunkStartOffset).toBeGreaterThanOrEqual(
-      withOffsets[0].chunkEndOffset!,
+      withOffsets[0].chunkEndOffset,
     );
   });
 
@@ -269,13 +269,9 @@ Quick Sort has an average time complexity of O(n log n).
     );
 
     // Verify monotonic character offsets
-    for (let i = 0; i < chunks.length; i++) {
-      if (chunks[i].chunkStartOffset !== null) {
-        expect(chunks[i].chunkStartOffset).toBeGreaterThanOrEqual(0);
-        expect(chunks[i].chunkEndOffset).toBeGreaterThan(
-          chunks[i].chunkStartOffset!,
-        );
-      }
+    for (const chunk of chunks) {
+      expect(chunk.chunkStartOffset).toBeGreaterThanOrEqual(0);
+      expect(chunk.chunkEndOffset).toBeGreaterThan(chunk.chunkStartOffset);
     }
   });
 });

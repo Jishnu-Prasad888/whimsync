@@ -6,7 +6,7 @@ import {
   splitPlainText,
   splitPureCode,
 } from "./splitters";
-import { CHUNK_SIZE, type ChunkItem } from "./types";
+import { CHUNK_SIZE, type ChunkItem, type PositionedChunk } from "./types";
 
 export interface RouteAndChunkOptions {
   fileExtension?: string | null;
@@ -84,7 +84,7 @@ export class ChunkerEngine {
   /**
    * Computes monotonic character offsets for all chunks.
    */
-  calculateOffsets(sourceText: string, chunks: ChunkItem[]): ChunkItem[] {
+  calculateOffsets(sourceText: string, chunks: ChunkItem[]): PositionedChunk[] {
     return calculateChunkOffsets(sourceText, chunks);
   }
 
@@ -94,7 +94,7 @@ export class ChunkerEngine {
   async process(
     sourceText: string,
     options?: RouteAndChunkOptions,
-  ): Promise<ChunkItem[]> {
+  ): Promise<PositionedChunk[]> {
     const chunks = await this.routeAndChunk(
       sourceText,
       options?.fileExtension,

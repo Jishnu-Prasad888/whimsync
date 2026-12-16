@@ -291,7 +291,7 @@ Paragraph two is here.`;
     expect(withOffsets[0].chunkStartOffset).toBe(0);
     expect(withOffsets[0].chunkEndOffset).toBeGreaterThan(0);
     expect(withOffsets[1].chunkStartOffset).toBeGreaterThanOrEqual(
-      withOffsets[0].chunkEndOffset!,
+      withOffsets[0].chunkEndOffset,
     );
   });
 

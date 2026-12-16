@@ -1,4 +1,4 @@
-import type { ChunkItem } from "../types";
+import type { ChunkItem, PositionedChunk } from "../types";
 
 /**
  * Sequential monotonic character offset calculator.
@@ -12,7 +12,7 @@ import type { ChunkItem } from "../types";
 export function calculateChunkOffsets(
   sourceText: string,
   chunks: ChunkItem[],
-): ChunkItem[] {
+): PositionedChunk[] {
   let currentSearchIndex = 0;
   let matchedCount = 0;
 
@@ -96,9 +96,13 @@ function estimatePrefixEnd(
 /**
  * Places chunks that were not found between their neighbours: from the
  * previous chunk's end (never before its start) up to the next located
- * chunk's start, clamped to the document. Mutates `chunks` in place.
+ * chunk's start, clamped to the document. Mutates `chunks` in place, so
+ * afterwards every chunk has both offsets (the `asserts` return type).
  */
-function estimateMissingOffsets(sourceLength: number, chunks: ChunkItem[]) {
+function estimateMissingOffsets(
+  sourceLength: number,
+  chunks: ChunkItem[],
+): asserts chunks is PositionedChunk[] {
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
     if (chunk.chunkStartOffset != null) {

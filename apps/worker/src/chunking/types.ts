@@ -27,3 +27,10 @@ export interface InsertedChunkRecord {
   offsetsApproximate: boolean;
   headingPath: string | null;
 }
+
+/** A chunk after `calculateChunkOffsets`: both offsets are always set. */
+export type PositionedChunk = ChunkItem & {
+  chunkStartOffset: number;
+  chunkEndOffset: number;
+  offsetsApproximate: boolean;
+};

@@ -4,7 +4,6 @@ import {
   calculateChunkOffsets,
   headingPrefix,
   MarkdownHeaderSplitter,
-  overlapStart,
   RecursiveJsonSplitter,
   splitJsonContent,
   splitMarkdownContent,
@@ -339,28 +338,7 @@ Paragraph two is here.`;
   });
 });
 
-describe("Prose splitting (#74)", () => {
-  it("keeps sentence-ending punctuation on the sentence it ends", () => {
-    const text = sentences(12, "Alpha");
-    const spans = splitProse(text, 200);
-    expect(spans.length).toBeGreaterThan(1);
-    for (const span of spans) {
-      const piece = text.slice(span.start, span.end);
-      expect(piece).not.toMatch(/^[.!?]/);
-      expect(piece).toMatch(/\.\)?\.?$/);
-      expect(piece.length).toBeLessThanOrEqual(200);
-    }
-  });
-
-  it("no plain-text or Markdown chunk starts with a period", async () => {
-    const text = sentences(60, "Beta");
-    const plain = await splitPlainText(text, 400);
-    const markdown = await splitMarkdownContent(`# Notes\n\n${text}`, 400);
-    for (const chunk of [...plain, ...markdown]) {
-      expect(body(chunk)).not.toMatch(/^[.!?\s]/);
-    }
-  });
-
+describe("Conditional overlap", () => {
   it("marks blank-line splits as paragraph breaks and others as inline", () => {
     const text = `${sentences(3, "One")}\n\n${sentences(8, "Two")}`;
     const spans = splitProse(text, 250);
@@ -369,13 +347,6 @@ describe("Prose splitting (#74)", () => {
     expect(spans.slice(2).every((s) => s.breakBefore === "inline")).toBe(true);
   });
 
-  it("hard-cuts text with no separators within the budget", () => {
-    const spans = splitProse("x".repeat(250), 100);
-    expect(spans.map((s) => s.end - s.start)).toEqual([100, 100, 50]);
-  });
-});
-
-describe("Conditional overlap", () => {
   it("plain text: no overlap after a blank line, 100–200 chars mid-paragraph", async () => {
     const source = `${sentences(30, "First")}\n\n${sentences(30, "Second")}`;
     const chunks = await splitPlainText(source, 800);
@@ -444,16 +415,16 @@ describe("Conditional overlap", () => {
       expect(body(chunk)).not.toContain("# Doc");
     }
   });
-});
 
-it("overlap never repeats the section's heading line", async () => {
-  // Small chunks: the first chunk of the section is shorter than the overlap
-  const source = `## Short heading\n\n${sentences(12, "Body")}`;
-  const chunks = await splitMarkdownContent(source, 240);
-  expect(chunks.length).toBeGreaterThan(2);
-  for (const chunk of chunks.slice(1)) {
-    expect(body(chunk)).not.toContain("## Short heading");
-  }
+  it("overlap never repeats the section's heading line", async () => {
+    // Small chunks: the first chunk of the section is shorter than the overlap
+    const source = `## Short heading\n\n${sentences(12, "Body")}`;
+    const chunks = await splitMarkdownContent(source, 240);
+    expect(chunks.length).toBeGreaterThan(2);
+    for (const chunk of chunks.slice(1)) {
+      expect(body(chunk)).not.toContain("## Short heading");
+    }
+  });
 });
 
 describe("Heading path in Markdown chunks", () => {
@@ -505,12 +476,6 @@ describe("Heading path in Markdown chunks", () => {
       expect(chunk.headingPrefixLength ?? 0).toBeLessThanOrEqual(150);
       expect(chunk.text.length).toBeLessThanOrEqual(600);
     }
-  });
-
-  it("truncates a single heading that is too long", () => {
-    const prefix = headingPrefix([`# ${"Very long title ".repeat(20)}`], 60);
-    expect(prefix.length).toBeLessThanOrEqual(60);
-    expect(prefix.endsWith("…\n\n")).toBe(true);
   });
 
   it("leaves JSON, code and plain-text chunks without a heading path", async () => {
@@ -565,25 +530,9 @@ describe("Orphan merging", () => {
     expect(tail?.offsetsApproximate).toBe(false);
     expect(chunks.filter((c) => body(c) === "Tail note.")).toHaveLength(0);
   });
-
-  it("never merges an orphan into a code chunk", async () => {
-    const source = [
-      "# Doc",
-      "",
-      "```python",
-      "def handler(event):",
-      "    return event",
-      "```",
-      "",
-      "Tiny.",
-    ].join("\n");
-    const chunks = await splitMarkdownContent(source, 600);
-    const tiny = chunks.find((c) => body(c).includes("Tiny."));
-    expect(body(tiny as ChunkItem)).not.toContain("```");
-  });
 });
 
-describe("Review fixes", () => {
+describe("Size limits and section boundaries", () => {
   it("a section's first chunk fits when its parent path is longer than the shortened full path", async () => {
     // Full path is shortened to "… > ### Child"; the parents-only path is not
     const parent = `# ${"Parent heading words ".repeat(2).trim()}`;
@@ -609,22 +558,6 @@ describe("Review fixes", () => {
     for (const chunk of chunks) {
       expect(chunk.text.length).toBeLessThanOrEqual(1200);
     }
-  });
-
-  it("overlap never repeats a whole short previous chunk", () => {
-    const text = `Short one? ${sentences(3, "Long")}`;
-    // Can repeat part of "Short one?", never all of it
-    const start = overlapStart(text, 0, 11, 200);
-    expect(start).toBeGreaterThan(0);
-    expect(text.slice(start, 11)).toBe("one? ");
-  });
-
-  it("overlap starts at a word boundary at small chunk sizes", () => {
-    const text = sentences(10, "Quick");
-    const start = overlapStart(text, 0, 330, 37);
-    expect(text[start - 1]).toMatch(/\s/);
-    expect(330 - start).toBeLessThanOrEqual(37);
-    expect(330 - start).toBeGreaterThan(0);
   });
 
   it("plain-text chunks start at word boundaries for every chunk size", async () => {

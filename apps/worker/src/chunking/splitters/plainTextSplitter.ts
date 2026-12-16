@@ -1,5 +1,5 @@
-import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { CHUNK_SIZE, type ChunkItem } from "../types";
+import { createProseSplitter } from "./proseSplitter";
 
 /**
  * Splits plain text using LangChain's RecursiveCharacterTextSplitter.
@@ -9,15 +9,11 @@ export async function splitPlainText(
   maxChunkSize: number = CHUNK_SIZE,
   chunkOverlap: number = 100,
 ): Promise<ChunkItem[]> {
-  const splitter = new RecursiveCharacterTextSplitter({
-    chunkSize: maxChunkSize,
-    chunkOverlap,
-    separators: ["\n\n", "\n", ". ", " ", ""],
-  });
+  const splitter = createProseSplitter(maxChunkSize, chunkOverlap);
 
   const docs = await splitter.createDocuments([text]);
   return docs.map((doc) => ({
-    text: doc.pageContent,
+    text: doc.pageContent.trim(),
     headingPath: null,
   }));
 }

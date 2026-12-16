@@ -1,7 +1,7 @@
-import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { chunk as codeChunk } from "code-chunk";
 import { detectPureCodeLanguage } from "../detectors/languageDetector";
 import { CHUNK_SIZE, type ChunkItem, type HeaderSplitSection } from "../types";
+import { createProseSplitter, type ProseSplitter } from "./proseSplitter";
 
 /**
  * Structural line-by-line state machine for Markdown documents:
@@ -137,6 +137,35 @@ function mergeOrphanedChunks(
 }
 
 /**
+ * Splits prose when it exceeds `maxChunkSize` and appends trimmed non-empty chunks.
+ */
+async function pushProseChunks(
+  rawChunks: ChunkItem[],
+  text: string,
+  headingPath: string | null,
+  maxChunkSize: number,
+  proseSplitter: ProseSplitter,
+): Promise<void> {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return;
+  }
+
+  if (trimmed.length <= maxChunkSize) {
+    rawChunks.push({ text: trimmed, headingPath });
+    return;
+  }
+
+  const docs = await proseSplitter.createDocuments([trimmed]);
+  for (const doc of docs) {
+    const chunkText = doc.pageContent.trim();
+    if (chunkText) {
+      rawChunks.push({ text: chunkText, headingPath });
+    }
+  }
+}
+
+/**
  * Splits Markdown text:
  * 1. Extracts all code fences (```lang ... ```).
  * 2. Runs each extracted code fence through code-chunk AST with contextualized signatures.
@@ -213,11 +242,7 @@ export async function splitMarkdownContent(
   );
   const rawChunks: ChunkItem[] = [];
 
-  const proseSplitter = new RecursiveCharacterTextSplitter({
-    chunkSize: maxChunkSize,
-    chunkOverlap: 0,
-    separators: ["\n\n", "\n", ". ", " ", ""],
-  });
+  const proseSplitter = createProseSplitter(maxChunkSize, 0);
 
   // 4. Process each header section
   for (const section of sections) {
@@ -230,20 +255,13 @@ export async function splitMarkdownContent(
     );
 
     if (presentFences.length === 0) {
-      // Pure prose section: split with RecursiveCharacterTextSplitter if exceeding limit
-      if (sectionContent.length <= maxChunkSize) {
-        rawChunks.push({ text: sectionContent, headingPath: sectionPath });
-      } else {
-        const docs = await proseSplitter.createDocuments([sectionContent]);
-        for (const doc of docs) {
-          if (doc.pageContent.trim()) {
-            rawChunks.push({
-              text: doc.pageContent,
-              headingPath: sectionPath,
-            });
-          }
-        }
-      }
+      await pushProseChunks(
+        rawChunks,
+        sectionContent,
+        sectionPath,
+        maxChunkSize,
+        proseSplitter,
+      );
       continue;
     }
 
@@ -257,21 +275,13 @@ export async function splitMarkdownContent(
       const after = parts.slice(1).join(fence.placeholder);
 
       // Emit prose before code fence
-      if (before.trim()) {
-        if (before.length <= maxChunkSize) {
-          rawChunks.push({ text: before.trim(), headingPath: sectionPath });
-        } else {
-          const docs = await proseSplitter.createDocuments([before]);
-          for (const d of docs) {
-            if (d.pageContent.trim()) {
-              rawChunks.push({
-                text: d.pageContent,
-                headingPath: sectionPath,
-              });
-            }
-          }
-        }
-      }
+      await pushProseChunks(
+        rawChunks,
+        before,
+        sectionPath,
+        maxChunkSize,
+        proseSplitter,
+      );
 
       // Emit each AST contextualized code chunk from code-chunk
       for (const astCode of fence.astChunks) {
@@ -284,21 +294,13 @@ export async function splitMarkdownContent(
     }
 
     // Emit any remaining prose after the last code block in this section
-    if (currentSectionText.trim()) {
-      if (currentSectionText.length <= maxChunkSize) {
-        rawChunks.push({
-          text: currentSectionText.trim(),
-          headingPath: sectionPath,
-        });
-      } else {
-        const docs = await proseSplitter.createDocuments([currentSectionText]);
-        for (const d of docs) {
-          if (d.pageContent.trim()) {
-            rawChunks.push({ text: d.pageContent, headingPath: sectionPath });
-          }
-        }
-      }
-    }
+    await pushProseChunks(
+      rawChunks,
+      currentSectionText,
+      sectionPath,
+      maxChunkSize,
+      proseSplitter,
+    );
   }
 
   // 5. Absorb orphaned tail fragments from character splitting

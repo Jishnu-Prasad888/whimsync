@@ -47,7 +47,9 @@ export function calculateChunkOffsets(
     }
 
     if (start !== -1) {
-      const end = Math.min(start + matchedLength, sourceText.length);
+      const end = approximate
+        ? estimatePrefixEnd(sourceText, start, chunk.text)
+        : Math.min(start + matchedLength, sourceText.length);
       currentSearchIndex = start + 1; // Monotonic forward progress
       matchedCount++;
       return {
@@ -77,6 +79,20 @@ export function calculateChunkOffsets(
   return result;
 }
 
+// Count each line ending as one logical character but return a source index.
+function estimatePrefixEnd(
+  sourceText: string,
+  start: number,
+  chunkText: string,
+) {
+  const length = chunkText.replace(/\r\n/g, "\n").length;
+  let end = start;
+  for (let index = 0; index < length && end < sourceText.length; index++) {
+    end += sourceText.startsWith("\r\n", end) ? 2 : 1;
+  }
+  return end;
+}
+
 /**
  * Places chunks that were not found between their neighbours: from the
  * previous chunk's end (never before its start) up to the next located
@@ -104,7 +120,7 @@ function estimateMissingOffsets(sourceLength: number, chunks: ChunkItem[]) {
     chunk.chunkStartOffset = start;
     chunk.chunkEndOffset = Math.max(
       start,
-      Math.min(start + chunk.text.length, sourceLength),
+      Math.min(start + chunk.text.length, upperBound),
     );
   }
 }

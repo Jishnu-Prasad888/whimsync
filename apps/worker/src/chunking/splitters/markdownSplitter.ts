@@ -141,8 +141,9 @@ interface BodyChunk {
 /**
  * Splits a prose block. When it starts with the section's heading line, the
  * text after the heading is split with room left for it and the heading joins
- * the first span, so it never ends up as a fragment of its own. Headings
- * longer than `maxHeadingLength` are split like any other text.
+ * the first span, so it never ends up as a fragment of its own. A heading
+ * whose line and following whitespace exceed `maxHeadingLength` is split like
+ * any other text.
  */
 function splitSectionProse(
   text: string,
@@ -157,13 +158,19 @@ function splitSectionProse(
     heading !== undefined &&
     headingEnd !== -1 &&
     text.slice(leading, headingEnd).trim() === heading;
-  // Heading line plus the blank line after it
-  const headingRoom = headingEnd - leading + 2;
-  if (!startsWithHeading || headingRoom > maxHeadingLength) {
+  if (!startsWithHeading) {
+    return splitProse(text, budget);
+  }
+  // The first span keeps the heading line and all whitespace up to the body,
+  // so budget that whole gap, not just one blank line
+  const gap = text.slice(headingEnd).search(/\S/);
+  const bodyStart = gap === -1 ? text.length : headingEnd + gap;
+  const headingRoom = bodyStart - leading;
+  if (headingRoom > maxHeadingLength) {
     return splitProse(text, budget);
   }
 
-  const spans = splitProse(text, budget - headingRoom, headingEnd);
+  const spans = splitProse(text, budget - headingRoom, bodyStart);
   if (spans.length === 0) {
     return splitProse(text, budget);
   }

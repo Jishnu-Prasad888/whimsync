@@ -25,10 +25,16 @@ interface Separator {
 // Coarsest first. The sentence separator keeps its punctuation (and closing
 // quotes or brackets) on the sentence it ends, and skips a period followed by
 // a lowercase letter or digit ("fig. 3", "e.g. the"), which rarely ends one.
+// It only starts at the first mark of a punctuation run, so a long run with
+// no whitespace after it is scanned once, not once per mark (quadratic), and
+// the lookahead sees past all the whitespace, so "fig.  3" stays together.
 const SEPARATORS: Separator[] = [
   { pattern: /\n[ \t]*\n\s*/g, keepsLeft: false },
   { pattern: /\n\s*/g, keepsLeft: false },
-  { pattern: /([.!?]+["')\]]*)\s+(?![\p{Ll}\p{N}])/gu, keepsLeft: true },
+  {
+    pattern: /(?<![.!?])([.!?]+["')\]]*)\s+(?![\s\p{Ll}\p{N}])/gu,
+    keepsLeft: true,
+  },
   { pattern: /\s+/g, keepsLeft: false },
 ];
 

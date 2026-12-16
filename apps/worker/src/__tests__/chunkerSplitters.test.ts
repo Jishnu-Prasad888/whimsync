@@ -110,6 +110,24 @@ describe("prose sentence boundaries", () => {
     }
   });
 
+  it("splits a long punctuation run without quadratic backtracking", () => {
+    const text = ".".repeat(100_000);
+    const started = performance.now();
+    const spans = splitProse(text, 1000);
+    // Quadratic matching took seconds at 40,000 characters
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(spans).toHaveLength(100);
+    expect(spans.every((s) => s.end - s.start === 1000)).toBe(true);
+  });
+
+  it("does not end a sentence at a period before extra spaces and a digit", () => {
+    // Cutting after "fig." would leave a 32-character span within budget
+    const text = "A long intro sentence about fig.  3 and more details here.";
+    const pieces = splitProse(text, 40).map((s) => text.slice(s.start, s.end));
+    expect(pieces.some((p) => p.endsWith("fig."))).toBe(false);
+    expect(pieces.some((p) => p.includes("fig.  3"))).toBe(true);
+  });
+
   it("keeps every chunk verbatim in the source so offsets stay exact", async () => {
     const chunks = await splitPlainText(PROSE, 120, 0);
     const withOffsets = calculateChunkOffsets(PROSE, chunks);
@@ -546,6 +564,17 @@ describe("Size limits and section boundaries", () => {
         expect(chunk.text.length).toBeLessThanOrEqual(Math.floor(size * 1.5));
       }
     }
+  });
+
+  it("budgets the whole gap between a heading and its body", async () => {
+    const source = `# Title\n${"\n".repeat(2000)}A short body paragraph.`;
+    const chunks = await splitMarkdownContent(source);
+    for (const chunk of chunks) {
+      expect(chunk.text.length).toBeLessThanOrEqual(1200);
+    }
+    expect(chunks.some((c) => c.text.endsWith("A short body paragraph."))).toBe(
+      true,
+    );
   });
 
   it("keeps a section's heading line with the text after it", async () => {

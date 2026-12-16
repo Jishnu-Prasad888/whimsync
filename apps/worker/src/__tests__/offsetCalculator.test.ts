@@ -46,7 +46,7 @@ describe("calculateChunkOffsets", () => {
     expect(middle.chunkStartOffset).toBe(first.chunkEndOffset);
     expect(middle.chunkEndOffset).toBe(last.chunkStartOffset);
     // Start offsets never decrease
-    const starts = result.map((c) => c.chunkStartOffset as number);
+    const starts = result.map((c) => c.chunkStartOffset);
     expect(starts).toEqual([...starts].sort((a, b) => a - b));
   });
 
@@ -96,6 +96,54 @@ describe("calculateChunkOffsets", () => {
         true,
       ],
       [source.length - 5, source.length, false],
+    ]);
+  });
+
+  test("LF chunks of a CRLF source get exact spans over its CRLF text", () => {
+    const source = "Alpha\r\nbeta.\r\n\r\nGamma\r\ndelta.";
+    const result = calculateChunkOffsets(source, [
+      { text: "Alpha\nbeta." },
+      { text: "Gamma\ndelta." },
+    ]);
+    expect(spans(result)).toEqual([
+      [0, 12, false],
+      [16, 29, false],
+    ]);
+    expect(source.slice(16, 29)).toBe("Gamma\r\ndelta.");
+  });
+
+  test("offsets of multi-byte text are UTF-16 indices that slice back exactly", () => {
+    const first = "Café ☕ opens at 8.";
+    const second = "🎉 Launch day 🚀 is Friday.";
+    const source = `${first} ${second}`;
+    const result = calculateChunkOffsets(source, [
+      { text: first },
+      { text: second },
+    ]);
+    // Each emoji is two UTF-16 code units, so the second chunk ends past
+    // its code-point count
+    expect(spans(result)).toEqual([
+      [0, first.length, false],
+      [first.length + 1, source.length, false],
+    ]);
+    expect(second.length).toBe([...second].length + 2);
+    for (const chunk of result) {
+      expect(source.slice(chunk.chunkStartOffset, chunk.chunkEndOffset)).toBe(
+        chunk.text,
+      );
+    }
+  });
+
+  test("identical chunks map to successive occurrences, not the first one", () => {
+    const result = calculateChunkOffsets("Same. Same. Same.", [
+      { text: "Same." },
+      { text: "Same." },
+      { text: "Same." },
+    ]);
+    expect(spans(result)).toEqual([
+      [0, 5, false],
+      [6, 11, false],
+      [12, 17, false],
     ]);
   });
 

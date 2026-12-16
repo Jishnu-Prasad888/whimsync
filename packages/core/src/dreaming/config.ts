@@ -57,8 +57,6 @@ export const DreamingConfigSchema = z.object({
   schedule: z.object({
     /** Flush immediately once pending chunks reach this count. */
     flushChunkThreshold: z.number().int().min(1),
-    /** Flush immediately once pending approximate tokens reach this budget. */
-    flushTokenThreshold: z.number().int().min(100),
     /** Inactivity wait after the latest chunk while below flush thresholds. */
     inactivityDelayMs: z.number().int().min(0),
     /** Hard ceiling from the oldest pending chunk so slow drips never starve. */
@@ -99,7 +97,6 @@ export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
   },
   schedule: {
     flushChunkThreshold: 15,
-    flushTokenThreshold: 3000,
     inactivityDelayMs: 180_000,
     maxWaitMs: 900_000,
   },
@@ -172,7 +169,6 @@ export function dreamingOverridesFromEnv(
     },
     schedule: {
       flushChunkThreshold: num(env.DREAM_FLUSH_CHUNK_THRESHOLD),
-      flushTokenThreshold: num(env.DREAM_FLUSH_TOKEN_THRESHOLD),
       inactivityDelayMs: num(env.DREAM_INACTIVITY_DELAY_MS),
       maxWaitMs: num(env.DREAM_MAX_WAIT_MS),
     },

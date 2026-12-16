@@ -407,7 +407,7 @@ describe("bounded scheduling delay", () => {
       computeScheduleDelayMs(
         {
           mode: "dynamic",
-          pending: { count: 3, approxTokens: 150, oldestPendingAt: now },
+          pending: { count: 3, oldestPendingAt: now },
           now,
         },
         schedule,
@@ -417,7 +417,7 @@ describe("bounded scheduling delay", () => {
       computeScheduleDelayMs(
         {
           mode: "dynamic",
-          pending: { count: 15, approxTokens: 500, oldestPendingAt: now },
+          pending: { count: 15, oldestPendingAt: now },
           now,
         },
         schedule,
@@ -429,7 +429,6 @@ describe("bounded scheduling delay", () => {
           mode: "dynamic",
           pending: {
             count: 2,
-            approxTokens: 100,
             oldestPendingAt: new Date("2026-12-11T00:00:00Z"),
           },
           now,

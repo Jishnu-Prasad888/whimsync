@@ -3,6 +3,9 @@ export { CHUNK_SIZE } from "@whimsync/core";
 export interface ChunkItem {
   text: string;
   headingPath?: string | null;
+  // Length of the heading path prepended to `text` (Markdown only). Offsets
+  // locate the rest of `text`, which is verbatim in the source.
+  headingPrefixLength?: number;
   chunkStartOffset?: number | null;
   chunkEndOffset?: number | null;
   // Set by calculateChunkOffsets when the span is estimated, not matched exactly
@@ -12,6 +15,8 @@ export interface ChunkItem {
 export interface HeaderSplitSection {
   content: string;
   headingPath: string | null;
+  // The headings that make up `headingPath`, outermost first
+  headings: string[];
 }
 
 export interface InsertedChunkRecord {

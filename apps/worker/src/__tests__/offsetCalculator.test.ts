@@ -21,6 +21,34 @@ describe("calculateChunkOffsets", () => {
     ]);
   });
 
+  test("a prepended heading path is skipped when locating a chunk", () => {
+    const source = "# Title\n\nFirst paragraph.\n\nSecond paragraph.";
+    const prefix = "# Title\n\n";
+    const result = calculateChunkOffsets(source, [
+      { text: source.slice(0, 25) },
+      {
+        text: `${prefix}Second paragraph.`,
+        headingPrefixLength: prefix.length,
+      },
+    ]);
+    expect(spans(result)).toEqual([
+      [0, 25, false],
+      [27, 44, false],
+    ]);
+  });
+
+  test("overlapping chunks get exact, increasing spans", () => {
+    const source = "One two three. Four five six. Seven eight nine.";
+    const result = calculateChunkOffsets(source, [
+      { text: "One two three. Four five six." },
+      { text: "Four five six. Seven eight nine." },
+    ]);
+    expect(spans(result)).toEqual([
+      [0, 29, false],
+      [15, 47, false],
+    ]);
+  });
+
   test("a chunk found only by its prefix is flagged approximate", () => {
     const source = "function load() {\n  return fetchEverything();\n}";
     const result = calculateChunkOffsets(source, [

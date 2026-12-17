@@ -2,15 +2,14 @@ import type {
   CognitiveExtractionPayload,
   ProposedMutation,
 } from "@whimsync/core";
-import { and, db, eq, schema, sql } from "@whimsync/db";
+import { and, db, eq, inArray, schema, sql } from "@whimsync/db";
 import { markChunksConsolidated } from "../services/dreamProgress";
 
 /**
  * Mutation Evaluation & Atomic Status Transition
  *
  * Executes a single atomic database transaction applying proposed mutations against candidate claims,
- * deduplicating new claims against the source's active claims by `contentHash`, atomically flipping
- * `pending_review` claims to `active` (and superseded claims to `superseded`), linking
+ * flipping `pending_review` claims to `active`, linking
  * `evidence`, `memory_relationships` (including `UPDATES` for update mutations),
  * `entity_relationships`, and marking the unit's chunks `consolidated`.
  */
@@ -51,35 +50,25 @@ export async function evaluateAndApplyMutations(
       }
     }
 
-    // 2. Deduplicate against the source's active claims and flip the rest to `active`
-    for (const extracted of payload.extractedClaims) {
-      const [existingActive] = await tx
-        .select({ id: schema.memoryClaims.id })
-        .from(schema.memoryClaims)
+    // 2. Activate the pending claims persisted for this unit.
+    if (payload.extractedClaims.length > 0) {
+      await tx
+        .update(schema.memoryClaims)
+        .set({ status: "active", updatedAt: new Date() })
         .where(
           and(
+            eq(schema.memoryClaims.workspaceId, scope.workspaceId),
             eq(schema.memoryClaims.sourceId, payload.sourceId),
-            eq(schema.memoryClaims.contentHash, extracted.contentHash),
-            eq(schema.memoryClaims.status, "active"),
+            eq(schema.memoryClaims.status, "pending_review"),
+            inArray(
+              schema.memoryClaims.id,
+              payload.extractedClaims.map((claim) => claim.id),
+            ),
           ),
-        )
-        .limit(1);
-
-      if (existingActive) {
-        // Redirect tempId map to existing active claim and purge the duplicate
-        tempIdToUUID.set(extracted.tempId, existingActive.id);
-        await tx
-          .delete(schema.memoryClaims)
-          .where(eq(schema.memoryClaims.id, extracted.id));
-      } else {
-        await tx
-          .update(schema.memoryClaims)
-          .set({ status: "active", updatedAt: new Date() })
-          .where(eq(schema.memoryClaims.id, extracted.id));
-      }
+        );
     }
 
-    // 2b. Link UPDATES relationships after dedup so tempIds resolve to surviving UUIDs
+    // 2b. Link replacement claims to the candidates they superseded.
     const updateEdges = [];
     for (const mutation of appliedUpdates) {
       const replacementUUID = mutation.replacementTempId

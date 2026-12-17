@@ -340,7 +340,6 @@ Table memory_claims {
   status claim_status [not null, default: 'pending_review']
   confidence real [not null, default: 1.0]
   categories text[]
-  content_hash text [not null]
   metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Propagated from sources.metadata for join-free retrieval filtering']
   embedding vector(768) [note: '768-dim Gemini embedding stored inline (auto-TOASTed in Postgres; replaces polymorphic vectors table)']
 
@@ -353,7 +352,6 @@ Table memory_claims {
     (id, workspace_id) [unique, type: btree, name: 'memory_claims_id_ws_key', note: 'Supports same-workspace composite FKs in memory_relationships and entity_relationships']
     (org_id, workspace_id, status, recorded_at) [type: btree, name: 'memory_claims_scope_status_recorded_idx']
     source_id [type: btree, name: 'memory_claims_source_idx']
-    (source_id, content_hash) [type: btree, name: 'memory_claims_source_hash_idx', note: "Recommended partial index: WHERE status = 'active' (per-source claim dedup)"]
     metadata [name: 'memory_claims_metadata_gin_idx', note: 'PostgreSQL GIN index: USING gin (metadata jsonb_path_ops)']
     content [name: 'memory_claims_content_fts_idx', note: "PostgreSQL FTS GIN index: USING gin (to_tsvector('english', content))"]
     embedding [name: 'memory_claims_embedding_hnsw_idx', note: "pgvector partial HNSW index: USING hnsw (embedding vector_cosine_ops) WHERE status = 'active' AND embedding IS NOT NULL"]

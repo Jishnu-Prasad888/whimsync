@@ -54,19 +54,18 @@ bun run lint                                              # Lint with Biome
 ---
 
 ## 5. Atomic Mutation Engine (`src/mutations/`)
-All mutations, deduplications, and status transitions must resolve within a **single database transaction (`db.transaction`)**:
-1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`. Updates link the newly extracted replacement claim (`replacementTempId`, already embedded in `pending_review` and deduplicated/activated in step 2) to the superseded claim with an `UPDATES` relationship edge.
-2. **Deduplication:** Check for active claims of the same source matching SHA-256 `contentHash` (`(source_id, content_hash)`). If a duplicate exists, delete the `pending_review` row and remap relationship pointers to the existing active claim ID.
-3. **Status Transition:** Atomically flip remaining new claims from `pending_review` -> `active`.
-4. **Evidence Citations:** Insert character offset ranges (`startOffset`, `endOffset`, `excerpt`) into the `evidence` table linking active claims to the chunk (`chunk_id`).
-5. **Knowledge Graph:** Insert relationship edges into `memory_relationships` with `ON CONFLICT DO NOTHING` (duplicate active edges are rejected by a partial unique index), upsert entities by `(workspace_id, normalized_name)`, and insert quintuplets (`context`, `reason`) into `entity_relationships`.
-6. **Progress:** Mark the unit's chunks `consolidated` (`markChunksConsolidated`) in the same transaction; the run then settles each ingestion's `dreaming_status` (`settleDreaming`).
+All mutations and status transitions must resolve within a **single database transaction (`db.transaction`)**:
+1. **Mutations:** Active claims of the workspace marked `delete` or `update` transition to `status = 'superseded'`.
+2. **Status Transition:** Flip the unit's newly extracted claims from `pending_review` to `active`. Link each applied update's replacement claim (`replacementTempId`) to the superseded claim with an `UPDATES` edge.
+3. **Evidence Citations:** Insert character offset ranges (`startOffset`, `endOffset`, `excerpt`) into the `evidence` table linking active claims to the chunk (`chunk_id`).
+4. **Knowledge Graph:** Insert relationship edges into `memory_relationships` with `ON CONFLICT DO NOTHING` (duplicate active edges are rejected by a partial unique index), upsert entities by `(workspace_id, normalized_name)`, and insert quintuplets (`context`, `reason`) into `entity_relationships`.
+5. **Progress:** Mark the unit's chunks `consolidated` (`markChunksConsolidated`) in the same transaction. The run then settles each ingestion's `dreaming_status` (`settleDreaming`).
 
 ---
 
 ## Review guidelines
 
 - **Pending Review & Single-Call Invariants:** Flag any query path that can return `status = 'pending_review'` claims, and flag splitting claim extraction and mutation proposals across multiple LLM calls.
-- **Atomic Persistence & Retries:** Flag chunk indexing (`persistIndexedChunks`) or mutation/dedup/evidence/progress transitions that execute outside a single `db.transaction`, and flag marking an ingestion `failed` before `isFinalAttempt`.
+- **Atomic Persistence & Retries:** Flag chunk indexing (`persistIndexedChunks`) or mutation, evidence, and chunk progress transitions that execute outside a single `db.transaction`, and flag marking an ingestion `failed` before `isFinalAttempt`.
 - **Chunk Offsets & Pure Cognitive Modules:** Flag backwards chunk offset progression, presenting `offsetsApproximate` spans as exact citations, or importing DB clients into `src/cognitive/{noiseGate,contextPrep,retrieval,consolidator}`.
 - **Storage Sweep Safety:** Flag loading full S3/MinIO bucket listings in memory or deleting keys without checking grace period and all ingestion key columns (`raw_storage_key`, `converted_pdf_storage_key`, `markdown_storage_key`).

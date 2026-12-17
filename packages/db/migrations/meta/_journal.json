@@ -29,6 +29,13 @@
       "when": 1796840829057,
       "tag": "0003_paradedb_bm25",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797494371518,
+      "tag": "0004_drop_claim_content_hash",
+      "breakpoints": true
     }
   ]
 }

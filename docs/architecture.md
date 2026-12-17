@@ -75,7 +75,6 @@ flowchart TD
 
     subgraph DBCommit ["Atomic Transaction Finalization"]
         MutationEngine --> ApplyMutations["Evaluate mutations:<br/>delete/update -> superseded"]
-        MutationEngine --> HashDedup["Deduplicate claims by (source_id, contentHash)"]
         MutationEngine --> FlipActive["Flip pending_review -> active"]
         MutationEngine --> InsertEvidence["Insert evidence character offset ranges"]
         MutationEngine --> InsertGraph["Insert memory_relationships & entity_relationships"]
@@ -179,7 +178,7 @@ uploads/{orgId}/{workspaceId}/{ingestionId}/
 - **Pending Review Buffer:** Inserts new claims into `memory_claims` with `status = 'pending_review'`, their batched embeddings and the source's `metadata`.
 - **Sequential Per-Unit Commit (`db.transaction`):** Units commit sequentially so unit N+1 retrieves unit N's fresh claims. Inside each transaction:
   1. Applies mutations: sets updated/deleted active claims of the workspace to `status = 'superseded'`.
-  2. Content-hash deduplication: checks for active claims of the same source matching SHA-256 `contentHash`. If a duplicate exists, the pending claim is purged and relationships are remapped; otherwise flips `pending_review` -> `active`.
+  2. Activates the unit's newly extracted claims by flipping `pending_review` to `active`.
   3. Links `UPDATES` edges for applied `update` mutations (`replacementTempId` -> `targetClaimId`).
   4. Inserts evidence citations linking active claims to the targeted chunk and character offsets.
   5. Inserts semantic edges into `memory_relationships` (duplicate active edges are skipped).
@@ -221,7 +220,7 @@ erDiagram
 6. **`sources`:** Persistent containers (`custom_id`, `created_by_user_id`, `title`, `summary`, `metadata`).
 7. **`ingestions`:** One `create` / `append` / `replace` run of a source (`operation`, `source_type`, `raw_text`, file metadata and `file_hash`, storage keys, `status: ingestion_status`, `dreaming`, `parsing_tier`, `parse_metadata`, `error_message`, chunk counters, `completed_at`).
 8. **`chunks`:** Raw, immutable input text chunks (`ingestion_id`, `source_id`, `chunk_index`, non-null monotonic offsets, `offsets_approximate` when the span was estimated, `heading_path`, `status: chunk_status`).
-9. **`memory_claims`:** Atomic statements owned by a source (`content`, `kind: claim_kind`, `status: claim_status`, `confidence`, `categories`, `content_hash`, `metadata`, inline `embedding vector(768)`, `occurred_at`, `recorded_at`). Indexed for scoped listing, per-source dedup, metadata (`GIN jsonb_path_ops`), full-text (`GIN to_tsvector`) and vector search (partial HNSW).
+9. **`memory_claims`:** Atomic statements owned by a source (`content`, `kind: claim_kind`, `status: claim_status`, `confidence`, `categories`, `metadata`, inline `embedding vector(768)`, `occurred_at`, `recorded_at`). Indexed for scoped and per-source listing, metadata (`GIN jsonb_path_ops`), full-text (`GIN to_tsvector`) and vector search (partial HNSW).
 10. **`memory_relationships`:** Bitemporal edges between claims of one workspace (`relation: memory_relation`, `confidence`, `reason`); duplicate active edges are rejected by a partial unique index.
 11. **`evidence`:** Character offset and bounding-box citations into chunks (`claim_id`, `chunk_id`, `start_offset`, `end_offset`, `excerpt`, `bboxes`, `confidence`).
 12. **`entities`:** Canonical entities per workspace (`canonical_name`, `normalized_name` unique per workspace, `type`, `aliases` with a GIN index, optional `embedding`).

@@ -228,7 +228,6 @@ export interface ExtractedClaimWithEmbedding {
   kind: ClaimKind;
   confidence: number;
   categories: string[];
-  contentHash: string;
   occurredAt: Date | null;
   forgetAfter: Date | null;
   embedding: number[]; // 768-dim vector embedding (`text-embedding-004`)

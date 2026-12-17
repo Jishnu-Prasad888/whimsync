@@ -61,3 +61,12 @@ All mutations, deduplications, and status transitions must resolve within a **si
 4. **Evidence Citations:** Insert character offset ranges (`startOffset`, `endOffset`, `excerpt`) into the `evidence` table linking active claims to the chunk (`chunk_id`).
 5. **Knowledge Graph:** Insert relationship edges into `memory_relationships` with `ON CONFLICT DO NOTHING` (duplicate active edges are rejected by a partial unique index), upsert entities by `(workspace_id, normalized_name)`, and insert quintuplets (`context`, `reason`) into `entity_relationships`.
 6. **Progress:** Mark the unit's chunks `consolidated` (`markChunksConsolidated`) in the same transaction; the run then settles each ingestion's `dreaming_status` (`settleDreaming`).
+
+---
+
+## Review guidelines
+
+- **Pending Review & Single-Call Invariants:** Flag any query path that can return `status = 'pending_review'` claims, and flag splitting claim extraction and mutation proposals across multiple LLM calls.
+- **Atomic Persistence & Retries:** Flag chunk indexing (`persistIndexedChunks`) or mutation/dedup/evidence/progress transitions that execute outside a single `db.transaction`, and flag marking an ingestion `failed` before `isFinalAttempt`.
+- **Chunk Offsets & Pure Cognitive Modules:** Flag backwards chunk offset progression, presenting `offsetsApproximate` spans as exact citations, or importing DB clients into `src/cognitive/{noiseGate,contextPrep,retrieval,consolidator}`.
+- **Storage Sweep Safety:** Flag loading full S3/MinIO bucket listings in memory or deleting keys without checking grace period and all ingestion key columns (`raw_storage_key`, `converted_pdf_storage_key`, `markdown_storage_key`).

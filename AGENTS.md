@@ -80,3 +80,18 @@ For directory-specific coding rules, conventions, and patterns, consult the loca
 - **Background Worker Rules:** [`apps/worker/AGENTS.md`](apps/worker/AGENTS.md)
 - **Database Schema Rules:** [`packages/db/AGENTS.md`](packages/db/AGENTS.md)
 - **Shared Core Contracts:** [`packages/core/AGENTS.md`](packages/core/AGENTS.md)
+- **Web Frontend Rules:** [`apps/web/AGENTS.md`](apps/web/AGENTS.md)
+
+---
+
+## Review guidelines
+
+Focus PR reviews on correctness, security, tenant isolation, and cross-package regressions rather than style, formatting, or test-run checks already handled by CI (`biome`, `ruff`, `tsc`, `bun test`, `pytest`):
+
+- **Protected Files & Tests:** Flag manual edits inside `packages/db/migrations/*.sql`, `packages/db/migrations/meta/*`, `bun.lock`, or `apps/extractor/uv.lock`, and flag new API routes lacking integration tests in `apps/api/src/__tests__/`.
+- **Cross-Package Dependency Impact:** When shared contracts or lifecycles change, inspect downstream consumers across the monorepo rather than reviewing only the modified file:
+  - `packages/core/src/queue/*` -> inspect `apps/api/src/lib/queue.ts`, `apps/worker/src/consumers/*`, `apps/extractor/src/schemas/queue_jobs.py`, and `apps/extractor/tests/test_queue_contract.py`.
+  - `packages/core/src/cognitive/*` (`CLAIM_KINDS`) or `packages/db/src/schema/enums.ts` (`claim_kind`) -> verify enum and schema parity.
+  - `packages/db/src/schema/*` -> inspect downstream queries in `apps/api/src/services/*` and `apps/worker/src/*` for `workspace_id` isolation and partial index predicate compatibility.
+  - `apps/api/src/services/memoryIngestService.ts` or `apps/api/src/services/storageCleanup.ts` -> verify object-key, reuse, and grace-period assumptions in `apps/worker/src/storage/storageSweep.ts`.
+- **Stale Docs:** Ignore `PROGRESS.md` as an architecture or schema reference (it describes older `namespaces`/`episodes`/`vectors` names); use `AGENTS.md`, code, and [`packages/db/docs/schema.dbml`](packages/db/docs/schema.dbml) as ground truth.

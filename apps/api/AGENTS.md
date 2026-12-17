@@ -88,3 +88,12 @@ Every authenticated route must apply the proper guard chain:
   - `x-test-clerk-user-id: "test_user_id"`
   - `x-test-clerk-email: "test@whimsync.test"`
   - `x-tenant-id: "<org-uuid>"`
+
+---
+
+## Review guidelines
+
+- **Auth & Tenant Guard Chain:** Flag authenticated routes missing `clerkAuth` -> `authGuard()` -> `tenantGuard()` -> `workspaceAuthGuard("read" | "write")` (with `bodyLimit` placed before `workspaceAuthGuard` on upload routes).
+- **Transaction & Storage Ordering:** Flag MinIO/object-storage calls awaited inside `db.transaction`, reused cache lookups missing `FOR KEY SHARE`, or missing `discardUploads`/`releaseIngestionArtifacts` cleanup paths; verify changes to ingestion keys or cleanup match `apps/worker/src/storage/storageSweep.ts`.
+- **Validation, NUL Safety & Error Mapping:** Flag raw `@hono/zod-validator` instead of `validate()`, manual `c.json({ error })` responses instead of `../lib/errors` subclasses, Postgres-bound strings missing `schemas/text.ts` NUL checks, or `err.code` inspections that skip `getPgErrorCode(err)`.
+- **Queue Failures:** Flag ingestion paths that leave rows stuck in flight when enqueueing fails instead of settling via `enqueueOrFail`.

@@ -7,6 +7,7 @@
   ],
   "scripts": {
     "setup": "bun install && uv sync --directory apps/extractor",
+    "dev": "bun run --parallel dev:api dev:worker dev:extractor",
     "dev:api": "bun --cwd apps/api dev",
     "dev:worker": "bun --cwd apps/worker dev",
     "dev:web": "bun --cwd apps/web dev",

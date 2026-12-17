@@ -33,7 +33,7 @@ Whimsync is organized as a layered polyglot monorepo. Each component contains it
 ## 🚀 Quick Start (Local Setup)
 
 ### 1. Prerequisites
-- [Bun](https://bun.sh/) (>= 1.2)
+- [Bun](https://bun.sh/) (>= 1.3.9 for `bun run dev`)
 - [Docker & Docker Compose](https://www.docker.com/)
 - [uv](https://docs.astral.sh/uv/) (Python package manager, >= 0.4)
 - [LibreOffice](https://www.libreoffice.org/) (system binary; optional, only required if converting Office `.docx`/`.pptx` files to PDF)
@@ -54,15 +54,11 @@ bun run db:migrate
 ```
 
 ### 3. Start Development Services
-Run the services across separate terminals:
+Run the API gateway (port 3001), worker, and document extractor together from the repository root.
 
 ```bash
-# Terminal 1: HTTP API Gateway (runs on http://localhost:3001)
-bun run dev:api
-
-# Terminal 2: BullMQ Worker (AST Chunker & Cognitive Extractor)
-bun run dev:worker
-
-# Terminal 3: Python Binary Document Parser
-bun run dev:extractor
+bun run dev
 ```
+
+To run a service on its own, use `bun run dev:api`, `bun run dev:worker`, or `bun run dev:extractor`.
+Start the web app separately with `bun run dev:web`.

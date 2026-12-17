@@ -386,6 +386,23 @@ describe("Conditional overlap", () => {
     }
   });
 
+  it("JSON and code that fall back to plain text get no overlap", async () => {
+    const prose = sentences(30, "Fallback");
+    const invalidJson = `{ ${prose}`;
+    // Guard: with overlap allowed, this text would get it
+    expect(await splitPlainText(prose, 600)).not.toEqual(
+      await splitPlainText(prose, 600, 0),
+    );
+
+    expect(await splitJsonContent(invalidJson, 600)).toEqual(
+      await splitPlainText(invalidJson, 600, 0),
+    );
+    // code-chunk has no grammar for COBOL, so the AST split throws
+    expect(await splitPureCode(prose, "cobol", 600)).toEqual(
+      await splitPlainText(prose, 600, 0),
+    );
+  });
+
   it("Markdown: overlap only within a paragraph, never across headings or code", async () => {
     const source = [
       "# Doc",

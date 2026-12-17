@@ -70,6 +70,21 @@ export function calculateChunkOffsets(
 
   estimateMissingOffsets(sourceText.length, result);
 
+  // Wait until missing chunks have a start before capping estimated spans.
+  for (let index = 0; index < result.length - 1; index++) {
+    const chunk = result[index];
+    const nextStart = result[index + 1].chunkStartOffset;
+    if (
+      chunk.offsetsApproximate &&
+      chunk.chunkStartOffset != null &&
+      chunk.chunkEndOffset != null &&
+      nextStart != null &&
+      chunk.chunkEndOffset > nextStart
+    ) {
+      chunk.chunkEndOffset = Math.max(chunk.chunkStartOffset, nextStart);
+    }
+  }
+
   if (chunks.length > 0) {
     console.log(
       `[OffsetCalculator] Computed monotonic offsets: ${matchedCount}/${chunks.length} chunks mapped sequentially`,

@@ -31,6 +31,63 @@ describe("calculateChunkOffsets", () => {
     expect(result[0].offsetsApproximate).toBe(true);
   });
 
+  test.each([
+    "\n",
+    "\r\n",
+  ])("a prefix-only span stops at the next located chunk with line ending %j", (lineEnding) => {
+    const first = "The quarterly report shows revenue grew slightly.";
+    const last = "Next section starts here.";
+    const source = `${first}${lineEnding}${last}`;
+    const lastStart = first.length + lineEnding.length;
+
+    expect(
+      spans(
+        calculateChunkOffsets(source, [
+          { text: `${first}\nThe chunker added a long explanation here.` },
+          { text: last },
+        ]),
+      ),
+    ).toEqual([
+      [0, lastStart, true],
+      [lastStart, source.length, false],
+    ]);
+  });
+
+  test("a prefix-only span stops before an unlocated chunk at the next match", () => {
+    const first = "The quarterly report shows revenue grew slightly.";
+    const last = "Next section starts here.";
+    const source = `${first} ${last}`;
+    const lastStart = first.length + 1;
+
+    expect(
+      spans(
+        calculateChunkOffsets(source, [
+          { text: `${first} The chunker added a long explanation here.` },
+          { text: "A synthesized summary absent from the source." },
+          { text: last },
+        ]),
+      ),
+    ).toEqual([
+      [0, lastStart, true],
+      [lastStart, lastStart, true],
+      [lastStart, source.length, false],
+    ]);
+  });
+
+  test("overlapping verbatim chunks keep their exact spans", () => {
+    expect(
+      spans(
+        calculateChunkOffsets("Alpha beta gamma", [
+          { text: "Alpha beta" },
+          { text: "beta gamma" },
+        ]),
+      ),
+    ).toEqual([
+      [0, 10, false],
+      [6, 16, false],
+    ]);
+  });
+
   test("an unlocated chunk is placed between its neighbours, inside the document", () => {
     const source = "First part here. Middle text. Last part here.";
     const result = calculateChunkOffsets(source, [

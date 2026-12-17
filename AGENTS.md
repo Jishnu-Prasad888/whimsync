@@ -67,7 +67,7 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
 ## 6. Extraction & Mutation Lifecycle
 - **Single LLM Call:** Extraction must run in a single structured Gemini inference call proposing new claims, relationship edges, entity quintuplets, and mutations against candidate prior claims.
 - **Pending Review Buffer:** New claims must be durably written with `status = 'pending_review'` before mutation evaluation runs. Never surface `pending_review` claims to live retrieval.
-- **Atomic Transition:** Mutation evaluation must resolve in a single atomic database transaction, flipping new claims to `active`, superseded claims to `superseded`, deduplicating by `(source_id, contentHash)`, and settling the chunk's ingestion progress.
+- **Atomic Transition:** Mutation evaluation must resolve in a single database transaction, activating the unit's pending claims, superseding targeted active claims, inserting evidence and relationships, and marking the unit's chunks consolidated.
 - **Evidence Citations:** `chunks` stores immutable raw input text. `evidence` stores authoritative character offset ranges (`start_offset`, `end_offset`) into chunks supporting specific claims.
 
 ---

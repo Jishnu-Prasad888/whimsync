@@ -138,13 +138,11 @@ Splitting **`sources`** from **`ingestions`** enables Supermemory-style incremen
 
 #### `memory_claims`
 - **Source ownership (`source_id [delete: cascade]`):** Every claim belongs to an owning `source` (`(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]`), so deleting a `source` cleanly cascades and deletes all its claims, edges, evidence, and embeddings.
-  - *Implementation implication:* Claim `content_hash` deduplication (`mutationEngine.ts`) should scope to `(source_id, content_hash)` rather than workspace-wide so deleting Source A never wipes claims owned by Source B.
 - **Converted `kind` (`claim_kind`) and `status` (`claim_status`) to Enums.**
 - **Removed `created_by_user_id`:** Authorship is tracked at the `sources` and `ingestions` level, avoiding an extra column and B-tree index on every extracted claim.
 - **Consolidated 8 legacy indexes into purpose-built scoped indexes:**
   - `(org_id, workspace_id, status, recorded_at)` — main scoped listing & `org_id` prefix coverage.
   - `source_id` — fast FK cascade deletes and per-source listings.
-  - `(source_id, content_hash)` (recommended partial `WHERE status = 'active'`) — fast active-claim dedup.
   - `metadata` (`GIN jsonb_path_ops`) — join-free metadata filtering during retrieval.
   - `content` (`GIN to_tsvector('english', content)`) — prepares for Phase 4 hybrid full-text search.
   - `embedding vector(768)` (`HNSW vector_cosine_ops` partial `WHERE status = 'active' AND embedding IS NOT NULL`) — see Section 4/5 vector consolidation below.
@@ -199,5 +197,5 @@ When translating [`schema.dbml`](./schema.dbml) into Drizzle schemas and migrati
    - Cross-column `CHECK` constraints (`check(...)` in Drizzle)
 2. **Application code adjustments required at migration time:**
    - **API (`apps/api`):** Replace `namespaces` -> `workspaces`, `canRead`/`canWrite` -> `workspace_role`, `entityKey`/`sessionId` -> `sources.custom_id`; upsert `sources` + insert `ingestions` in one transaction before queueing; add Stage 2 S3 parse-cache lookup via `(workspace_id, file_hash)`.
-   - **Worker (`apps/worker`):** Scope `memory_claims` `content_hash` deduplication to `(source_id, content_hash)`; propagate `sources.metadata` onto `memory_claims.metadata`; remove `LEFT JOIN vectors` in `claimPersistence.ts` and read/write `memory_claims.embedding` directly; extract real `occurred_at` timestamps so out-of-order historical ingestions don't supersede newer facts; map `context` & `reason` in `packages/core` cognitive schemas; seed `users`/`orgs`/`workspaces`/`sources` in worker test helpers.
+   - **Worker (`apps/worker`):** Propagate `sources.metadata` onto `memory_claims.metadata`; remove `LEFT JOIN vectors` in `claimPersistence.ts` and read/write `memory_claims.embedding` directly; extract real `occurred_at` timestamps so out-of-order historical ingestions don't supersede newer facts; map `context` & `reason` in `packages/core` cognitive schemas; seed `users`/`orgs`/`workspaces`/`sources` in worker test helpers.
    - **Extractor (`apps/extractor`):** Update SQL writes from `ingestion_records` to `ingestions` and populate `error_message` / `completed_at`.

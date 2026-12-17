@@ -18,10 +18,7 @@ import {
 } from "@whimsync/core";
 import { db, eq, inArray, schema, sql } from "@whimsync/db";
 import { runConsolidation } from "../cognitive/dreamRun";
-import {
-  claimContentHash,
-  fetchCandidateClaims,
-} from "../services/claimPersistence";
+import { fetchCandidateClaims } from "../services/claimPersistence";
 import { computeScheduleDelayMs } from "../services/dreamScheduler";
 import type { JevCaller } from "../services/jevClient";
 import {
@@ -281,7 +278,6 @@ describe("Consolidation run (`runConsolidation`)", () => {
           content,
           kind: "fact",
           status: "active",
-          contentHash: claimContentHash(content),
           embedding: Array(768).fill(0.4),
           ...extra,
         })
@@ -381,9 +377,6 @@ describe("Consolidation run (`runConsolidation`)", () => {
         content: "ParadeDB BM25 indexes active memory claims cleanly.",
         kind: "fact",
         status: "active",
-        contentHash: claimContentHash(
-          "ParadeDB BM25 indexes active memory claims cleanly.",
-        ),
         embedding: Array(768).fill(-0.4),
       })
       .returning({ id: schema.memoryClaims.id });

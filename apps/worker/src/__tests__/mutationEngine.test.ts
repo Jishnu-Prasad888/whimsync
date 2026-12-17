@@ -9,7 +9,6 @@ mock.module("../services/embeddingService", () => ({
 import type { ClaimKind, CognitiveExtractionPayload } from "@whimsync/core";
 import { and, db, eq, schema } from "@whimsync/db";
 import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
-import { claimContentHash } from "../services/claimPersistence";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -37,7 +36,6 @@ async function insertClaim(
       content,
       kind,
       status,
-      contentHash: claimContentHash(content),
       embedding: Array(768).fill(0.1),
     })
     .returning({ id: schema.memoryClaims.id });
@@ -72,7 +70,6 @@ function extracted(id: string, tempId: string, content: string) {
     kind: "fact" as const,
     confidence: 0.9,
     categories: [],
-    contentHash: claimContentHash(content),
     occurredAt: null,
     forgetAfter: null,
     embedding: Array(768).fill(0.1),
@@ -195,64 +192,18 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     expect(edges.length).toBe(1);
   });
 
-  test("links UPDATES edge to surviving active claim when replacement deduplicates by contentHash", async () => {
-    const dupContent = "User works on Whimsync.";
-    const job = await seedChunk(scope, "Still working on Whimsync, not Acme.");
-    const oldClaimId = await insertClaim(
-      scope,
-      "User works at Acme.",
-      "active",
-    );
-    const existingActiveId = await insertClaim(scope, dupContent, "active");
-    const pendingDupId = await insertClaim(scope, dupContent, "pending_review");
-
-    await evaluateAndApplyMutations(
-      buildPayload(job, {
-        candidateClaims: [
-          {
-            id: oldClaimId,
-            content: "User works at Acme.",
-            kind: "fact",
-            recordedAt: new Date(),
-          },
-        ],
-        extractedClaims: [extracted(pendingDupId, "claim_dup_upd", dupContent)],
-        mutations: [
-          {
-            targetClaimId: oldClaimId,
-            action: "update",
-            replacementTempId: "claim_dup_upd",
-            reason: "Changed company.",
-          },
-        ],
-      }),
-    );
-
-    const edges = await db
-      .select()
-      .from(schema.memoryRelationships)
-      .where(
-        and(
-          eq(schema.memoryRelationships.sourceClaimId, existingActiveId),
-          eq(schema.memoryRelationships.targetClaimId, oldClaimId),
-          eq(schema.memoryRelationships.relation, "UPDATES"),
-        ),
-      );
-    expect(edges.length).toBe(1);
-  });
-
-  test("deduplicates against an active claim with the same `contentHash` in the same source", async () => {
+  test("activates and cites a new claim with the same text as an active claim in the source", async () => {
     const content = "User uses Bun.";
     const job = await seedChunk(scope, content);
     const existingId = await insertClaim(scope, content, "active");
-    const duplicateId = await insertClaim(scope, content, "pending_review");
+    const pendingId = await insertClaim(scope, content, "pending_review");
 
     await evaluateAndApplyMutations(
       buildPayload(job, {
-        extractedClaims: [extracted(duplicateId, "claim_dup", content)],
+        extractedClaims: [extracted(pendingId, "claim_1", content)],
         evidence: [
           {
-            claimTempId: "claim_dup",
+            claimTempId: "claim_1",
             chunkId: job.chunkId,
             startOffset: 0,
             endOffset: content.length,
@@ -262,45 +213,25 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       }),
     );
 
-    const purged = await db
-      .select()
+    const activeClaims = await db
+      .select({ id: schema.memoryClaims.id })
       .from(schema.memoryClaims)
-      .where(eq(schema.memoryClaims.id, duplicateId));
-    expect(purged.length).toBe(0);
+      .where(
+        and(
+          eq(schema.memoryClaims.sourceId, scope.sourceId),
+          eq(schema.memoryClaims.content, content),
+          eq(schema.memoryClaims.status, "active"),
+        ),
+      );
+    expect(activeClaims.map((claim) => claim.id).sort()).toEqual(
+      [existingId, pendingId].sort(),
+    );
 
     const evidenceRows = await db
       .select()
       .from(schema.evidence)
-      .where(eq(schema.evidence.claimId, existingId));
-    expect(evidenceRows.length).toBe(1);
-  });
-
-  test("does not deduplicate against claims owned by a different source", async () => {
-    const content = "User drinks oat milk.";
-    const [otherSource] = await db
-      .insert(schema.sources)
-      .values({ orgId: scope.orgId, workspaceId: scope.workspaceId })
-      .returning();
-    await insertClaim(
-      { ...scope, sourceId: otherSource.id },
-      content,
-      "active",
-    );
-
-    const job = await seedChunk(scope, content);
-    const pendingId = await insertClaim(scope, content, "pending_review");
-
-    await evaluateAndApplyMutations(
-      buildPayload(job, {
-        extractedClaims: [extracted(pendingId, "claim_1", content)],
-      }),
-    );
-
-    const [claim] = await db
-      .select()
-      .from(schema.memoryClaims)
-      .where(eq(schema.memoryClaims.id, pendingId));
-    expect(claim.status).toBe("active");
+      .where(eq(schema.evidence.chunkId, job.chunkId));
+    expect(evidenceRows.map((row) => row.claimId)).toEqual([pendingId]);
   });
 
   test("skips duplicate active edges instead of aborting the transaction", async () => {

@@ -25,14 +25,6 @@ import {
 } from "../cognitive/retrieval";
 import { generateTextEmbeddingsBatch } from "./embeddingService";
 
-/** SHA-256 of the trimmed, lowercased claim text (dedup key). */
-export function claimContentHash(content: string): string {
-  return crypto
-    .createHash("sha256")
-    .update(content.trim().toLowerCase())
-    .digest("hex");
-}
-
 /** Parses an LLM-provided ISO date; anything unparseable becomes null. */
 export function parseOccurredAt(value: string | null | undefined): Date | null {
   if (!value) return null;
@@ -225,7 +217,6 @@ export async function persistPendingClaims(params: {
       kind: claim.kind,
       confidence: claim.confidence,
       categories: claim.categories,
-      contentHash: claimContentHash(claim.content),
       occurredAt: parseOccurredAt(claim.occurredAt),
       forgetAfter: parseOccurredAt(claim.forgetAfter),
       embedding: embeddings[i],
@@ -243,7 +234,6 @@ export async function persistPendingClaims(params: {
       status: "pending_review" as const,
       confidence: claim.confidence,
       categories: claim.categories,
-      contentHash: claim.contentHash,
       metadata: params.sourceMetadata,
       embedding: claim.embedding,
       occurredAt: claim.occurredAt,

@@ -123,7 +123,6 @@ export const memoryClaims = pgTable(
     status: claimStatusEnum("status").notNull().default("pending_review"),
     confidence: real("confidence").notNull().default(1.0),
     categories: text("categories").array(),
-    contentHash: text("content_hash").notNull(),
     // Propagated from sources.metadata for join-free retrieval filtering
     metadata: jsonb("metadata")
       .$type<Record<string, unknown>>()
@@ -152,9 +151,6 @@ export const memoryClaims = pgTable(
       table.recordedAt,
     ),
     index("memory_claims_source_idx").on(table.sourceId),
-    index("memory_claims_source_hash_idx")
-      .on(table.sourceId, table.contentHash)
-      .where(sql`${table.status} = 'active'`),
     index("memory_claims_metadata_gin_idx").using(
       "gin",
       table.metadata.op("jsonb_path_ops"),

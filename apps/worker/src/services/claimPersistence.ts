@@ -243,3 +243,20 @@ export async function persistPendingClaims(params: {
 
   return extractedClaims;
 }
+
+/**
+ * Deletes claims written by `persistPendingClaims` that are still
+ * `pending_review`, so a unit whose mutation commit failed leaves no rows
+ * behind for its retry to duplicate. Claims already activated are kept.
+ */
+export async function discardPendingClaims(claimIds: string[]): Promise<void> {
+  if (claimIds.length === 0) return;
+  await db
+    .delete(schema.memoryClaims)
+    .where(
+      and(
+        inArray(schema.memoryClaims.id, claimIds),
+        eq(schema.memoryClaims.status, "pending_review"),
+      ),
+    );
+}

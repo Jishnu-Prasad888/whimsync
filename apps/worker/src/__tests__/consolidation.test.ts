@@ -16,7 +16,7 @@ import {
   type DreamingConfig,
   mergeDreamingConfig,
 } from "@whimsync/core";
-import { db, eq, inArray, schema, sql } from "@whimsync/db";
+import { and, db, eq, inArray, schema, sql } from "@whimsync/db";
 import { runConsolidation } from "../cognitive/dreamRun";
 import { fetchCandidateClaims } from "../services/claimPersistence";
 import { computeScheduleDelayMs } from "../services/dreamScheduler";
@@ -257,6 +257,63 @@ describe("Consolidation run (`runConsolidation`)", () => {
     expect(finalErr).toBeInstanceOf(Error);
     expect((await chunkRows(chunkIds))[0]?.dreamStatus).toBe("failed");
     expect((await getIngestion(ingestionId)).dreamingStatus).toBe("failed");
+  });
+
+  test("a failed mutation commit discards the unit's pending claims before the retry", async () => {
+    const { chunkIds } = await seedPendingChunks(scope, [DECISION]);
+    const claim = {
+      ...decisionResult().claims[0],
+      content: "Retried units keep one copy of the ledger decision.",
+      evidence: [{ chunkIndex: 0, excerpt: "strict ACID matters most" }],
+    };
+    const extractWith = (
+      memoryRelationships: CognitiveExtractionResult["memoryRelationships"],
+    ) => ({
+      jev: fakeJev,
+      extract: async (): Promise<CognitiveExtractionResult> => ({
+        claims: [claim],
+        memoryRelationships,
+        entityRelationships: [],
+        mutations: [],
+      }),
+    });
+    const sourceClaims = () =>
+      db
+        .select({ status: schema.memoryClaims.status })
+        .from(schema.memoryClaims)
+        .where(
+          and(
+            eq(schema.memoryClaims.sourceId, scope.sourceId),
+            eq(schema.memoryClaims.content, claim.content),
+          ),
+        );
+
+    // A relationship to a claim that does not exist rolls the commit back
+    const hallucinatedEdge = {
+      sourceTempId: claim.tempId,
+      targetIdOrTempId: crypto.randomUUID(),
+      relation: "SUPPORTS" as const,
+      reason: "points at a claim that was never stored",
+    };
+    await expect(
+      runConsolidation(
+        { ...scope, mode: "instant" },
+        {
+          finalAttempt: false,
+          config: CONFIG,
+          deps: extractWith([hallucinatedEdge]),
+        },
+      ),
+    ).rejects.toThrow();
+    expect(await sourceClaims()).toEqual([]);
+    expect((await chunkRows(chunkIds))[0]?.dreamStatus).toBe("pending");
+
+    const summary = await runConsolidation(
+      { ...scope, mode: "instant" },
+      { finalAttempt: false, config: CONFIG, deps: extractWith([]) },
+    );
+    expect(summary.committedUnits).toBe(1);
+    expect(await sourceClaims()).toEqual([{ status: "active" }]);
   });
 
   test("with nothing pending the run is a no-op", async () => {

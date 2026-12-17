@@ -16,3 +16,11 @@ Instructions for AI coding agents developing shared contracts, queue payload typ
 - **Backward Compatibility:** Never rename or remove fields in queue job interfaces without updating consumers across both Bun (`apps/worker`) and Python (`apps/extractor/src/schemas/queue_jobs.py`).
 - **Pure Library:** `packages/core` must not import from `@whimsync/db`, `apps/api`, or `apps/worker`. It is a zero-dependency foundation package.
 - **Commands:** Run `bun run typecheck` and `bun run lint` from repository root after editing.
+
+---
+
+## Review guidelines
+
+- **Pure Dependency Boundary:** Flag any import from `@whimsync/db`, `apps/api`, or `apps/worker` inside `packages/core`.
+- **JSON Schema Compatibility:** Flag `zod-to-json-schema` usage; cognitive schemas must use Zod v4's `z.toJSONSchema` so Gemini structured output schemas are not emitted empty.
+- **Downstream Queue & Constant Impact:** Any edit to `src/queue/jobs.ts`, `src/queue/constants.ts`, `CLAIM_KINDS`, or `CHUNK_SIZE` must be cross-checked against `apps/api`, `apps/worker`, `packages/db/src/schema/enums.ts`, and Python `apps/extractor/src/schemas/queue_jobs.py`.

@@ -45,3 +45,11 @@ When modeling relationship edges (`memory_relationships`, `entity_relationships`
   ```bash
   bun run db:migrate
   ```
+
+---
+
+## Review guidelines
+
+- **Workspace Isolation & Composite FKs:** Flag domain tables or relationship edges missing non-null `org_id`/`workspace_id` or missing composite foreign keys that include `workspace_id`.
+- **Partial HNSW Index Compatibility:** Flag vector similarity (`<=>`) queries in `apps/worker` or `apps/api` that omit the partial HNSW predicate (`status = 'active' AND embedding IS NOT NULL`) or wrap `embedding` in `COALESCE`, which silently bypasses the HNSW index.
+- **Migrations & Bitemporal Edges:** Flag hand-edited SQL or metadata files in `migrations/`, and verify new relationship tables include `valid_at`, `invalid_at`, `tx_created_at`, and `tx_expired_at`.

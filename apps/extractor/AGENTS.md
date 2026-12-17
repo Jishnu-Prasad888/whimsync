@@ -56,3 +56,12 @@ uv run ruff format .                                      # Format Python code
    - Pass the model per call (`ParseOptions.vlm_model` overrides a tier's model); never mutate `vlm_service.model`.
 4. **Link Injection (`parsing/link_injector.py`):**
    - Extracts link annotations from PDF pages and injects them as Markdown links. Must always be executed as the final step before persisting Markdown.
+
+---
+
+## Review guidelines
+
+- **Event Loop & Worker Loop Safety:** Flag blocking calls (`office_converter`, `storage_service`) inside async handlers not offloaded via `asyncio.to_thread`, and flag starting workers with `autorun` instead of `run_parser_worker`.
+- **TS Queue Contract Parity:** Flag edits to `src/schemas/queue_jobs.py` missing `alias_generator=to_camel`/`serialize_by_alias=True`, deviating from `PIPELINE_JOB_OPTIONS`, or breaking parity with `packages/core/src/queue/{jobs,constants}.ts`.
+- **Retries, Deletions & Privacy:** Flag marking ingestions `failed` before `is_final_attempt`, enqueueing after `mark_parsing` or `update_parsing_complete` returns `False`, or leaking server filesystem paths in `UnparseableDocumentError`.
+- **VLM & LlamaParse Guards:** Flag `google-genai` SDK usage outside `gemini_transport.py`, mutating `vlm_service.model` instead of passing per-call options, skipping `link_injector` as the final parse step, or sending `LLAMAPARSE_DISABLED_SCOPES` to LlamaParse.

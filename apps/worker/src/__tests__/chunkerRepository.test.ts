@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { asc, db, eq, schema } from "@whimsync/db";
 import { chunkerRepository } from "../chunking/chunkerRepository";
+import type { ChunkItem } from "../chunking/types";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -24,6 +25,34 @@ async function seedQueuedIngestion(): Promise<string> {
   return ingestion.id;
 }
 
+/** The ingestion's chunk rows in chunk order. */
+function ingestionChunks(ingestionId: string) {
+  return db
+    .select()
+    .from(schema.chunks)
+    .where(eq(schema.chunks.ingestionId, ingestionId))
+    .orderBy(asc(schema.chunks.chunkIndex));
+}
+
+/** Builds records for `chunks` and indexes them as the chunker does. */
+async function indexChunks(
+  ingestionId: string,
+  chunks: ChunkItem[],
+  taskType: "memory" | "only_rag" = "memory",
+) {
+  const chunkScope = { ...scope, ingestionId };
+  const records = chunkerRepository.buildRecords(chunkScope, chunks);
+  await chunkerRepository.persistIndexedChunks({
+    scope: chunkScope,
+    insert: records,
+    records: records.map((r) => ({
+      id: r.id,
+      embedding: Array(768).fill(0.2),
+    })),
+    taskType,
+  });
+}
+
 describe("Chunker Repository (`chunkerRepository`)", () => {
   beforeAll(async () => {
     await cleanupWorkerScopes();
@@ -36,29 +65,14 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
 
   test("persists embedded chunks with monotonic offsets and completes the ingestion (memory)", async () => {
     const ingestionId = await seedQueuedIngestion();
-    const chunkScope = { ...scope, ingestionId };
-    const records = chunkerRepository.buildRecords(chunkScope, [
+    await indexChunks(ingestionId, [
       { text: "First chunk.", chunkStartOffset: 0, chunkEndOffset: 12 },
       // Unlocated chunk: placed directly after the previous one
       { text: "Rewritten.", chunkStartOffset: null, chunkEndOffset: null },
       { text: "Third.", chunkStartOffset: 30, chunkEndOffset: 36 },
     ]);
 
-    await chunkerRepository.persistIndexedChunks({
-      scope: chunkScope,
-      insert: records,
-      records: records.map((r) => ({
-        id: r.id,
-        embedding: Array(768).fill(0.2),
-      })),
-      taskType: "memory",
-    });
-
-    const rows = await db
-      .select()
-      .from(schema.chunks)
-      .where(eq(schema.chunks.ingestionId, ingestionId))
-      .orderBy(asc(schema.chunks.chunkIndex));
+    const rows = await ingestionChunks(ingestionId);
     expect(rows.map((r) => [r.chunkStartOffset, r.chunkEndOffset])).toEqual([
       [0, 12],
       [12, 22],
@@ -88,28 +102,95 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
 
   test("only_rag ingestions skip dreaming", async () => {
     const ingestionId = await seedQueuedIngestion();
-    const chunkScope = { ...scope, ingestionId };
-    const records = chunkerRepository.buildRecords(chunkScope, [
-      { text: "Only indexed.", chunkStartOffset: 0, chunkEndOffset: 13 },
-    ]);
-    await chunkerRepository.persistIndexedChunks({
-      scope: chunkScope,
-      insert: records,
-      records: records.map((r) => ({
-        id: r.id,
-        embedding: Array(768).fill(0.2),
-      })),
-      taskType: "only_rag",
-    });
+    await indexChunks(
+      ingestionId,
+      [{ text: "Only indexed.", chunkStartOffset: 0, chunkEndOffset: 13 }],
+      "only_rag",
+    );
 
-    const [row] = await db
-      .select()
-      .from(schema.chunks)
-      .where(eq(schema.chunks.ingestionId, ingestionId));
+    const [row] = await ingestionChunks(ingestionId);
     expect(row.dreamStatus).toBe("skipped");
     const ingestion = await getIngestion(ingestionId);
     expect(ingestion.status).toBe("completed");
     expect(ingestion.dreamingStatus).toBe("skipped");
+  });
+
+  test("pre-chunked ingestions embed the API's chunk rows in place", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    const chunkScope = { ...scope, ingestionId };
+    // Inserted out of order: loading must follow chunk_index
+    await db.insert(schema.chunks).values(
+      [
+        { chunkIndex: 1, text: "Second note." },
+        { chunkIndex: 0, text: "First note." },
+      ].map(({ chunkIndex, text }) => ({
+        ...chunkScope,
+        chunkIndex,
+        chunkStartOffset: 0,
+        chunkEndOffset: text.length,
+        rawText: text,
+        dreamStatus: "skipped" as const,
+      })),
+    );
+
+    const existing = await chunkerRepository.loadIngestionChunks(ingestionId);
+    expect(existing.map((c) => c.rawText)).toEqual([
+      "First note.",
+      "Second note.",
+    ]);
+
+    await chunkerRepository.persistIndexedChunks({
+      scope: chunkScope,
+      records: existing.map((c) => ({
+        id: c.id,
+        embedding: Array(768).fill(0.3),
+      })),
+      taskType: "memory",
+    });
+
+    const rows = await ingestionChunks(ingestionId);
+    expect(rows.map((r) => r.id)).toEqual(existing.map((c) => c.id));
+    for (const row of rows) {
+      expect(row.embedding?.length).toBe(768);
+      expect(row.status).toBe("completed");
+      expect(row.dreamStatus).toBe("pending");
+    }
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.status).toBe("completed");
+    expect(ingestion.dreamingStatus).toBe("pending");
+    expect(ingestion.totalChunks).toBe(2);
+  });
+
+  test("an empty document completes with no chunks and skips dreaming", async () => {
+    const ingestionId = await seedQueuedIngestion();
+
+    await chunkerRepository.markCompletedEmpty(ingestionId);
+
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.status).toBe("completed");
+    expect(ingestion.dreamingStatus).toBe("skipped");
+    expect(ingestion.totalChunks).toBe(0);
+    expect(ingestion.processedChunks).toBe(0);
+    expect(ingestion.completedAt).not.toBeNull();
+    expect(await ingestionChunks(ingestionId)).toEqual([]);
+  });
+
+  test("a dreaming schedule failure keeps the indexed ingestion searchable", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    await indexChunks(ingestionId, [
+      { text: "Indexed.", chunkStartOffset: 0, chunkEndOffset: 8 },
+    ]);
+
+    await chunkerRepository.markDreamingScheduleFailed(
+      ingestionId,
+      "queue unavailable",
+    );
+
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.status).toBe("completed");
+    expect(ingestion.dreamingStatus).toBe("failed");
+    expect(ingestion.errorMessage).toBe("queue unavailable");
+    expect((await ingestionChunks(ingestionId))[0]?.status).toBe("completed");
   });
 
   test("records the failure reason and completion time when chunking fails", async () => {

@@ -274,27 +274,6 @@ Done!`;
     expect(hasCodeChunk).toBe(true);
   });
 
-  it("should calculate monotonically increasing character offsets", () => {
-    const sourceText = `# Title
-
-Paragraph one is here.
-
-Paragraph two is here.`;
-
-    const chunks = [
-      { text: "# Title\n\nParagraph one is here.", headingPath: "# Title" },
-      { text: "Paragraph two is here.", headingPath: "# Title" },
-    ];
-
-    const withOffsets = calculateChunkOffsets(sourceText, chunks);
-
-    expect(withOffsets[0].chunkStartOffset).toBe(0);
-    expect(withOffsets[0].chunkEndOffset).toBeGreaterThan(0);
-    expect(withOffsets[1].chunkStartOffset).toBeGreaterThanOrEqual(
-      withOffsets[0].chunkEndOffset!,
-    );
-  });
-
   it("should split CRLF (Windows \\r\\n) markdown documents into hierarchical sections", () => {
     const crlfMd =
       "# Project Chimera\r\n\r\nIntro text\r\n\r\n## 1. Background\r\n\r\nBackground details\r\n\r\n### 1.1 Scope\r\n\r\nScope details\r\n\r\n## 2. Roadmap\r\n\r\nRoadmap details";

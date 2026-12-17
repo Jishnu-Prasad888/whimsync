@@ -373,14 +373,16 @@ export async function splitMarkdownContent(
     }
 
     // A body holding only the section's heading (before a code fence) is
-    // dropped: the next body's heading path already carries it
+    // dropped when the next body's heading path carries it in full. A heading
+    // too long for that is kept, so its text is still embedded.
     const ownHeading = section.headings[section.headings.length - 1];
     const first = bodies[sectionStart];
     if (
       first &&
       !first.isCode &&
       bodies[sectionStart + 1]?.isCode &&
-      first.text.trim() === ownHeading
+      first.text.trim() === ownHeading &&
+      headingPrefix(section.headings, maxPrefixLength).includes(ownHeading)
     ) {
       bodies.splice(sectionStart, 1);
     }

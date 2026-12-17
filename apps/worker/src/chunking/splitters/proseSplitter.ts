@@ -29,7 +29,7 @@ interface Separator {
 // no whitespace after it is scanned once, not once per mark (quadratic), and
 // the lookahead sees past all the whitespace, so "fig.  3" stays together.
 const SEPARATORS: Separator[] = [
-  { pattern: /\n[ \t]*\n\s*/g, keepsLeft: false },
+  { pattern: /\n[ \t\r]*\n\s*/g, keepsLeft: false },
   { pattern: /\n\s*/g, keepsLeft: false },
   {
     pattern: /(?<![.!?])([.!?]+["')\]]*)\s+(?![\s\p{Ll}\p{N}])/gu,

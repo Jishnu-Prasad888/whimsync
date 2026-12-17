@@ -628,6 +628,21 @@ describe("Size limits and section boundaries", () => {
     );
   });
 
+  it("keeps a heading before a code fence when the path would truncate it", async () => {
+    const heading = `# ${"word ".repeat(78)}UNIQUETAIL`;
+    const chunks = await splitMarkdownContent(
+      `${heading}\n\n\`\`\`ts\nconst a = 1;\n\`\`\``,
+    );
+    expect(chunks.some((c) => c.text.includes("UNIQUETAIL"))).toBe(true);
+  });
+
+  it("adds no overlap across a blank line with Windows line endings", async () => {
+    const first = "Alpha sentence here. ".repeat(45).trim();
+    const second = "Bravo sentence here. ".repeat(45).trim();
+    const chunks = await splitPlainText(`${first}\r\n\r\n${second}`, 1200);
+    expect(chunks.map((c) => c.text)).toEqual([first, second]);
+  });
+
   it("keeps sibling sections with the same heading in separate chunks", async () => {
     const source =
       "# Doc\n\n## Notes\n\nFirst note.\n\n## Notes\n\nSecond note.";

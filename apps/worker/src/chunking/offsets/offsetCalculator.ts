@@ -17,13 +17,16 @@ export function calculateChunkOffsets(
   let matchedCount = 0;
 
   const result = chunks.map((chunk) => {
+    // A heading path prepended by the Markdown splitter is not in the source
+    const text = chunk.text.slice(chunk.headingPrefixLength ?? 0);
+
     // 1. Try finding exact chunk text (or CRLF-aligned if sourceText uses \r\n)
-    let start = sourceText.indexOf(chunk.text, currentSearchIndex);
-    let matchedLength = chunk.text.length;
+    let start = sourceText.indexOf(text, currentSearchIndex);
+    let matchedLength = text.length;
     let approximate = false;
 
     if (start === -1 && sourceText.includes("\r\n")) {
-      const crlfText = chunk.text.replace(/\r?\n/g, "\r\n");
+      const crlfText = text.replace(/\r?\n/g, "\r\n");
       start = sourceText.indexOf(crlfText, currentSearchIndex);
       if (start !== -1) {
         matchedLength = crlfText.length;
@@ -33,7 +36,7 @@ export function calculateChunkOffsets(
     // 2. If not found (e.g. AST signature injection or JSON pretty-printing altered indentation),
     // search for first 35 non-whitespace chars
     if (start === -1) {
-      const prefix = chunk.text
+      const prefix = text
         .replace(/```[a-zA-Z0-9_-]*\r?\n/g, "")
         .replace(/\s+/g, " ")
         .trim()
@@ -48,7 +51,7 @@ export function calculateChunkOffsets(
 
     if (start !== -1) {
       const end = approximate
-        ? estimatePrefixEnd(sourceText, start, chunk.text)
+        ? estimatePrefixEnd(sourceText, start, text)
         : Math.min(start + matchedLength, sourceText.length);
       currentSearchIndex = start + 1; // Monotonic forward progress
       matchedCount++;
@@ -124,7 +127,10 @@ function estimateMissingOffsets(
     chunk.chunkStartOffset = start;
     chunk.chunkEndOffset = Math.max(
       start,
-      Math.min(start + chunk.text.length, upperBound),
+      Math.min(
+        start + chunk.text.length - (chunk.headingPrefixLength ?? 0),
+        upperBound,
+      ),
     );
   }
 }

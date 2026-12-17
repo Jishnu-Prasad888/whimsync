@@ -155,6 +155,6 @@ export async function splitJsonContent(
     console.warn(
       `[JsonSplitter] JSON.parse failed: ${(err as Error).message}. Falling back to plain text.`,
     );
-    return splitPlainText(jsonText, maxChunkSize);
+    return splitPlainText(jsonText, maxChunkSize, 0);
   }
 }

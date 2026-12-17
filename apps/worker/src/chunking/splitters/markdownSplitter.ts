@@ -1,7 +1,13 @@
 import { chunk as codeChunk } from "code-chunk";
 import { detectPureCodeLanguage } from "../detectors/languageDetector";
 import { CHUNK_SIZE, type ChunkItem, type HeaderSplitSection } from "../types";
-import { createProseSplitter, type ProseSplitter } from "./proseSplitter";
+import {
+  maxOverlapFor,
+  overlapStart,
+  type ProseBreak,
+  type ProseSpan,
+  splitProse,
+} from "./proseSplitter";
 
 /**
  * Structural line-by-line state machine for Markdown documents:
@@ -29,6 +35,7 @@ export class MarkdownHeaderSplitter {
               headerStack.length > 0
                 ? headerStack.map((h) => h.heading).join(" > ")
                 : null,
+            headings: headerStack.map((h) => h.heading),
           });
         }
         currentLines = [];
@@ -75,59 +82,168 @@ export class MarkdownHeaderSplitter {
   }
 }
 
+/** Share of `maxChunkSize` the heading path prepended to a chunk may take. */
+const MAX_HEADING_PREFIX_SHARE = 0.25;
+/**
+ * Bodies shorter than this are orphans: 100 characters at the default chunk
+ * size, scaled down for smaller sizes so ordinary sentences are not merged.
+ */
+const minOrphanChars = (maxChunkSize: number) =>
+  Math.min(100, Math.floor(maxChunkSize / 12));
+const PLACEHOLDER_PATTERN = /(\[\[WHIMSYNC_CODE_BLOCK_\d+\]\])/;
+
+/**
+ * Heading path prepended to a Markdown chunk: the headings joined by " > ",
+ * then a blank line. When that exceeds `maxLength`, the outermost headings are
+ * replaced by "…" and, as a last resort, the innermost heading is truncated.
+ * Empty when there are no headings or no room for one.
+ */
+export function headingPrefix(headings: string[], maxLength: number): string {
+  const end = "\n\n";
+  const fits = (path: string) => path.length + end.length <= maxLength;
+  if (headings.length === 0) return "";
+
+  const full = headings.join(" > ");
+  if (fits(full)) return `${full}${end}`;
+  for (let i = 1; i < headings.length; i++) {
+    const path = `… > ${headings.slice(i).join(" > ")}`;
+    if (fits(path)) return `${path}${end}`;
+  }
+  const room = maxLength - end.length - 1;
+  const innermost = headings[headings.length - 1];
+  return room > 0 ? `${innermost.slice(0, room).trimEnd()}…${end}` : "";
+}
+
 interface FenceInfo {
   placeholder: string;
   lang: string;
   code: string;
-  astChunks: string[];
+}
+
+/** A chunk body before overlap and its heading path are added. */
+interface BodyChunk {
+  text: string;
+  headingPath: string | null;
+  headings: string[];
+  isCode: boolean;
+  /** First body of its section; it starts with the section's own heading. */
+  opensSection: boolean;
+  /** Prose block the body was cut from, and its `[start, end)` span in it. */
+  block?: { id: number; text: string };
+  start: number;
+  end: number;
+  breakBefore: ProseBreak | null;
+  /** Length of the section's full heading prefix, and its overlap allowance. */
+  prefixLength: number;
+  maxOverlap: number;
 }
 
 /**
- * Merges orphaned tail chunks produced by RecursiveCharacterTextSplitter.
- *
- * When a large prose section is character-split, the final fragment is often a
- * tiny orphan (e.g. a single sentence like "incident.") that got severed from
- * the previous chunk. This post-processes the raw chunk list and absorbs any
- * fragment shorter than `MIN_ORPHAN_CHARS` into its predecessor if they share
- * the same headingPath and the merged result would not exceed `maxChunkSize * 1.5`.
- *
- * Code chunks (those beginning with a triple-backtick fence) are never merged
- * since they carry AST context and have clearly defined boundaries.
+ * Splits a prose block. When it starts with the section's heading line, the
+ * text after the heading is split with room left for it and the heading joins
+ * the first span, so it never ends up as a fragment of its own. A heading
+ * whose line and following whitespace exceed `maxHeadingLength` is split like
+ * any other text.
+ */
+function splitSectionProse(
+  text: string,
+  budget: number,
+  heading: string | null | undefined,
+  maxHeadingLength: number,
+): ProseSpan[] {
+  const leading = text.length - text.trimStart().length;
+  const headingEnd = text.indexOf("\n", leading);
+  const startsWithHeading =
+    heading !== null &&
+    heading !== undefined &&
+    headingEnd !== -1 &&
+    text.slice(leading, headingEnd).trim() === heading;
+  if (!startsWithHeading) {
+    return splitProse(text, budget);
+  }
+  // The first span keeps the heading line and all whitespace up to the body,
+  // so budget that whole gap, not just one blank line
+  const gap = text.slice(headingEnd).search(/\S/);
+  const bodyStart = gap === -1 ? text.length : headingEnd + gap;
+  const headingRoom = bodyStart - leading;
+  if (headingRoom > maxHeadingLength) {
+    return splitProse(text, budget);
+  }
+
+  const spans = splitProse(text, budget - headingRoom, bodyStart);
+  if (spans.length === 0) {
+    return splitProse(text, budget);
+  }
+  spans[0].start = leading;
+  return spans;
+}
+
+/** Runs a code fence through code-chunk AST, wrapping each chunk in a fence. */
+async function fenceChunks(
+  fence: FenceInfo,
+  index: number,
+  maxChunkSize: number,
+): Promise<string[]> {
+  const wrap = (code: string) => `\`\`\`${fence.lang}\n${code}\n\`\`\``;
+  try {
+    const chunks = await codeChunk(`snippet.${fence.lang}`, fence.code, {
+      // biome-ignore lint/suspicious/noExplicitAny: code-chunk language union cast
+      language: fence.lang as any,
+      maxChunkSize: Math.max(1, maxChunkSize - wrap("").length),
+      contextMode: "full",
+      siblingDetail: "signatures",
+    });
+    const wrapped = chunks.map(
+      (c: { contextualizedText?: string; text: string }) =>
+        wrap(c.contextualizedText || c.text),
+    );
+    console.log(
+      `[MarkdownSplitter] Fence #${index + 1} (${fence.lang}): AST generated ${wrapped.length} chunk(s)`,
+    );
+    return wrapped;
+  } catch {
+    console.warn(
+      `[MarkdownSplitter] Fence #${index + 1} (${fence.lang}) AST failed. Using raw fence.`,
+    );
+    return [wrap(fence.code)];
+  }
+}
+
+/**
+ * Absorbs tiny fragments (under `minOrphanChars`) into the neighbouring body
+ * cut from the same prose block, as long as the result, with its heading
+ * prefix and any overlap it will receive, stays within 1.5× `maxChunkSize`.
+ * Merging widens the span, so the text stays verbatim. Bodies of different
+ * sections (even sibling sections with the same heading) and code chunks are
+ * never merged.
  */
 function mergeOrphanedChunks(
-  chunks: ChunkItem[],
+  chunks: BodyChunk[],
   maxChunkSize: number,
-): ChunkItem[] {
-  const MIN_ORPHAN_CHARS = 100;
-  const MAX_MERGED_SIZE = Math.floor(maxChunkSize * 1.5);
-
-  const result: ChunkItem[] = [];
+): BodyChunk[] {
+  const maxMergedSize = Math.floor(maxChunkSize * 1.5);
+  const minOrphan = minOrphanChars(maxChunkSize);
+  const result: BodyChunk[] = [];
 
   for (const chunk of chunks) {
-    if (result.length === 0) {
+    const prev = result[result.length - 1];
+    if (!prev) {
       result.push({ ...chunk });
       continue;
     }
 
-    const prev = result[result.length - 1];
-    const prevIsOrphan = prev.text.length < MIN_ORPHAN_CHARS;
-    const curIsOrphan = chunk.text.length < MIN_ORPHAN_CHARS;
-    const sameSection = prev.headingPath === chunk.headingPath;
-    const isCodeChunk =
-      chunk.text.startsWith("```") || prev.text.startsWith("```");
-    const mergedSize = prev.text.length + 2 + chunk.text.length;
-    const withinBudget = mergedSize <= MAX_MERGED_SIZE;
+    const isOrphan =
+      prev.text.length < minOrphan || chunk.text.length < minOrphan;
+    const block = prev.block;
+    const sameBlock = block !== undefined && block.id === chunk.block?.id;
+    const mergedText = block?.text.slice(prev.start, chunk.end) ?? "";
+    const incomingOverlap = prev.breakBefore === "inline" ? prev.maxOverlap : 0;
+    const withinBudget =
+      prev.prefixLength + incomingOverlap + mergedText.length <= maxMergedSize;
 
-    // Merge if either the tail of the previous chunk or the head of the current
-    // chunk is a tiny orphan, they share the same headingPath, neither is a code
-    // fence, and the combined size stays within 1.5× maxChunkSize.
-    if (
-      (prevIsOrphan || curIsOrphan) &&
-      sameSection &&
-      !isCodeChunk &&
-      withinBudget
-    ) {
-      prev.text = `${prev.text}\n\n${chunk.text}`;
+    if (isOrphan && sameBlock && withinBudget) {
+      prev.text = mergedText;
+      prev.end = chunk.end;
     } else {
       result.push({ ...chunk });
     }
@@ -137,42 +253,20 @@ function mergeOrphanedChunks(
 }
 
 /**
- * Splits prose when it exceeds `maxChunkSize` and appends trimmed non-empty chunks.
- */
-async function pushProseChunks(
-  rawChunks: ChunkItem[],
-  text: string,
-  headingPath: string | null,
-  maxChunkSize: number,
-  proseSplitter: ProseSplitter,
-): Promise<void> {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return;
-  }
-
-  if (trimmed.length <= maxChunkSize) {
-    rawChunks.push({ text: trimmed, headingPath });
-    return;
-  }
-
-  const docs = await proseSplitter.createDocuments([trimmed]);
-  for (const doc of docs) {
-    const chunkText = doc.pageContent.trim();
-    if (chunkText) {
-      rawChunks.push({ text: chunkText, headingPath });
-    }
-  }
-}
-
-/**
  * Splits Markdown text:
  * 1. Extracts all code fences (```lang ... ```).
- * 2. Runs each extracted code fence through code-chunk AST with contextualized signatures.
- * 3. Runs MarkdownHeaderSplitter along #, ## ... preserving hierarchical header paths.
- * 4. For each section, sub-chunks large prose via RecursiveCharacterTextSplitter.
- * 5. Re-hydrates AST code chunks into the section while keeping chunk size <= maxChunkSize.
- * 6. Merges orphaned tail fragments from character splitting.
+ * 2. Runs MarkdownHeaderSplitter along #, ## ... preserving hierarchical header paths.
+ * 3. Splits each section's prose into verbatim spans and its code fences into
+ *    code-chunk AST chunks, leaving room for the heading path and overlap.
+ * 4. Merges orphaned fragments into their neighbours.
+ * 5. Starts each prose chunk cut mid-paragraph with ~150 characters of the
+ *    previous chunk (100–200, from a sentence or word start); none after a
+ *    blank line, heading or code fence.
+ * 6. Prepends the heading path, without the section's own heading on the
+ *    chunk that already starts with it.
+ *
+ * Heading path, overlap and body together stay within `maxChunkSize`, except
+ * code chunks with large AST context and merged orphans (up to 1.5×).
  */
 export async function splitMarkdownContent(
   markdownText: string,
@@ -180,133 +274,168 @@ export async function splitMarkdownContent(
 ): Promise<ChunkItem[]> {
   // 1. Extract all code fences into placeholders
   const fences: FenceInfo[] = [];
-  let processedText = markdownText;
   const fenceRegex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
 
-  processedText = processedText.replace(fenceRegex, (_match, rawLang, code) => {
-    const placeholder = `[[WHIMSYNC_CODE_BLOCK_${fences.length}]]`;
-    let lang = rawLang?.trim()?.toLowerCase();
-    if (!lang) {
-      lang = detectPureCodeLanguage(code) || "javascript";
-      console.log(
-        `[MarkdownSplitter] Fence #${fences.length + 1} had no language tag; detected '${lang}' from code`,
-      );
-    }
-    fences.push({
-      placeholder,
-      lang,
-      code: code.trim(),
-      astChunks: [],
-    });
-    return placeholder;
-  });
+  const processedText = markdownText.replace(
+    fenceRegex,
+    (_match, rawLang, code) => {
+      const placeholder = `[[WHIMSYNC_CODE_BLOCK_${fences.length}]]`;
+      let lang = rawLang?.trim()?.toLowerCase();
+      if (!lang) {
+        lang = detectPureCodeLanguage(code) || "javascript";
+        console.log(
+          `[MarkdownSplitter] Fence #${fences.length + 1} had no language tag; detected '${lang}' from code`,
+        );
+      }
+      fences.push({ placeholder, lang, code: code.trim() });
+      return placeholder;
+    },
+  );
 
   if (fences.length > 0) {
     console.log(
       `[MarkdownSplitter] Extracted ${fences.length} code fence(s) for AST processing`,
     );
   }
+  const fenceByPlaceholder = new Map(fences.map((f, i) => [f.placeholder, i]));
 
-  // 2. Process all code fences through code-chunk AST with signatures
-  for (let i = 0; i < fences.length; i++) {
-    const fence = fences[i];
-    try {
-      const chunks = await codeChunk(`snippet.${fence.lang}`, fence.code, {
-        // biome-ignore lint/suspicious/noExplicitAny: code-chunk language union cast
-        language: fence.lang as any,
-        maxChunkSize,
-        contextMode: "full",
-        siblingDetail: "signatures",
-      });
-
-      fence.astChunks = chunks.map(
-        (c: { contextualizedText?: string; text: string }) =>
-          `\`\`\`${fence.lang}\n${c.contextualizedText || c.text}\n\`\`\``,
-      );
-      console.log(
-        `[MarkdownSplitter] Fence #${i + 1} (${fence.lang}): AST generated ${fence.astChunks.length} chunk(s)`,
-      );
-    } catch {
-      console.warn(
-        `[MarkdownSplitter] Fence #${i + 1} (${fence.lang}) AST failed. Using raw fence.`,
-      );
-      fence.astChunks = [`\`\`\`${fence.lang}\n${fence.code}\n\`\`\``];
-    }
-  }
-
-  // 3. Split Markdown structure using MarkdownHeaderSplitter
-  const headerSplitter = new MarkdownHeaderSplitter();
-  const sections = headerSplitter.splitText(processedText);
+  // 2. Split Markdown structure using MarkdownHeaderSplitter
+  const sections = new MarkdownHeaderSplitter().splitText(processedText);
   console.log(
     `[MarkdownSplitter] Split markdown into ${sections.length} header section(s)`,
   );
-  const rawChunks: ChunkItem[] = [];
 
-  const proseSplitter = createProseSplitter(maxChunkSize, 0);
+  // 3. Cut each section into bodies
+  const maxPrefixLength = Math.floor(maxChunkSize * MAX_HEADING_PREFIX_SHARE);
+  const bodies: BodyChunk[] = [];
+  let blockId = 0;
 
-  // 4. Process each header section
   for (const section of sections) {
-    const sectionPath = section.headingPath;
-    const sectionContent = section.content;
-
-    // Check which fences belong to this section
-    const presentFences = fences.filter((f) =>
-      sectionContent.includes(f.placeholder),
+    // Room for the longer of the two prefixes a body can get: the full path,
+    // or the parents only on the body that starts with the section's heading.
+    // A shortened full path can be shorter than the parents-only one.
+    const prefixLength = Math.max(
+      headingPrefix(section.headings, maxPrefixLength).length,
+      headingPrefix(section.headings.slice(0, -1), maxPrefixLength).length,
     );
+    const available = Math.max(1, maxChunkSize - prefixLength);
+    const maxOverlap = maxOverlapFor(available);
+    const base = {
+      headingPath: section.headingPath,
+      headings: section.headings,
+      prefixLength,
+      maxOverlap,
+    };
+    const sectionStart = bodies.length;
 
-    if (presentFences.length === 0) {
-      await pushProseChunks(
-        rawChunks,
-        sectionContent,
-        sectionPath,
-        maxChunkSize,
-        proseSplitter,
-      );
-      continue;
-    }
-
-    // Section has embedded code fences:
-    // Split section content by placeholders and rehydrate with AST code chunks
-    let currentSectionText = sectionContent;
-
-    for (const fence of presentFences) {
-      const parts = currentSectionText.split(fence.placeholder);
-      const before = parts[0] || "";
-      const after = parts.slice(1).join(fence.placeholder);
-
-      // Emit prose before code fence
-      await pushProseChunks(
-        rawChunks,
-        before,
-        sectionPath,
-        maxChunkSize,
-        proseSplitter,
-      );
-
-      // Emit each AST contextualized code chunk from code-chunk
-      for (const astCode of fence.astChunks) {
-        if (astCode.trim()) {
-          rawChunks.push({ text: astCode.trim(), headingPath: sectionPath });
+    for (const part of section.content.split(PLACEHOLDER_PATTERN)) {
+      const fenceIndex = fenceByPlaceholder.get(part);
+      if (fenceIndex !== undefined) {
+        for (const code of await fenceChunks(
+          fences[fenceIndex],
+          fenceIndex,
+          available,
+        )) {
+          bodies.push({
+            ...base,
+            text: code,
+            isCode: true,
+            opensSection: false,
+            start: 0,
+            end: code.length,
+            breakBefore: null,
+          });
         }
+        continue;
       }
 
-      currentSectionText = after;
+      // Prose: keep room for overlap only when the block has to be split
+      const block = { id: blockId++, text: part };
+      const fitsWhole = part.trim().length <= available;
+      const budget = fitsWhole ? available : available - maxOverlap;
+      for (const span of splitSectionProse(
+        part,
+        budget,
+        fitsWhole ? null : section.headings[section.headings.length - 1],
+        maxPrefixLength,
+      )) {
+        bodies.push({
+          ...base,
+          text: part.slice(span.start, span.end),
+          isCode: false,
+          opensSection: false,
+          block,
+          start: span.start,
+          end: span.end,
+          breakBefore: span.breakBefore,
+        });
+      }
     }
 
-    // Emit any remaining prose after the last code block in this section
-    await pushProseChunks(
-      rawChunks,
-      currentSectionText,
-      sectionPath,
-      maxChunkSize,
-      proseSplitter,
-    );
+    // A body holding only the section's heading (before a code fence) is
+    // dropped when the next body's heading path carries it in full. A heading
+    // too long for that is kept, so its text is still embedded.
+    const ownHeading = section.headings[section.headings.length - 1];
+    const first = bodies[sectionStart];
+    if (
+      first &&
+      !first.isCode &&
+      bodies[sectionStart + 1]?.isCode &&
+      first.text.trim() === ownHeading &&
+      headingPrefix(section.headings, maxPrefixLength).includes(ownHeading)
+    ) {
+      bodies.splice(sectionStart, 1);
+    }
+    if (bodies.length > sectionStart) bodies[sectionStart].opensSection = true;
   }
 
-  // 5. Absorb orphaned tail fragments from character splitting
-  const finalChunks = mergeOrphanedChunks(rawChunks, maxChunkSize);
+  // 4. Absorb orphaned fragments
+  const merged = mergeOrphanedChunks(bodies, maxChunkSize);
+  const orphansMerged = bodies.length - merged.length;
 
-  const orphansMerged = rawChunks.length - finalChunks.length;
+  // 5 & 6. Add overlap to mid-paragraph cuts, then the heading path
+  const finalChunks = merged.map((body, i): ChunkItem => {
+    let text = body.text;
+    const prev = merged[i - 1];
+    if (
+      body.breakBefore === "inline" &&
+      body.block &&
+      prev?.block?.id === body.block.id
+    ) {
+      // Overlap never repeats the section's heading line
+      const prevOwnHeading = prev.headings[prev.headings.length - 1];
+      const headingLineEnd =
+        prev.opensSection &&
+        prevOwnHeading !== undefined &&
+        prev.text.startsWith(prevOwnHeading)
+          ? body.block.text.indexOf("\n", prev.start) + 1
+          : 0;
+      const from = overlapStart(
+        body.block.text,
+        Math.max(prev.start, Math.min(headingLineEnd, body.start)),
+        body.start,
+        body.maxOverlap,
+      );
+      text = body.block.text.slice(from, body.end);
+    }
+
+    const ownHeading = body.headings[body.headings.length - 1];
+    const startsWithOwnHeading =
+      body.opensSection &&
+      ownHeading !== undefined &&
+      text.startsWith(ownHeading);
+    const prefix = headingPrefix(
+      startsWithOwnHeading ? body.headings.slice(0, -1) : body.headings,
+      maxPrefixLength,
+    );
+
+    return {
+      text: `${prefix}${text}`,
+      headingPath: body.headingPath,
+      ...(prefix ? { headingPrefixLength: prefix.length } : {}),
+    };
+  });
+
   console.log(
     `[MarkdownSplitter] Assembled ${finalChunks.length} final chunk(s) across ${sections.length} header section(s)${orphansMerged > 0 ? ` (merged ${orphansMerged} orphaned fragment(s))` : ""}`,
   );

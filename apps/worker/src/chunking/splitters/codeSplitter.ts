@@ -44,6 +44,6 @@ export async function splitPureCode(
     console.warn(
       `[CodeSplitter] AST code-chunk failed for ${language}: ${(err as Error).message}. Falling back to plain text.`,
     );
-    return splitPlainText(codeText, maxChunkSize);
+    return splitPlainText(codeText, maxChunkSize, 0);
   }
 }

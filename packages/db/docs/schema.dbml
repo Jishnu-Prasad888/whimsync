@@ -283,7 +283,8 @@ Table ingestions {
   Note: '''
     Individual ingestion, append, or replace runs belonging to a source.
     Recommended PostgreSQL partial unique index (prevents duplicate upload within the same source while allowing retries on failed runs):
-    CREATE UNIQUE INDEX ingestions_source_file_hash_idx ON ingestions (source_id, file_hash) WHERE file_hash IS NOT NULL AND status <> 'failed';
+    CREATE UNIQUE INDEX ingestions_source_file_hash_untiered_idx ON ingestions (source_id, file_hash) WHERE file_hash IS NOT NULL AND parsing_tier IS NULL AND status <> 'failed';
+    CREATE UNIQUE INDEX ingestions_source_file_hash_tier_idx ON ingestions (source_id, file_hash, parsing_tier) WHERE file_hash IS NOT NULL AND parsing_tier IS NOT NULL AND status <> 'failed';
     Recommended CHECK constraints:
     - total_chunks >= 0 AND processed_chunks >= 0 AND failed_chunks >= 0
     - (source_type = 'inline_text' AND raw_text IS NOT NULL AND raw_storage_key IS NULL) OR (source_type IN ('binary_document', 'text_file') AND raw_storage_key IS NOT NULL AND raw_text IS NULL)

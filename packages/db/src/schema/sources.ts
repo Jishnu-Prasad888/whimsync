@@ -171,11 +171,17 @@ export const ingestions = pgTable(
       table.fileHash,
     ),
     index("ingestions_created_by_idx").on(table.createdByUserId),
-    // No duplicate upload within one source; failed runs may be retried
-    uniqueIndex("ingestions_source_file_hash_idx")
+    // No duplicate upload within one source; failed runs may be retried, and
+    // a file may be parsed again at another tier
+    uniqueIndex("ingestions_source_file_hash_untiered_idx")
       .on(table.sourceId, table.fileHash)
       .where(
-        sql`${table.fileHash} IS NOT NULL AND ${table.status} <> 'failed'`,
+        sql`${table.fileHash} IS NOT NULL AND ${table.parsingTier} IS NULL AND ${table.status} <> 'failed'`,
+      ),
+    uniqueIndex("ingestions_source_file_hash_tier_idx")
+      .on(table.sourceId, table.fileHash, table.parsingTier)
+      .where(
+        sql`${table.fileHash} IS NOT NULL AND ${table.parsingTier} IS NOT NULL AND ${table.status} <> 'failed'`,
       ),
     foreignKey({
       name: "fk_ingestion_source",

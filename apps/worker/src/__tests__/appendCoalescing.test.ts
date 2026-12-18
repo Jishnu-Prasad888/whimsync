@@ -18,6 +18,7 @@ let scheduled = 0;
 interface IngestOptions {
   /** Upload as this file, kept in object storage, instead of inline text. */
   fileName?: string;
+  cachedIngestionId?: string;
   /** Holds the embedding call back, as a slow provider would. */
   embedDelayMs?: number;
 }
@@ -54,7 +55,7 @@ async function createIngestion(
 async function runJob(
   ingestionId: string,
   text: string,
-  { fileName, embedDelayMs }: IngestOptions = {},
+  { fileName, embedDelayMs, cachedIngestionId }: IngestOptions = {},
 ): Promise<string> {
   const extension = fileName
     ? fileName.slice(fileName.lastIndexOf("."))
@@ -72,6 +73,7 @@ async function runJob(
             sourceType: "inline_text",
             rawTextInline: text,
             fileExtension: extension,
+            cachedIngestionId,
           },
           attemptsMade: 0,
           opts: {},
@@ -272,5 +274,78 @@ describe("Appending to a source", () => {
     await ingest("A note about Ada.");
 
     expect(await chunkRows()).toHaveLength(2);
+  });
+
+  test("reuses cached chunks and embeddings in another source", async () => {
+    const text = "word ".repeat(600);
+    const first = await ingest(text, "create");
+    const original = await chunkRows();
+    const donor = scope;
+    scope = await seedWorkerScope();
+    // Same workspace, different source
+    const [source] = await db
+      .insert(schema.sources)
+      .values({ orgId: donor.orgId, workspaceId: donor.workspaceId })
+      .returning({ id: schema.sources.id });
+    const other = scope;
+    scope = { ...donor, sourceId: source.id };
+    embedded = [];
+
+    await ingest(text, "create", "memory", { cachedIngestionId: first });
+
+    expect(embedded).toEqual([]);
+    expect((await chunkRows()).map((c) => c.rawText)).toEqual(
+      original.map((c) => c.rawText),
+    );
+    await cleanupWorkerScopes([other]);
+    scope = donor;
+  });
+
+  test("does not reuse a chunk that also holds another ingestion's text", async () => {
+    const first = await ingest("Shared opening.", "create");
+    await ingest("Private follow-up.");
+
+    expect(
+      await chunkerRepository.loadReusableChunks(first, scope.workspaceId),
+    ).toBeNull();
+  });
+
+  test("an upgrade job makes an indexed only_rag ingestion pending", async () => {
+    const first = await ingest("Reference text.", "create", "only_rag");
+    const [ingestion] = await db
+      .update(schema.ingestions)
+      .set({ taskType: "memory" })
+      .where(eq(schema.ingestions.id, first))
+      .returning();
+    expect(ingestion?.status).toBe("completed");
+
+    await handleChunkingJob(
+      {
+        id: "upgrade",
+        data: {
+          orgId: scope.orgId,
+          workspaceId: scope.workspaceId,
+          sourceId: scope.sourceId,
+          ingestionId: first,
+          sourceType: "text_file",
+          upgradeToMemory: true,
+        },
+        attemptsMade: 0,
+        opts: {},
+      },
+      {
+        repo: chunkerRepository,
+        schedule: async () => {
+          scheduled++;
+          return { delayMs: 0, scheduled: true };
+        },
+        queue: {} as never,
+        scheduleConfig: {} as never,
+      } as never,
+    );
+
+    expect((await sliceRows())[0]?.dreamStatus).toBe("pending");
+    expect((await getIngestion(first)).dreamingStatus).toBe("pending");
+    expect(scheduled).toBe(1);
   });
 });

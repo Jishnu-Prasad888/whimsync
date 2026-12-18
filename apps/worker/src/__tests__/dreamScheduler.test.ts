@@ -595,6 +595,8 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
       }),
       completeDuplicate: async () => true,
       hasEarlierInFlight: async () => false,
+      loadReusableChunks: async () => null,
+      upgradeIngestion: async () => {},
       markStatusChunking: async () => {
         calls.push("markStatusChunking");
       },

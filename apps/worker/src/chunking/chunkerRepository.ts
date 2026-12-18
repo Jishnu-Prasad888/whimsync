@@ -18,6 +18,7 @@ import type {
   AppendContext,
   ChunkItem,
   InsertedChunkRecord,
+  ReusableChunk,
   SourceContent,
   TailChunk,
   TailUpdate,
@@ -300,6 +301,88 @@ export class ChunkerRepository {
   }
 
   /**
+   * The chunks of an ingestion of identical bytes, or null unless it still owns
+   * all of them alone: a chunk shared with an append holds other text too.
+   */
+  async loadReusableChunks(
+    ingestionId: string,
+    workspaceId: string,
+  ): Promise<ReusableChunk[] | null> {
+    const own = schema.ingestionChunks;
+    const rows = await db
+      .select({
+        text: schema.chunks.rawText,
+        headingPath: schema.chunks.headingPath,
+        chunkStartOffset: schema.chunks.chunkStartOffset,
+        chunkEndOffset: schema.chunks.chunkEndOffset,
+        offsetsApproximate: schema.chunks.offsetsApproximate,
+        embedding: schema.chunks.embedding,
+        sliceStart: own.chunkStartOffset,
+        sliceEnd: own.chunkEndOffset,
+        slices: sql<number>`(SELECT count(*)::int FROM ${own} AS s WHERE s.chunk_id = ${schema.chunks.id})`,
+        total: schema.ingestions.totalChunks,
+      })
+      .from(own)
+      .innerJoin(schema.chunks, eq(schema.chunks.id, own.chunkId))
+      .innerJoin(schema.ingestions, eq(schema.ingestions.id, own.ingestionId))
+      .where(
+        and(
+          eq(own.ingestionId, ingestionId),
+          eq(schema.chunks.workspaceId, workspaceId),
+          eq(schema.ingestions.status, "completed"),
+        ),
+      )
+      .orderBy(asc(schema.chunks.chunkIndex));
+    const whole =
+      rows.length > 0 &&
+      rows.length === rows[0]?.total &&
+      rows.every(
+        (r) =>
+          r.slices === 1 &&
+          r.sliceStart === 0 &&
+          r.sliceEnd === r.text.length &&
+          r.embedding,
+      );
+    if (!whole) return null;
+    return rows.map(({ sliceStart, sliceEnd, slices, total, ...chunk }) => ({
+      ...chunk,
+      embedding: chunk.embedding as number[],
+    }));
+  }
+
+  /**
+   * Switches an indexed `only_rag` ingestion's slices to `pending`. Safe to
+   * repeat.
+   */
+  async upgradeIngestion(ingestionId: string): Promise<void> {
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      const upgraded = await tx
+        .update(schema.ingestionChunks)
+        .set({
+          taskType: "memory",
+          dreamStatus: "pending",
+          dreamPendingAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.ingestionChunks.ingestionId, ingestionId),
+            eq(schema.ingestionChunks.taskType, "only_rag"),
+            eq(schema.ingestionChunks.dreamStatus, "skipped"),
+          ),
+        )
+        .returning({ id: schema.ingestionChunks.id });
+      if (upgraded.length) {
+        await tx
+          .update(schema.ingestions)
+          .set({ dreamingStatus: "pending", updatedAt: now })
+          .where(eq(schema.ingestions.id, ingestionId));
+      }
+    });
+  }
+
+  /**
    * Builds chunk records with monotonic, non-null offsets. A chunk without
    * offsets (a caller that skipped calculateChunkOffsets) is placed after the
    * previous chunk and flagged `offsetsApproximate`.
@@ -347,7 +430,6 @@ export class ChunkerRepository {
     scope: IngestionJobScope;
     records: { id: string; embedding: number[] }[];
     insert?: InsertedChunkRecord[];
-    taskType: "memory" | "only_rag";
     content?: SourceContent;
     tail?: TailUpdate;
     // The source state the append was planned against
@@ -356,9 +438,7 @@ export class ChunkerRepository {
       tail: Omit<TailChunk, "coalescable"> | null;
     };
   }): Promise<boolean> {
-    const { scope, records, insert, taskType, tail, expected } = params;
-    const dream: "skipped" | "pending" =
-      taskType === "only_rag" ? "skipped" : "pending";
+    const { scope, records, insert, tail, expected } = params;
     const now = new Date();
     const embeddings = new Map(records.map((r) => [r.id, r.embedding]));
 
@@ -384,6 +464,15 @@ export class ChunkerRepository {
           return false;
         }
       }
+      // Read under lock: a re-upload may have switched it to `memory`
+      const [current] = await tx
+        .select({ taskType: schema.ingestions.taskType })
+        .from(schema.ingestions)
+        .where(eq(schema.ingestions.id, scope.ingestionId))
+        .for("no key update");
+      const taskType = current?.taskType ?? "memory";
+      const dream: "skipped" | "pending" =
+        taskType === "only_rag" ? "skipped" : "pending";
       const slices = (insert ?? []).map((r) => ({
         chunkId: r.id,
         start: 0,

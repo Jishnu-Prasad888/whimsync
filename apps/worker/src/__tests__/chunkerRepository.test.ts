@@ -18,7 +18,9 @@ import {
 
 let scope: WorkerTestScope;
 
-async function seedQueuedIngestion(): Promise<string> {
+async function seedQueuedIngestion(
+  taskType: "memory" | "only_rag" = "memory",
+): Promise<string> {
   const [ingestion] = await db
     .insert(schema.ingestions)
     .values({
@@ -27,6 +29,7 @@ async function seedQueuedIngestion(): Promise<string> {
       sourceId: scope.sourceId,
       sourceType: "inline_text",
       rawText: "placeholder",
+      taskType,
     })
     .returning({ id: schema.ingestions.id });
   return ingestion.id;
@@ -49,11 +52,7 @@ function ingestionChunks(ingestionId: string) {
 }
 
 /** Builds records for `chunks` and indexes them as the chunker does. */
-async function indexChunks(
-  ingestionId: string,
-  chunks: ChunkItem[],
-  taskType: "memory" | "only_rag" = "memory",
-) {
+async function indexChunks(ingestionId: string, chunks: ChunkItem[]) {
   const chunkScope = { ...scope, ingestionId };
   const records = chunkerRepository.buildRecords(chunkScope, chunks);
   await chunkerRepository.persistIndexedChunks({
@@ -63,7 +62,6 @@ async function indexChunks(
       id: r.id,
       embedding: Array(768).fill(0.2),
     })),
-    taskType,
   });
 }
 
@@ -126,12 +124,10 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
   });
 
   test("only_rag ingestions skip dreaming", async () => {
-    const ingestionId = await seedQueuedIngestion();
-    await indexChunks(
-      ingestionId,
-      [{ text: "Only indexed.", chunkStartOffset: 0, chunkEndOffset: 13 }],
-      "only_rag",
-    );
+    const ingestionId = await seedQueuedIngestion("only_rag");
+    await indexChunks(ingestionId, [
+      { text: "Only indexed.", chunkStartOffset: 0, chunkEndOffset: 13 },
+    ]);
 
     const [row] = await ingestionChunks(ingestionId);
     expect(row.dreamStatus).toBe("skipped");
@@ -186,7 +182,6 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
         id: c.id,
         embedding: Array(768).fill(0.3),
       })),
-      taskType: "memory",
     });
 
     const rows = await ingestionChunks(ingestionId);

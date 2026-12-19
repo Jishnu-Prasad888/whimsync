@@ -58,8 +58,8 @@ export interface ChunkerRepoLike {
   completeDuplicate(params: {
     scope: IngestionJobScope;
     contentLength: number;
-    taskType: "memory" | "only_rag";
   }): Promise<boolean>;
+  revertUpgrade(ingestionId: string, errorMessage: string): Promise<void>;
   hasEarlierInFlight(sourceId: string, ingestionId: string): Promise<boolean>;
   markFailed(ingestionId: string, errorMessage: string): Promise<void>;
   markDreamingScheduleFailed(
@@ -105,11 +105,10 @@ async function indexAppend(
     scope: IngestionJobScope;
     sourceText: string;
     fileExtension?: string;
-    taskType: "memory" | "only_rag";
   },
   deps: ChunkingHandlerDeps,
 ): Promise<void> {
-  const { scope, sourceText, fileExtension, taskType } = params;
+  const { scope, sourceText, fileExtension } = params;
   const incoming = normalizeContent(sourceText);
   // Untrimmed line endings are kept, so chunk offsets match the document
   const body = sourceText.trim();
@@ -137,7 +136,6 @@ async function indexAppend(
         const done = await deps.repo.completeDuplicate({
           scope,
           contentLength,
-          taskType,
         });
         if (done) return;
         continue;
@@ -270,6 +268,7 @@ export async function handleChunkingJob(
 
   let indexed = false;
   let indexedNow = false;
+  let upgraded = false;
 
   try {
     const settings = await deps.repo.getIngestionSettings(ingestionId);
@@ -287,6 +286,7 @@ export async function handleChunkingJob(
 
     if (upgradeToMemory) {
       await deps.repo.upgradeIngestion(ingestionId);
+      upgraded = true;
     } else if (!indexed) {
       if (preChunked) {
         const existing = await deps.repo.loadIngestionChunks(ingestionId);
@@ -339,15 +339,7 @@ export async function handleChunkingJob(
           : deps;
 
         if (settings.operation === "append") {
-          await indexAppend(
-            {
-              scope,
-              sourceText,
-              fileExtension,
-              taskType: settings.taskType,
-            },
-            indexing,
-          );
+          await indexAppend({ scope, sourceText, fileExtension }, indexing);
         } else {
           const chunks = await indexing.split(sourceText, { fileExtension });
           console.log(
@@ -405,7 +397,14 @@ export async function handleChunkingJob(
       throw err;
     }
     const message = err instanceof Error ? err.message : String(err);
-    if (indexed) {
+    if (upgradeToMemory && !upgraded) {
+      await deps.repo.revertUpgrade(ingestionId, message).catch((dbErr) => {
+        console.error(
+          `[ChunkerConsumer] Failed to revert upgrade of ingestion ${ingestionId}:`,
+          dbErr,
+        );
+      });
+    } else if (indexed) {
       await deps.repo
         .markDreamingScheduleFailed(ingestionId, message)
         .catch((dbErr) => {

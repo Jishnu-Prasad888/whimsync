@@ -20,6 +20,8 @@ interface IngestOptions {
   /** Upload as this file, kept in object storage, instead of inline text. */
   fileName?: string;
   cachedIngestionId?: string;
+  /** Runs once the job has read its settings, before it plans the append. */
+  beforePlan?: () => Promise<unknown>;
   /** Holds the embedding call back, as a slow provider would. */
   embedDelayMs?: number;
   /** Runs when the job reads earlier content back from object storage. */
@@ -63,6 +65,7 @@ async function runJob(
     embedDelayMs,
     onStorageRead,
     cachedIngestionId,
+    beforePlan,
   }: IngestOptions = {},
 ): Promise<string> {
   const extension = fileName
@@ -87,7 +90,14 @@ async function runJob(
           opts: {},
         },
         {
-          repo: chunkerRepository,
+          repo: beforePlan
+            ? Object.assign(Object.create(chunkerRepository), {
+                getAppendContext: async (sourceId: string) => {
+                  await beforePlan();
+                  return chunkerRepository.getAppendContext(sourceId);
+                },
+              })
+            : chunkerRepository,
           getObjectAsString: async (key) => {
             storageReads++;
             await onStorageRead?.();
@@ -482,6 +492,74 @@ describe("Appending to a source", () => {
     expect((await sliceRows())[0]?.dreamStatus).toBe("pending");
     expect((await getIngestion(first)).dreamingStatus).toBe("pending");
     expect(scheduled).toBe(1);
+  });
+
+  const switchToMemory = (id: string) =>
+    db
+      .update(schema.ingestions)
+      .set({ taskType: "memory" })
+      .where(eq(schema.ingestions.id, id));
+
+  const upgrade = (ingestionId: string, repo: object = chunkerRepository) =>
+    handleChunkingJob(
+      {
+        id: "upgrade",
+        data: {
+          orgId: scope.orgId,
+          workspaceId: scope.workspaceId,
+          sourceId: scope.sourceId,
+          ingestionId,
+          sourceType: "text_file",
+          upgradeToMemory: true,
+        },
+        attemptsMade: 0,
+        opts: {},
+      },
+      {
+        repo,
+        schedule: async () => ({ delayMs: 0, scheduled: true }),
+        queue: {},
+        scheduleConfig: {},
+      } as never,
+    );
+
+  test("honours a switch to memory made while a repeat is being indexed", async () => {
+    await ingest("Reference text.", "create", "only_rag");
+    const repeat = await createIngestion(
+      "Reference text.",
+      "append",
+      "only_rag",
+    );
+
+    await runJob(repeat, "Reference text.", {
+      beforePlan: () => switchToMemory(repeat),
+    });
+
+    expect((await sliceRows())[0]?.dreamStatus).toBe("pending");
+  });
+
+  test("upgrading a repeat upgrades the content it repeated", async () => {
+    await ingest("Reference text.", "create", "only_rag");
+    const repeat = await ingest("Reference text.", "append", "only_rag");
+    await switchToMemory(repeat);
+
+    await upgrade(repeat);
+
+    expect((await sliceRows())[0]?.dreamStatus).toBe("pending");
+  });
+
+  test("a failed upgrade can be asked for again", async () => {
+    const first = await ingest("Reference text.", "create", "only_rag");
+    await switchToMemory(first);
+    const broken = Object.assign(Object.create(chunkerRepository), {
+      upgradeIngestion: async () => {
+        throw new Error("database gone");
+      },
+    });
+
+    await expect(upgrade(first, broken)).rejects.toThrow("database gone");
+
+    expect((await getIngestion(first)).taskType).toBe("only_rag");
   });
 });
 

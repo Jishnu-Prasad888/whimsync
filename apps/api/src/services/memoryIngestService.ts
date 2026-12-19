@@ -545,6 +545,7 @@ export class MemoryIngestService {
           title: newTitle ?? source.title,
           summary: null,
           contentHash: null,
+          contentLength: null,
           metadata: target.metadata ?? {},
           taskType: target.taskType ?? "memory",
           updatedAt: new Date(),

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { asc, db, eq, schema } from "@whimsync/db";
 import { DelayedError } from "bullmq";
 import { chunkerEngine, chunkerRepository } from "../chunking";
+import { appendWaitMs } from "../chunking/appendPlan";
 import { CHUNK_SIZE } from "../chunking/types";
 import { handleChunkingJob } from "../services/chunkingHandler";
 import {
@@ -20,6 +21,8 @@ interface IngestOptions {
   fileName?: string;
   /** Holds the embedding call back, as a slow provider would. */
   embedDelayMs?: number;
+  /** Runs when the job reads earlier content back from object storage. */
+  onStorageRead?: () => Promise<void>;
 }
 
 const stored = new Map<string, string>();
@@ -54,7 +57,7 @@ async function createIngestion(
 async function runJob(
   ingestionId: string,
   text: string,
-  { fileName, embedDelayMs }: IngestOptions = {},
+  { fileName, embedDelayMs, onStorageRead }: IngestOptions = {},
 ): Promise<string> {
   const extension = fileName
     ? fileName.slice(fileName.lastIndexOf("."))
@@ -80,6 +83,7 @@ async function runJob(
           repo: chunkerRepository,
           getObjectAsString: async (key) => {
             storageReads++;
+            await onStorageRead?.();
             return stored.get(key) ?? "";
           },
           split: (source, options) => chunkerEngine.process(source, options),
@@ -123,6 +127,14 @@ const chunkRows = () =>
     .from(schema.chunks)
     .where(eq(schema.chunks.sourceId, scope.sourceId))
     .orderBy(asc(schema.chunks.chunkIndex));
+
+const sourceRow = async () => {
+  const [source] = await db
+    .select()
+    .from(schema.sources)
+    .where(eq(schema.sources.id, scope.sourceId));
+  return source;
+};
 
 const sliceRows = () =>
   db
@@ -265,6 +277,124 @@ describe("Appending to a source", () => {
     expect((await getIngestion(id)).status).toBe("completed");
   });
 
+  test("a different text of the same length is appended, not taken for a repeat", async () => {
+    await ingest("alpha", "create");
+    await ingest("bravo");
+
+    expect(await contents()).toBe("alpha\nbravo");
+  });
+
+  test("an uncached hash is read back once, then kept for later appends", async () => {
+    await ingest("alpha", "create");
+    // Appending leaves the hash unknown: it would need every earlier text
+    await ingest("beta");
+    expect((await sourceRow())?.contentHash).toBeNull();
+
+    // Same length as the source, so its earlier text is read back to compare
+    await ingest("gamma\ndelt");
+
+    expect(await contents()).toBe("alpha\nbeta\ngamma\ndelt");
+    const source = await sourceRow();
+    expect(source?.contentHash).not.toBeNull();
+    expect(source?.contentLength).toBe("alpha\nbeta\ngamma\ndelt".length);
+  });
+
+  test("a repeat whose ingestion was replaced meanwhile upgrades and schedules nothing", async () => {
+    await ingest("Ref one.", "create", "only_rag", { fileName: "a.txt" });
+    await ingest("Ref two.", "append", "only_rag", { fileName: "b.txt" });
+    expect((await sourceRow())?.contentHash).toBeNull();
+
+    const repeat = await createIngestion("Ref one.\nRef two.");
+    let deleted = false;
+    await runJob(repeat, "Ref one.\nRef two.", {
+      // A `replace` deletes the source's ingestions while this one compares
+      onStorageRead: async () => {
+        if (deleted) return;
+        deleted = true;
+        await db
+          .delete(schema.ingestions)
+          .where(eq(schema.ingestions.id, repeat));
+      },
+    });
+
+    expect(deleted).toBe(true);
+    const slices = await sliceRows();
+    expect(slices.length).toBeGreaterThan(0);
+    expect(slices.every((s) => s.dreamStatus === "skipped")).toBe(true);
+    expect(slices.every((s) => s.taskType === "only_rag")).toBe(true);
+    expect(scheduled).toBe(0);
+  });
+
+  test("a memory repeat leaves a failed ingestion's only_rag slices out of dreaming", async () => {
+    const indexed = await ingest("Reference text.", "create", "only_rag");
+    // A fast-path only_rag create whose job was never enqueued
+    const failed = await createIngestion(
+      "Unindexed text.",
+      "append",
+      "only_rag",
+    );
+    await db
+      .update(schema.ingestions)
+      .set({ status: "failed" })
+      .where(eq(schema.ingestions.id, failed));
+    const [chunk] = await db
+      .insert(schema.chunks)
+      .values({
+        orgId: scope.orgId,
+        workspaceId: scope.workspaceId,
+        sourceId: scope.sourceId,
+        chunkIndex: 1,
+        chunkEndOffset: 15,
+        rawText: "Unindexed text.",
+      })
+      .returning({ id: schema.chunks.id });
+    await db.insert(schema.ingestionChunks).values({
+      sourceId: scope.sourceId,
+      ingestionId: failed,
+      chunkId: chunk.id,
+      chunkStartOffset: 0,
+      chunkEndOffset: 15,
+      taskType: "only_rag",
+      dreamStatus: "skipped",
+    });
+
+    const before = (await getIngestion(failed)).dreamingStatus;
+    await ingest("Reference text.");
+
+    const slices = await sliceRows();
+    const byIngestion = (id: string) =>
+      slices.find((s) => s.ingestionId === id);
+    expect(byIngestion(indexed)?.dreamStatus).toBe("pending");
+    expect(byIngestion(failed)?.dreamStatus).toBe("skipped");
+    expect(byIngestion(failed)?.taskType).toBe("only_rag");
+    expect((await getIngestion(failed)).dreamingStatus).toBe(before);
+  });
+
+  test("does not split inline JSON into a nearly full prose chunk", async () => {
+    const prose = "word ".repeat(220).trim();
+    await ingest(prose, "create");
+    const json = JSON.stringify(
+      {
+        settings: Object.fromEntries(
+          Array.from({ length: 30 }, (_, i) => [
+            `key${i}`,
+            `value number ${i}`,
+          ]),
+        ),
+      },
+      null,
+      2,
+    );
+    await ingest(json);
+
+    const chunks = await chunkRows();
+    expect(chunks[0]?.rawText).toBe(prose);
+    expect(chunks.slice(1).length).toBeGreaterThan(0);
+    expect(chunks.slice(1).every((c) => !c.rawText.startsWith("word"))).toBe(
+      true,
+    );
+  });
+
   test("does not merge prose into a chunk of a CSV file", async () => {
     await ingest("name,age\nAda,36", "create", "memory", {
       fileName: "people.csv",
@@ -272,5 +402,47 @@ describe("Appending to a source", () => {
     await ingest("A note about Ada.");
 
     expect(await chunkRows()).toHaveLength(2);
+  });
+});
+
+describe("Waiting for earlier appends", () => {
+  beforeEach(async () => {
+    scope = await seedWorkerScope();
+  });
+
+  afterEach(async () => {
+    await cleanupWorkerScopes([scope]);
+  });
+
+  test("touches the waiting ingestion at most once a minute", async () => {
+    const earlier = await createIngestion("first");
+    const later = await createIngestion("second");
+    const stamp = new Date(Date.now() - 30_000);
+    await db
+      .update(schema.ingestions)
+      .set({ updatedAt: stamp })
+      .where(eq(schema.ingestions.id, later));
+
+    expect(
+      await chunkerRepository.hasEarlierInFlight(scope.sourceId, later),
+    ).toBe(true);
+    expect((await getIngestion(later)).updatedAt).toEqual(stamp);
+
+    await db
+      .update(schema.ingestions)
+      .set({ updatedAt: new Date(Date.now() - 120_000) })
+      .where(eq(schema.ingestions.id, later));
+    await chunkerRepository.hasEarlierInFlight(scope.sourceId, later);
+    expect((await getIngestion(later)).updatedAt.getTime()).toBeGreaterThan(
+      Date.now() - 10_000,
+    );
+    expect(earlier).not.toBe(later);
+  });
+
+  test("backs off from one second to at most thirty", () => {
+    const now = 1_000_000;
+    expect(appendWaitMs(now, now)).toBe(1000);
+    expect(appendWaitMs(now - 60_000, now)).toBe(6000);
+    expect(appendWaitMs(now - 3_600_000, now)).toBe(30_000);
   });
 });

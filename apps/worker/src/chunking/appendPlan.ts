@@ -41,3 +41,16 @@ export function splitForTail(
     rest: incoming.slice(cut).trimStart(),
   };
 }
+
+// How often a waiting append looks again: a tenth of the time it has waited
+// so far, between these bounds
+const APPEND_WAIT_MS = 1000;
+const MAX_APPEND_WAIT_MS = 30_000;
+
+/** Capped backoff for an append that has waited since `queuedAt`. */
+export function appendWaitMs(queuedAt: number, now = Date.now()): number {
+  return Math.min(
+    MAX_APPEND_WAIT_MS,
+    Math.max(APPEND_WAIT_MS, Math.round((now - queuedAt) / 10)),
+  );
+}

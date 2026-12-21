@@ -6,6 +6,7 @@ import {
 import { storageService } from "@whimsync/core/services";
 import { DelayedError, Worker } from "bullmq";
 import { chunkerEngine, chunkerRepository } from "../chunking";
+import { appendWaitMs } from "../chunking/appendPlan";
 import { consolidationQueue } from "../config/queues";
 import { redisConnection } from "../config/redis";
 import { handleChunkingJob } from "../services/chunkingHandler";
@@ -15,9 +16,6 @@ import {
 } from "../services/dreamProgress";
 import { scheduleConsolidation } from "../services/dreamScheduler";
 import { generateTextEmbeddingsBatch } from "../services/embeddingService";
-
-// How often a waiting append looks again
-const APPEND_WAIT_MS = 1000;
 
 /**
  * BullMQ Worker instance for Chunking Queue.
@@ -39,7 +37,10 @@ export const chunkerWorker = new Worker<ChunkingJobData, void, string>(
       scheduleConfig: resolveDreamingConfig(process.env).schedule,
       // Delaying this way does not use up one of the job's attempts
       defer: async () => {
-        await job.moveToDelayed(Date.now() + APPEND_WAIT_MS, token);
+        await job.moveToDelayed(
+          Date.now() + appendWaitMs(job.timestamp),
+          token,
+        );
         throw new DelayedError();
       },
     }),

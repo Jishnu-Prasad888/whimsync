@@ -1,7 +1,12 @@
 export { CHUNK_SIZE } from "@whimsync/core";
 
+/** The splitter `chunkerEngine` routed a document to. */
+export type ChunkRoute = "json" | "markdown" | "code" | "plain_text";
+
 export interface ChunkItem {
   text: string;
+  // Set by chunkerEngine.routeAndChunk
+  route?: ChunkRoute;
   headingPath?: string | null;
   // Length of the heading path prepended to `text` (Markdown only). Offsets
   // locate the rest of `text`, which is verbatim in the source.
@@ -72,5 +77,16 @@ export interface AppendContext {
   contentLength: number | null;
   contentHash: string | null;
   tail: TailChunk | null;
-  contributions: { rawText: string | null; storageKey: string | null }[];
+}
+
+/** An indexed ingestion's text: inline, or a storage key to read it from. */
+export interface Contribution {
+  rawText: string | null;
+  storageKey: string | null;
+}
+
+/** The source state an append was planned against. */
+export interface ExpectedSource {
+  contentLength: number | null;
+  tail: Omit<TailChunk, "coalescable"> | null;
 }

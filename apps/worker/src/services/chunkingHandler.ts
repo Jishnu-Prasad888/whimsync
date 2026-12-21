@@ -16,9 +16,10 @@ import {
   type AppendContext,
   CHUNK_SIZE,
   type ChunkItem,
+  type Contribution,
+  type ExpectedSource,
   type InsertedChunkRecord,
   type SourceContent,
-  type TailChunk,
   type TailUpdate,
 } from "../chunking/types";
 import type { ConsolidationQueueLike } from "./dreamScheduler";
@@ -47,14 +48,16 @@ export interface ChunkerRepoLike {
     taskType: "memory" | "only_rag";
     content?: SourceContent;
     tail?: TailUpdate;
-    expected?: { contentLength: number | null; tail: TailChunk | null };
+    expected?: ExpectedSource;
   }): Promise<boolean>;
   getAppendContext(sourceId: string): Promise<AppendContext>;
+  getContributions(sourceId: string): Promise<Contribution[]>;
   completeDuplicate(params: {
     scope: IngestionJobScope;
-    contentLength: number;
     taskType: "memory" | "only_rag";
-  }): Promise<boolean>;
+    expected: ExpectedSource;
+    content: SourceContent;
+  }): Promise<"completed" | "stale" | "missing">;
   hasEarlierInFlight(sourceId: string, ingestionId: string): Promise<boolean>;
   markFailed(ingestionId: string, errorMessage: string): Promise<void>;
   markDreamingScheduleFailed(
@@ -91,9 +94,21 @@ const describeContent = (text: string): SourceContent => ({
 const MAX_APPEND_ATTEMPTS = 10;
 
 /**
+ * Only prose is merged into the tail: JSON and code are split along their
+ * structure, which a cut at the tail would break, and a missing heading path
+ * does not by itself mean plain text.
+ */
+const isProse = (chunks: ChunkItem[]) =>
+  chunks.every(
+    (c) =>
+      c.route === "plain_text" || (c.route === "markdown" && !c.headingPath),
+  );
+
+/**
  * Indexes an `append`: skips content the source already holds, otherwise fills
  * the last chunk up to `CHUNK_SIZE` before adding new ones. Planned and
- * embedded outside the transaction, which rejects a stale plan.
+ * embedded outside the transaction, which rejects a stale plan. Returns
+ * `missing` if the ingestion was deleted meanwhile (by a `replace`).
  */
 async function indexAppend(
   params: {
@@ -103,7 +118,7 @@ async function indexAppend(
     taskType: "memory" | "only_rag";
   },
   deps: ChunkingHandlerDeps,
-): Promise<void> {
+): Promise<"indexed" | "missing"> {
   const { scope, sourceText, fileExtension, taskType } = params;
   const incoming = normalizeContent(sourceText);
   // Untrimmed line endings are kept, so chunk offsets match the document
@@ -112,14 +127,17 @@ async function indexAppend(
   for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt++) {
     const context = await deps.repo.getAppendContext(scope.sourceId);
     const { tail } = context;
+    const expected = { contentLength: context.contentLength, tail };
 
-    // Earlier content is only read back when it could equal the incoming text:
-    // an unknown or identical length
+    // Earlier content is only read back when it could equal the incoming text
+    // (an unknown or identical length) and no hash is cached
     let { contentLength, contentHash } = context;
+    let earlier: string[] | null = null;
     if (contentLength === null || contentLength === incoming.length) {
       if (contentLength === null || contentHash === null) {
-        const earlier = await Promise.all(
-          context.contributions.map((c) =>
+        const contributions = await deps.repo.getContributions(scope.sourceId);
+        earlier = await Promise.all(
+          contributions.map((c) =>
             c.rawText !== null
               ? c.rawText
               : deps.getObjectAsString(c.storageKey as string),
@@ -129,13 +147,14 @@ async function indexAppend(
         contentHash = earlier.length ? sourceContentHash(earlier) : null;
       }
       if (contentHash === sourceContentHash([sourceText])) {
-        const done = await deps.repo.completeDuplicate({
+        const outcome = await deps.repo.completeDuplicate({
           scope,
-          contentLength,
           taskType,
+          expected,
+          content: { length: contentLength, hash: contentHash },
         });
-        if (done) return;
-        continue;
+        if (outcome === "stale") continue;
+        return outcome === "missing" ? "missing" : "indexed";
       }
     }
     let head = "";
@@ -147,7 +166,7 @@ async function indexAppend(
       tail.rawText.length < CHUNK_SIZE &&
       tail.coalescable &&
       isCoalescable(fileExtension) &&
-      chunks.every((c) => !c.headingPath)
+      isProse(chunks)
     ) {
       const parts = splitForTail(tail.rawText.length, body);
       if (parts.head) {
@@ -195,17 +214,21 @@ async function indexAppend(
               sliceStart: tail.rawText.length + 1,
             }
           : undefined,
-      // Hashing more than one text would mean reading them all back, so the
-      // hash is left for a later append that needs it
+      // The new hash needs every earlier text: known if they were just read
+      // back, otherwise left for a later append that needs it
       content: {
         length: contentLength
           ? contentLength + 1 + incoming.length
           : incoming.length,
-        hash: contentLength ? null : sourceContentHash([sourceText]),
+        hash: !contentLength
+          ? sourceContentHash([sourceText])
+          : earlier
+            ? sourceContentHash([...earlier, sourceText])
+            : null,
       },
-      expected: { contentLength: context.contentLength, tail },
+      expected,
     });
-    if (persisted) return;
+    if (persisted) return "indexed";
   }
   throw new Error(`Source ${scope.sourceId} kept changing during an append`);
 }
@@ -299,7 +322,7 @@ export async function handleChunkingJob(
         }
 
         if (settings.operation === "append") {
-          await indexAppend(
+          const outcome = await indexAppend(
             {
               scope,
               sourceText,
@@ -308,6 +331,12 @@ export async function handleChunkingJob(
             },
             deps,
           );
+          if (outcome === "missing") {
+            console.log(
+              `[ChunkerConsumer] Ingestion ${ingestionId} was replaced while indexing; nothing to schedule.`,
+            );
+            return;
+          }
         } else {
           const chunks = await deps.split(sourceText, { fileExtension });
           console.log(

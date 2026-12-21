@@ -519,6 +519,14 @@ export class MemoryIngestService {
     }
 
     if (target.mode === "replace") {
+      // Lock the source before deleting its children, as the chunker does
+      // (lockNextChunkIndex), so an indexing run cannot commit chunks between
+      // these deletes and the two cannot deadlock.
+      await tx
+        .select({ id: schema.sources.id })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, source.id))
+        .for("no key update");
       await tx
         .delete(schema.memoryClaims)
         .where(eq(schema.memoryClaims.sourceId, source.id));

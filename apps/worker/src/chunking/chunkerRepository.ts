@@ -141,6 +141,9 @@ export class ChunkerRepository {
    * 3. completes the ingestion (`status = completed`, all chunks processed)
    *    with `dreaming_status` `pending` or `skipped`, and stamps the source's
    *    `last_ingested_at`.
+   *
+   * Takes the source row lock first, then does nothing if the ingestion is
+   * already `completed` (another job for it committed first).
    */
   async persistIndexedChunks(params: {
     scope: IngestionJobScope;
@@ -155,8 +158,18 @@ export class ChunkerRepository {
     const embeddings = new Map(records.map((r) => [r.id, r.embedding]));
 
     await db.transaction(async (tx) => {
+      // The source lock comes first on every path, matching `replace`
+      // (sources -> chunks -> ingestions), so the two cannot deadlock.
+      const base = await lockNextChunkIndex(tx, scope.sourceId);
+      // An overlapping job for the same ingestion may have committed while
+      // this one was embedding; appending again would duplicate its chunks.
+      const [current] = await tx
+        .select({ status: schema.ingestions.status })
+        .from(schema.ingestions)
+        .where(eq(schema.ingestions.id, scope.ingestionId))
+        .limit(1);
+      if (current?.status === "completed") return;
       if (insert?.length) {
-        const base = await lockNextChunkIndex(tx, scope.sourceId);
         await tx.insert(schema.chunks).values(
           insert.map(({ ingestionId: _, ...r }) => ({
             ...r,

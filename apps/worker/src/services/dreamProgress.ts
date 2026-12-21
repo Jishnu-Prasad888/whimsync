@@ -97,7 +97,10 @@ const spans = schema.ingestionChunks;
 
 /**
  * Atomically claims every pending slice of the source (pending -> queued) and
- * returns them in source order (chunk index, then offset). Slices arriving
+ * returns them in ingestion order (ingestion creation, then chunk index, then
+ * offset): a fast-path ingestion can take lower source-wide chunk indexes than
+ * an earlier file still being parsed, so chunk index alone does not preserve
+ * chronology. Slices arriving
  * while this run consolidates stay pending for the next run.
  */
 export async function claimPendingChunks(
@@ -128,13 +131,18 @@ export async function claimPendingChunks(
       })
       .from(spans)
       .innerJoin(schema.chunks, eq(schema.chunks.id, spans.chunkId))
+      .innerJoin(schema.ingestions, eq(schema.ingestions.id, spans.ingestionId))
       .where(
         inArray(
           spans.id,
           claimed.map((c) => c.id),
         ),
       )
-      .orderBy(asc(schema.chunks.chunkIndex), asc(spans.chunkStartOffset));
+      .orderBy(
+        asc(schema.ingestions.createdAt),
+        asc(schema.chunks.chunkIndex),
+        asc(spans.chunkStartOffset),
+      );
 
     await tx
       .update(schema.ingestions)

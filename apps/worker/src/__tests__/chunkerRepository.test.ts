@@ -9,6 +9,7 @@ import {
 } from "@whimsync/db";
 import { chunkerRepository } from "../chunking/chunkerRepository";
 import type { ChunkItem } from "../chunking/types";
+import { claimPendingChunks } from "../services/dreamProgress";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -18,7 +19,7 @@ import {
 
 let scope: WorkerTestScope;
 
-async function seedQueuedIngestion(): Promise<string> {
+async function seedQueuedIngestion(createdAt?: Date): Promise<string> {
   const [ingestion] = await db
     .insert(schema.ingestions)
     .values({
@@ -27,6 +28,7 @@ async function seedQueuedIngestion(): Promise<string> {
       sourceId: scope.sourceId,
       sourceType: "inline_text",
       rawText: "placeholder",
+      ...(createdAt ? { createdAt } : {}),
     })
     .returning({ id: schema.ingestions.id });
   return ingestion.id;
@@ -123,6 +125,33 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     const [, last] = await ingestionChunks(first);
     const [next] = await ingestionChunks(second);
     expect(next.chunkIndex).toBe(last.chunkIndex + 1);
+  });
+
+  test("a second job for an already completed ingestion appends nothing", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    await indexChunks(ingestionId, [{ text: "Once." }, { text: "Twice?" }]);
+    // An overlapping job that passed the handler's check before the first
+    // committed persists its own batch afterwards
+    await indexChunks(ingestionId, [{ text: "Once." }, { text: "Twice?" }]);
+
+    expect(await ingestionChunks(ingestionId)).toHaveLength(2);
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.totalChunks).toBe(2);
+  });
+
+  test("claims pending chunks in ingestion order, not chunk index order", async () => {
+    // Drain what earlier tests left pending in this source
+    await claimPendingChunks(scope.workspaceId, scope.sourceId);
+
+    const earlier = await seedQueuedIngestion(new Date(Date.now() - 60_000));
+    const later = await seedQueuedIngestion(new Date());
+    // The later ingestion finishes indexing first, so it takes lower indexes
+    await indexChunks(later, [{ text: "Later update." }]);
+    await indexChunks(earlier, [{ text: "Earlier text." }]);
+
+    const claimed = await claimPendingChunks(scope.workspaceId, scope.sourceId);
+    expect(claimed.map((c) => c.ingestionId)).toEqual([earlier, later]);
+    expect(claimed[0].chunkIndex).toBeGreaterThan(claimed[1].chunkIndex);
   });
 
   test("only_rag ingestions skip dreaming", async () => {

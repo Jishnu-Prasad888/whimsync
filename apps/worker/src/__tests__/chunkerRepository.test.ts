@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { asc, db, eq, schema } from "@whimsync/db";
+import {
+  asc,
+  db,
+  eq,
+  getTableColumns,
+  lockNextChunkIndex,
+  schema,
+} from "@whimsync/db";
 import { chunkerRepository } from "../chunking/chunkerRepository";
 import type { ChunkItem } from "../chunking/types";
+import { claimPendingChunks } from "../services/dreamProgress";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -11,7 +19,7 @@ import {
 
 let scope: WorkerTestScope;
 
-async function seedQueuedIngestion(): Promise<string> {
+async function seedQueuedIngestion(createdAt?: Date): Promise<string> {
   const [ingestion] = await db
     .insert(schema.ingestions)
     .values({
@@ -20,6 +28,7 @@ async function seedQueuedIngestion(): Promise<string> {
       sourceId: scope.sourceId,
       sourceType: "inline_text",
       rawText: "placeholder",
+      ...(createdAt ? { createdAt } : {}),
     })
     .returning({ id: schema.ingestions.id });
   return ingestion.id;
@@ -28,9 +37,16 @@ async function seedQueuedIngestion(): Promise<string> {
 /** The ingestion's chunk rows in chunk order. */
 function ingestionChunks(ingestionId: string) {
   return db
-    .select()
+    .select({
+      ...getTableColumns(schema.chunks),
+      dreamStatus: schema.ingestionChunks.dreamStatus,
+    })
     .from(schema.chunks)
-    .where(eq(schema.chunks.ingestionId, ingestionId))
+    .innerJoin(
+      schema.ingestionChunks,
+      eq(schema.ingestionChunks.chunkId, schema.chunks.id),
+    )
+    .where(eq(schema.ingestionChunks.ingestionId, ingestionId))
     .orderBy(asc(schema.chunks.chunkIndex));
 }
 
@@ -100,6 +116,44 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     expect(source.lastIngestedAt).not.toBeNull();
   });
 
+  test("chunk_index continues across ingestions of one source", async () => {
+    const first = await seedQueuedIngestion();
+    await indexChunks(first, [{ text: "One." }, { text: "Two." }]);
+    const second = await seedQueuedIngestion();
+    await indexChunks(second, [{ text: "Three." }]);
+
+    const [, last] = await ingestionChunks(first);
+    const [next] = await ingestionChunks(second);
+    expect(next.chunkIndex).toBe(last.chunkIndex + 1);
+  });
+
+  test("a second job for an already completed ingestion appends nothing", async () => {
+    const ingestionId = await seedQueuedIngestion();
+    await indexChunks(ingestionId, [{ text: "Once." }, { text: "Twice?" }]);
+    // An overlapping job that passed the handler's check before the first
+    // committed persists its own batch afterwards
+    await indexChunks(ingestionId, [{ text: "Once." }, { text: "Twice?" }]);
+
+    expect(await ingestionChunks(ingestionId)).toHaveLength(2);
+    const ingestion = await getIngestion(ingestionId);
+    expect(ingestion.totalChunks).toBe(2);
+  });
+
+  test("claims pending chunks in ingestion order, not chunk index order", async () => {
+    // Drain what earlier tests left pending in this source
+    await claimPendingChunks(scope.workspaceId, scope.sourceId);
+
+    const earlier = await seedQueuedIngestion(new Date(Date.now() - 60_000));
+    const later = await seedQueuedIngestion(new Date());
+    // The later ingestion finishes indexing first, so it takes lower indexes
+    await indexChunks(later, [{ text: "Later update." }]);
+    await indexChunks(earlier, [{ text: "Earlier text." }]);
+
+    const claimed = await claimPendingChunks(scope.workspaceId, scope.sourceId);
+    expect(claimed.map((c) => c.ingestionId)).toEqual([earlier, later]);
+    expect(claimed[0].chunkIndex).toBeGreaterThan(claimed[1].chunkIndex);
+  });
+
   test("only_rag ingestions skip dreaming", async () => {
     const ingestionId = await seedQueuedIngestion();
     await indexChunks(
@@ -119,19 +173,35 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     const ingestionId = await seedQueuedIngestion();
     const chunkScope = { ...scope, ingestionId };
     // Inserted out of order: loading must follow chunk_index
-    await db.insert(schema.chunks).values(
-      [
-        { chunkIndex: 1, text: "Second note." },
-        { chunkIndex: 0, text: "First note." },
-      ].map(({ chunkIndex, text }) => ({
-        ...chunkScope,
-        chunkIndex,
+    const base = await db.transaction((tx) =>
+      lockNextChunkIndex(tx, scope.sourceId),
+    );
+    for (const [offset, text] of [
+      [1, "Second note."],
+      [0, "First note."],
+    ] as const) {
+      const [chunk] = await db
+        .insert(schema.chunks)
+        .values({
+          orgId: scope.orgId,
+          workspaceId: scope.workspaceId,
+          sourceId: scope.sourceId,
+          chunkIndex: base + offset,
+          chunkStartOffset: 0,
+          chunkEndOffset: text.length,
+          rawText: text,
+        })
+        .returning({ id: schema.chunks.id });
+      await db.insert(schema.ingestionChunks).values({
+        sourceId: scope.sourceId,
+        ingestionId,
+        chunkId: chunk.id,
         chunkStartOffset: 0,
         chunkEndOffset: text.length,
-        rawText: text,
-        dreamStatus: "skipped" as const,
-      })),
-    );
+        taskType: "memory",
+        dreamStatus: "skipped",
+      });
+    }
 
     const existing = await chunkerRepository.loadIngestionChunks(ingestionId);
     expect(existing.map((c) => c.rawText)).toEqual([

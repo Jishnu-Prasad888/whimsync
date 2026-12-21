@@ -233,19 +233,22 @@ export class MemoryIngestService {
       sharedSourceId = sharedTarget ? prepared.source.id : undefined;
 
       if (prepared.kind === "existing") {
-        if (prepared.upgrade) {
-          await this.enqueueUpgrade({
-            orgId: input.orgId,
-            workspaceId: input.workspaceId,
-            sourceId: prepared.source.id,
-            ingestionId: prepared.ingestionId,
-          });
-        }
+        const enqueued =
+          !prepared.upgrade ||
+          (await this.enqueueUpgrade(
+            {
+              orgId: input.orgId,
+              workspaceId: input.workspaceId,
+              sourceId: prepared.source.id,
+              ingestionId: prepared.ingestionId,
+            },
+            prepared.switched,
+          ));
         results.push({
           fileName: file.name,
           sourceId: prepared.source.id,
           ingestionId: prepared.ingestionId,
-          status: "existing",
+          status: enqueued ? "existing" : "failed",
           parseCacheHit: false,
         });
         continue;
@@ -329,25 +332,34 @@ export class MemoryIngestService {
 
   /**
    * Queues Stage 4 for an indexed ingestion that was just switched to
-   * `memory`. If that fails, the switch is undone so a retry can redo it.
+   * `memory` (`switched`), or whose earlier upgrade failed to schedule
+   * dreaming. If that fails, a switch is undone so a retry can redo it, and
+   * false is returned: like `enqueueOrFail`, the file is reported `failed`
+   * and the rest of the batch goes on.
    */
-  private async enqueueUpgrade(scope: IngestionJobScope): Promise<void> {
+  private async enqueueUpgrade(
+    scope: IngestionJobScope,
+    switched: boolean,
+  ): Promise<boolean> {
     try {
       await chunkingQueue.add(CHUNKING_QUEUE, {
         ...scope,
         sourceType: "text_file",
         upgradeToMemory: true,
       });
+      return true;
     } catch (err) {
       console.error(
         `[MemoryIngest] Failed to enqueue upgrade of ${scope.ingestionId}:`,
         err,
       );
-      await db
-        .update(schema.ingestions)
-        .set({ taskType: "only_rag", updatedAt: new Date() })
-        .where(eq(schema.ingestions.id, scope.ingestionId));
-      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
+      if (switched) {
+        await db
+          .update(schema.ingestions)
+          .set({ taskType: "only_rag", updatedAt: new Date() })
+          .where(eq(schema.ingestions.id, scope.ingestionId));
+      }
+      return false;
     }
   }
 
@@ -395,6 +407,7 @@ export class MemoryIngestService {
             ingestionId: string;
             released: ReleasedIngestion[];
             upgrade: boolean;
+            switched: boolean;
           }
         | {
             kind: "new";
@@ -422,29 +435,45 @@ export class MemoryIngestService {
           if (duplicate) {
             // An unfinished run picks the new task type up when it commits; a
             // finished one needs a job
-            const [switched] =
-              (input.taskType ?? "memory") === "memory"
+            const wantsMemory = (input.taskType ?? "memory") === "memory";
+            const [switched] = wantsMemory
+              ? await tx
+                  .update(schema.ingestions)
+                  .set({
+                    taskType: "memory",
+                    dreaming: input.dreaming ?? "dynamic",
+                    updatedAt: new Date(),
+                  })
+                  .where(
+                    and(
+                      eq(schema.ingestions.id, duplicate),
+                      eq(schema.ingestions.taskType, "only_rag"),
+                    ),
+                  )
+                  .returning({ status: schema.ingestions.status })
+              : [];
+            // A finished upgrade whose dreaming failed to schedule is retried
+            const [stalled] =
+              wantsMemory && !switched
                 ? await tx
-                    .update(schema.ingestions)
-                    .set({
-                      taskType: "memory",
-                      dreaming: input.dreaming ?? "dynamic",
-                      updatedAt: new Date(),
-                    })
+                    .select({ id: schema.ingestions.id })
+                    .from(schema.ingestions)
                     .where(
                       and(
                         eq(schema.ingestions.id, duplicate),
-                        eq(schema.ingestions.taskType, "only_rag"),
+                        eq(schema.ingestions.taskType, "memory"),
+                        eq(schema.ingestions.status, "completed"),
+                        eq(schema.ingestions.dreamingStatus, "failed"),
                       ),
                     )
-                    .returning({ status: schema.ingestions.status })
                 : [];
             return {
               kind: "existing" as const,
               source,
               ingestionId: duplicate,
               released,
-              upgrade: switched?.status === "completed",
+              upgrade: switched?.status === "completed" || Boolean(stalled),
+              switched: Boolean(switched),
             };
           }
 

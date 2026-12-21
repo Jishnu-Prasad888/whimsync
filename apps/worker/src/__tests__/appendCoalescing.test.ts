@@ -15,6 +15,8 @@ import {
 let scope: WorkerTestScope;
 let embedded: string[] = [];
 let scheduled = 0;
+// The dreaming mode each schedule call asked for
+let modes: string[] = [];
 
 interface IngestOptions {
   /** Upload as this file, kept in object storage, instead of inline text. */
@@ -109,8 +111,9 @@ async function runJob(
             embedded.push(...texts);
             return texts.map(() => Array(768).fill(0.1));
           },
-          schedule: async () => {
+          schedule: async (_queue, data) => {
             scheduled++;
+            modes.push(data.mode);
             return { delayMs: 0, scheduled: true };
           },
           defer: async () => {
@@ -164,6 +167,7 @@ describe("Appending to a source", () => {
     scope = await seedWorkerScope();
     embedded = [];
     scheduled = 0;
+    modes = [];
     storageReads = 0;
   });
 
@@ -560,6 +564,130 @@ describe("Appending to a source", () => {
     await expect(upgrade(first, broken)).rejects.toThrow("database gone");
 
     expect((await getIngestion(first)).taskType).toBe("only_rag");
+  });
+
+  const sliceOf = async (ingestionId: string) =>
+    (await sliceRows()).find((s) => s.ingestionId === ingestionId);
+
+  test("upgrading a repeat leaves content appended after it alone", async () => {
+    const handbook = await ingest("Company handbook", "create", "only_rag");
+    // Same text, different bytes: completes as a repeat
+    const copy = await ingest("Company handbook\r\n", "append", "only_rag");
+    expect((await getIngestion(copy)).totalChunks).toBe(0);
+    const salaries = await ingest("Salary bands", "append", "only_rag");
+
+    await switchToMemory(copy);
+    await upgrade(copy);
+
+    expect((await sliceOf(handbook))?.dreamStatus).toBe("pending");
+    expect((await sliceOf(salaries))?.dreamStatus).toBe("skipped");
+    expect((await sliceOf(salaries))?.taskType).toBe("only_rag");
+  });
+
+  test("upgrading an empty append upgrades nothing", async () => {
+    const first = await ingest("Reference text.", "create", "only_rag");
+    const empty = await ingest("   ", "append", "only_rag");
+    expect((await getIngestion(empty)).repeatedIngestionIds).toBeNull();
+
+    await switchToMemory(empty);
+    await upgrade(empty);
+
+    expect((await sliceOf(first))?.dreamStatus).toBe("skipped");
+  });
+
+  test("an upgrade whose dreaming never scheduled can be retried", async () => {
+    const first = await ingest("Reference text.", "create", "only_rag");
+    await switchToMemory(first);
+    const failing = (attempt: number) =>
+      handleChunkingJob(
+        {
+          id: "upgrade",
+          data: {
+            orgId: scope.orgId,
+            workspaceId: scope.workspaceId,
+            sourceId: scope.sourceId,
+            ingestionId: first,
+            sourceType: "text_file",
+            upgradeToMemory: true,
+          },
+          attemptsMade: attempt,
+          opts: { attempts: 1 },
+        },
+        {
+          repo: chunkerRepository,
+          schedule: async () => {
+            throw new Error("redis down");
+          },
+          queue: {},
+          scheduleConfig: {},
+        } as never,
+      );
+
+    await expect(failing(0)).rejects.toThrow("redis down");
+
+    // Still memory, dreaming failed: a `memory` re-upload queues it again
+    const stalled = await getIngestion(first);
+    expect(stalled.taskType).toBe("memory");
+    expect(stalled.dreamingStatus).toBe("failed");
+    expect((await sliceOf(first))?.dreamStatus).toBe("pending");
+    await upgrade(first);
+    expect((await sliceOf(first))?.dreamStatus).toBe("pending");
+  });
+
+  test("a failed upgrade that committed anyway keeps the task type", async () => {
+    const first = await ingest("Reference text.", "create", "only_rag");
+    await switchToMemory(first);
+    // The commit reaches Postgres, but the connection drops before the reply
+    const flaky = Object.assign(Object.create(chunkerRepository), {
+      upgradeIngestion: async (id: string) => {
+        await chunkerRepository.upgradeIngestion(id);
+        throw new Error("connection reset");
+      },
+    });
+
+    await expect(upgrade(first, flaky)).rejects.toThrow("connection reset");
+
+    const ingestion = await getIngestion(first);
+    expect(ingestion.taskType).toBe("memory");
+    expect(ingestion.dreamingStatus).toBe("failed");
+    expect((await sliceOf(first))?.taskType).toBe("memory");
+  });
+
+  test("schedules with the dreaming mode a switch to memory set", async () => {
+    await ingest("Opening.", "create", "only_rag");
+    const append = await createIngestion("Follow-up.", "append", "only_rag");
+
+    await runJob(append, "Follow-up.", {
+      beforePlan: () =>
+        db
+          .update(schema.ingestions)
+          .set({ taskType: "memory", dreaming: "instant" })
+          .where(eq(schema.ingestions.id, append)),
+    });
+
+    expect(modes).toEqual(["instant"]);
+  });
+
+  test("cached prose chunks still fill the last chunk of an append", async () => {
+    const donor = scope;
+    const cachedFrom = await ingest("Short prose.", "create");
+    // Same workspace, different source
+    const [source] = await db
+      .insert(schema.sources)
+      .values({ orgId: donor.orgId, workspaceId: donor.workspaceId })
+      .returning({ id: schema.sources.id });
+    scope = { ...donor, sourceId: source.id };
+    await ingest("Intro.", "create");
+    embedded = [];
+
+    await ingest("Short prose.", "append", "memory", {
+      cachedIngestionId: cachedFrom,
+    });
+
+    expect((await chunkRows()).map((c) => c.rawText)).toEqual([
+      "Intro.\nShort prose.",
+    ]);
+    scope = donor;
   });
 });
 

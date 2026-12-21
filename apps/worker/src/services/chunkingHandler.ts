@@ -12,6 +12,7 @@ import {
   sourceContentHash,
   splitForTail,
 } from "../chunking/appendPlan";
+import { routeOf } from "../chunking/chunkerEngine";
 import {
   type AppendContext,
   CHUNK_SIZE,
@@ -247,10 +248,12 @@ function withCachedChunks(
   const vectors = new Map(cached.map((c) => [c.text, c.embedding]));
   return {
     ...deps,
-    split: async (text, options) =>
-      text === sourceText
-        ? cached.map(({ embedding: _, ...chunk }) => chunk)
-        : deps.split(text, options),
+    split: async (text, options) => {
+      if (text !== sourceText) return deps.split(text, options);
+      // Stored chunks do not record their route; it follows from the text
+      const { route } = routeOf(sourceText, options.fileExtension);
+      return cached.map(({ embedding: _, ...chunk }) => ({ ...chunk, route }));
+    },
     embedBatch: async (texts) => {
       const missing = texts.filter((t) => !vectors.has(t));
       const fresh = missing.length ? await deps.embedBatch(missing) : [];
@@ -402,17 +405,18 @@ export async function handleChunkingJob(
     }
 
     // An upload may have switched the task type while this job ran
-    const { taskType } = indexedNow
+    // (and with it the dreaming mode)
+    const { taskType, dreaming } = indexedNow
       ? await deps.repo.getIngestionSettings(ingestionId)
       : settings;
     if (taskType === "memory") {
       const { delayMs } = await deps.schedule(
         deps.queue,
-        { orgId, workspaceId, sourceId, ingestionId, mode: settings.dreaming },
+        { orgId, workspaceId, sourceId, ingestionId, mode: dreaming },
         deps.scheduleConfig,
       );
       console.log(
-        `[ChunkerConsumer] Ingestion ${ingestionId} indexed; ${settings.dreaming} consolidation scheduled in ${delayMs}ms.`,
+        `[ChunkerConsumer] Ingestion ${ingestionId} indexed; ${dreaming} consolidation scheduled in ${delayMs}ms.`,
       );
     } else {
       console.log(

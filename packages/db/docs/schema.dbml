@@ -267,6 +267,7 @@ Table ingestions {
   total_chunks integer [not null, default: 0]
   processed_chunks integer [not null, default: 0]
   failed_chunks integer [not null, default: 0]
+  repeated_ingestion_ids uuid[] [note: 'For an append completed as a repeat: the ingestions whose content it matched, upgraded with it when it is re-uploaded as memory. Null otherwise, including for empty appends']
 
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]

@@ -145,6 +145,10 @@ export const ingestions = pgTable(
     totalChunks: integer("total_chunks").notNull().default(0),
     processedChunks: integer("processed_chunks").notNull().default(0),
     failedChunks: integer("failed_chunks").notNull().default(0),
+    // Set when an append completed as a repeat of the source's content: the
+    // ingestions whose content it matched. Null for every other ingestion,
+    // including empty appends.
+    repeatedIngestionIds: uuid("repeated_ingestion_ids").array(),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()

@@ -318,6 +318,67 @@ describe("memoryIngestService.ingestFiles", () => {
     ]);
   });
 
+  test("a `memory` re-upload retries an upgrade whose dreaming failed to schedule", async () => {
+    const content = `# Stalled ${crypto.randomUUID()}`;
+    const customId = `doc_${crypto.randomUUID()}`;
+    const upload = (taskType: "memory" | "only_rag") =>
+      ingest([textFile("stalled.md", content)], { customId, taskType });
+    const upgrades = () =>
+      (chunkingQueue.add as Mock<typeof chunkingQueue.add>).mock.calls
+        .map((call) => call[1])
+        .filter((job) => job.upgradeToMemory);
+
+    const [first] = await upload("only_rag");
+    // The upgrade ran, but every attempt to schedule dreaming failed
+    await db
+      .update(schema.ingestions)
+      .set({
+        status: "completed",
+        taskType: "memory",
+        dreamingStatus: "failed",
+      })
+      .where(eq(schema.ingestions.id, first.ingestionId));
+    const [again] = await upload("memory");
+
+    expect(again.status).toBe("existing");
+    expect(upgrades()).toEqual([
+      expect.objectContaining({ ingestionId: first.ingestionId }),
+    ]);
+    expect((await getIngestion(first.ingestionId)).taskType).toBe("memory");
+  });
+
+  test("an upgrade that cannot be queued fails only its own file", async () => {
+    const content = `# Upgrade ${crypto.randomUUID()}`;
+    const customId = `doc_${crypto.randomUUID()}`;
+    const [first] = await ingest([textFile("old.md", content)], {
+      customId,
+      taskType: "only_rag",
+    });
+    await db
+      .update(schema.ingestions)
+      .set({ status: "completed" })
+      .where(eq(schema.ingestions.id, first.ingestionId));
+    (chunkingQueue.add as Mock<typeof chunkingQueue.add>).mockImplementation(
+      async (_name, job) => {
+        if (job.upgradeToMemory) throw new Error("redis down");
+        // biome-ignore lint/suspicious/noExplicitAny: queue stubs return no job
+        return undefined as any;
+      },
+    );
+
+    const results = await ingest(
+      [
+        textFile("old.md", content),
+        textFile("new.md", `# New ${crypto.randomUUID()}`),
+      ],
+      { customId, taskType: "memory" },
+    );
+
+    expect(results.map((r) => r.status)).toEqual(["failed", "processing"]);
+    // The switch is undone, so uploading it again can retry
+    expect((await getIngestion(first.ingestionId)).taskType).toBe("only_rag");
+  });
+
   test("replace keeps artifacts another source still references", async () => {
     const content = `# Shared ${crypto.randomUUID()}`;
     const customId = `doc_${crypto.randomUUID()}`;

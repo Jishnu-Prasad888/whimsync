@@ -6,7 +6,17 @@ import {
   splitPlainText,
   splitPureCode,
 } from "./splitters";
-import { CHUNK_SIZE, type ChunkItem, type PositionedChunk } from "./types";
+import {
+  CHUNK_SIZE,
+  type ChunkItem,
+  type ChunkRoute,
+  type PositionedChunk,
+} from "./types";
+
+const routed = async (
+  route: ChunkRoute,
+  chunks: ChunkItem[] | Promise<ChunkItem[]>,
+): Promise<ChunkItem[]> => (await chunks).map((c) => ({ ...c, route }));
 
 export interface RouteAndChunkOptions {
   fileExtension?: string | null;
@@ -38,14 +48,14 @@ export class ChunkerEngine {
       console.log(
         `[ChunkerEngine] Route -> JSON splitter (via explicit extension '${ext}')`,
       );
-      return splitJsonContent(sourceText, maxChunkSize);
+      return routed("json", splitJsonContent(sourceText, maxChunkSize));
     }
 
     if (ext === ".md" || ext === ".markdown") {
       console.log(
         `[ChunkerEngine] Route -> Markdown header & AST splitter (via explicit extension '${ext}')`,
       );
-      return splitMarkdownContent(sourceText, maxChunkSize);
+      return routed("markdown", splitMarkdownContent(sourceText, maxChunkSize));
     }
 
     // 2. Content-based dynamic detection (for inline text, extensionless files, or generic .txt)
@@ -57,14 +67,14 @@ export class ChunkerEngine {
       console.log(
         `[ChunkerEngine] Route -> JSON splitter (dynamic syntax match)`,
       );
-      return splitJsonContent(sourceText, maxChunkSize);
+      return routed("json", splitJsonContent(sourceText, maxChunkSize));
     }
 
     if (isMarkdown(sourceText)) {
       console.log(
         `[ChunkerEngine] Route -> Markdown header & AST splitter (dynamic markdown headers/fences detected)`,
       );
-      return splitMarkdownContent(sourceText, maxChunkSize);
+      return routed("markdown", splitMarkdownContent(sourceText, maxChunkSize));
     }
 
     // 3. Pure Code via code-chunk AST
@@ -73,12 +83,15 @@ export class ChunkerEngine {
       console.log(
         `[ChunkerEngine] Route -> Pure Code AST splitter (detected language: '${detectedLang}')`,
       );
-      return splitPureCode(sourceText, detectedLang, maxChunkSize);
+      return routed(
+        "code",
+        splitPureCode(sourceText, detectedLang, maxChunkSize),
+      );
     }
 
     // 4. Plain Text Fallback
     console.log(`[ChunkerEngine] Route -> Plain Text fallback splitter`);
-    return splitPlainText(sourceText, maxChunkSize);
+    return routed("plain_text", splitPlainText(sourceText, maxChunkSize));
   }
 
   /**

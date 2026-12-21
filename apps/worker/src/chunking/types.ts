@@ -1,7 +1,12 @@
 export { CHUNK_SIZE } from "@whimsync/core";
 
+/** The splitter `chunkerEngine` routed a document to. */
+export type ChunkRoute = "json" | "markdown" | "code" | "plain_text";
+
 export interface ChunkItem {
   text: string;
+  // Set by chunkerEngine.routeAndChunk
+  route?: ChunkRoute;
   headingPath?: string | null;
   // Length of the heading path prepended to `text` (Markdown only). Offsets
   // locate the rest of `text`, which is verbatim in the source.
@@ -39,3 +44,49 @@ export type PositionedChunk = ChunkItem & {
   chunkEndOffset: number;
   offsetsApproximate: boolean;
 };
+
+/** The source's last chunk, which an append may grow. */
+export interface TailChunk {
+  id: string;
+  rawText: string;
+  headingPath: string | null;
+  status: "pending" | "processing" | "completed" | "failed";
+  chunkEndOffset: number;
+  offsetsApproximate: boolean;
+  /** Every text in it came from a format that may be merged into. */
+  coalescable: boolean;
+}
+
+export interface TailUpdate {
+  id: string;
+  rawText: string;
+  chunkEndOffset: number;
+  offsetsApproximate: boolean;
+  embedding: number[];
+  /** Where the appended slice starts within `rawText`. */
+  sliceStart: number;
+}
+
+/** `sources.content_length` and `content_hash`; null when not known. */
+export interface SourceContent {
+  length: number | null;
+  hash: string | null;
+}
+
+export interface AppendContext {
+  contentLength: number | null;
+  contentHash: string | null;
+  tail: TailChunk | null;
+}
+
+/** An indexed ingestion's text: inline, or a storage key to read it from. */
+export interface Contribution {
+  rawText: string | null;
+  storageKey: string | null;
+}
+
+/** The source state an append was planned against. */
+export interface ExpectedSource {
+  contentLength: number | null;
+  tail: Omit<TailChunk, "coalescable"> | null;
+}

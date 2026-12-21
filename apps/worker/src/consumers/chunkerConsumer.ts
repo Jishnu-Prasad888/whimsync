@@ -4,8 +4,9 @@ import {
   resolveDreamingConfig,
 } from "@whimsync/core";
 import { storageService } from "@whimsync/core/services";
-import { Worker } from "bullmq";
+import { DelayedError, Worker } from "bullmq";
 import { chunkerEngine, chunkerRepository } from "../chunking";
+import { appendWaitMs } from "../chunking/appendPlan";
 import { consolidationQueue } from "../config/queues";
 import { redisConnection } from "../config/redis";
 import { handleChunkingJob } from "../services/chunkingHandler";
@@ -21,7 +22,7 @@ import { generateTextEmbeddingsBatch } from "../services/embeddingService";
  */
 export const chunkerWorker = new Worker<ChunkingJobData, void, string>(
   CHUNKING_QUEUE,
-  (job) =>
+  (job, token) =>
     handleChunkingJob(job, {
       repo: chunkerRepository,
       getObjectAsString: (key) => storageService.getObjectAsString(key),
@@ -34,6 +35,14 @@ export const chunkerWorker = new Worker<ChunkingJobData, void, string>(
         }),
       queue: consolidationQueue,
       scheduleConfig: resolveDreamingConfig(process.env).schedule,
+      // Delaying this way does not use up one of the job's attempts
+      defer: async () => {
+        await job.moveToDelayed(
+          Date.now() + appendWaitMs(job.timestamp),
+          token,
+        );
+        throw new DelayedError();
+      },
     }),
   {
     // biome-ignore lint/suspicious/noExplicitAny: BullMQ Redis connection typing

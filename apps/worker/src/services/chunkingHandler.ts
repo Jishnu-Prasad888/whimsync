@@ -12,6 +12,7 @@ import {
   sourceContentHash,
   splitForTail,
 } from "../chunking/appendPlan";
+import { routeOf } from "../chunking/chunkerEngine";
 import {
   type AppendContext,
   CHUNK_SIZE,
@@ -19,6 +20,7 @@ import {
   type Contribution,
   type ExpectedSource,
   type InsertedChunkRecord,
+  type ReusableChunk,
   type SourceContent,
   type TailUpdate,
 } from "../chunking/types";
@@ -45,19 +47,23 @@ export interface ChunkerRepoLike {
     scope: IngestionJobScope;
     records: { id: string; embedding: number[] }[];
     insert?: InsertedChunkRecord[];
-    taskType: "memory" | "only_rag";
     content?: SourceContent;
     tail?: TailUpdate;
     expected?: ExpectedSource;
   }): Promise<boolean>;
+  loadReusableChunks(
+    ingestionId: string,
+    workspaceId: string,
+  ): Promise<ReusableChunk[] | null>;
+  upgradeIngestion(ingestionId: string): Promise<void>;
   getAppendContext(sourceId: string): Promise<AppendContext>;
   getContributions(sourceId: string): Promise<Contribution[]>;
   completeDuplicate(params: {
     scope: IngestionJobScope;
-    taskType: "memory" | "only_rag";
     expected: ExpectedSource;
     content: SourceContent;
   }): Promise<"completed" | "stale" | "missing">;
+  revertUpgrade(ingestionId: string, errorMessage: string): Promise<void>;
   hasEarlierInFlight(sourceId: string, ingestionId: string): Promise<boolean>;
   markFailed(ingestionId: string, errorMessage: string): Promise<void>;
   markDreamingScheduleFailed(
@@ -115,11 +121,10 @@ async function indexAppend(
     scope: IngestionJobScope;
     sourceText: string;
     fileExtension?: string;
-    taskType: "memory" | "only_rag";
   },
   deps: ChunkingHandlerDeps,
 ): Promise<"indexed" | "missing"> {
-  const { scope, sourceText, fileExtension, taskType } = params;
+  const { scope, sourceText, fileExtension } = params;
   const incoming = normalizeContent(sourceText);
   // Untrimmed line endings are kept, so chunk offsets match the document
   const body = sourceText.trim();
@@ -149,7 +154,6 @@ async function indexAppend(
       if (contentHash === sourceContentHash([sourceText])) {
         const outcome = await deps.repo.completeDuplicate({
           scope,
-          taskType,
           expected,
           content: { length: contentLength, hash: contentHash },
         });
@@ -196,7 +200,6 @@ async function indexAppend(
 
     const persisted = await deps.repo.persistIndexedChunks({
       scope,
-      taskType,
       insert: records,
       records: records.map((r, i) => ({
         id: r.id,
@@ -234,6 +237,33 @@ async function indexAppend(
 }
 
 /**
+ * Splitting and embedding that answer from `cached` where they can: the whole
+ * document splits into the cached chunks, and their texts keep their vectors.
+ */
+function withCachedChunks(
+  deps: ChunkingHandlerDeps,
+  sourceText: string,
+  cached: ReusableChunk[],
+): ChunkingHandlerDeps {
+  const vectors = new Map(cached.map((c) => [c.text, c.embedding]));
+  return {
+    ...deps,
+    split: async (text, options) => {
+      if (text !== sourceText) return deps.split(text, options);
+      // Stored chunks do not record their route; it follows from the text
+      const { route } = routeOf(sourceText, options.fileExtension);
+      return cached.map(({ embedding: _, ...chunk }) => ({ ...chunk, route }));
+    },
+    embedBatch: async (texts) => {
+      const missing = texts.filter((t) => !vectors.has(t));
+      const fresh = missing.length ? await deps.embedBatch(missing) : [];
+      let next = 0;
+      return texts.map((t) => vectors.get(t) ?? (fresh[next++] as number[]));
+    },
+  };
+}
+
+/**
  * Handles one Stage 3 chunking & immediate indexing job.
  *
  * Skips splitting/embedding/inserting if the ingestion is already `completed`
@@ -253,6 +283,8 @@ export async function handleChunkingJob(
     rawTextInline,
     fileExtension,
     preChunked,
+    cachedIngestionId,
+    upgradeToMemory,
   } = job.data;
   const scope = { orgId, workspaceId, sourceId, ingestionId };
 
@@ -261,6 +293,8 @@ export async function handleChunkingJob(
   );
 
   let indexed = false;
+  let indexedNow = false;
+  let upgraded = false;
 
   try {
     const settings = await deps.repo.getIngestionSettings(ingestionId);
@@ -276,7 +310,10 @@ export async function handleChunkingJob(
       await deps.defer();
     }
 
-    if (!indexed) {
+    if (upgradeToMemory) {
+      await deps.repo.upgradeIngestion(ingestionId);
+      upgraded = true;
+    } else if (!indexed) {
       if (preChunked) {
         const existing = await deps.repo.loadIngestionChunks(ingestionId);
         if (existing.length === 0) {
@@ -291,7 +328,6 @@ export async function handleChunkingJob(
             id: c.id,
             embedding: embeddings[i] as number[],
           })),
-          taskType: settings.taskType,
           // An append's earlier content is unknown here, so leave it unset
           content:
             settings.operation === "append"
@@ -321,15 +357,17 @@ export async function handleChunkingJob(
           return;
         }
 
+        const cached = cachedIngestionId
+          ? await deps.repo.loadReusableChunks(cachedIngestionId, workspaceId)
+          : null;
+        const indexing = cached
+          ? withCachedChunks(deps, sourceText, cached)
+          : deps;
+
         if (settings.operation === "append") {
           const outcome = await indexAppend(
-            {
-              scope,
-              sourceText,
-              fileExtension,
-              taskType: settings.taskType,
-            },
-            deps,
+            { scope, sourceText, fileExtension },
+            indexing,
           );
           if (outcome === "missing") {
             console.log(
@@ -338,7 +376,7 @@ export async function handleChunkingJob(
             return;
           }
         } else {
-          const chunks = await deps.split(sourceText, { fileExtension });
+          const chunks = await indexing.split(sourceText, { fileExtension });
           console.log(
             `[ChunkerConsumer] Split ${sourceText.length} characters into ${chunks.length} chunks for ingestion ${ingestionId}`,
           );
@@ -348,7 +386,7 @@ export async function handleChunkingJob(
           }
 
           const records = deps.repo.buildRecords(scope, chunks);
-          const embeddings = await deps.embedBatch(
+          const embeddings = await indexing.embedBatch(
             records.map((r) => r.rawText),
           );
           await deps.repo.persistIndexedChunks({
@@ -358,22 +396,27 @@ export async function handleChunkingJob(
               id: r.id,
               embedding: embeddings[i] as number[],
             })),
-            taskType: settings.taskType,
             content: describeContent(sourceText),
           });
         }
       }
       indexed = true;
+      indexedNow = true;
     }
 
-    if (settings.taskType === "memory") {
+    // An upload may have switched the task type while this job ran
+    // (and with it the dreaming mode)
+    const { taskType, dreaming } = indexedNow
+      ? await deps.repo.getIngestionSettings(ingestionId)
+      : settings;
+    if (taskType === "memory") {
       const { delayMs } = await deps.schedule(
         deps.queue,
-        { orgId, workspaceId, sourceId, ingestionId, mode: settings.dreaming },
+        { orgId, workspaceId, sourceId, ingestionId, mode: dreaming },
         deps.scheduleConfig,
       );
       console.log(
-        `[ChunkerConsumer] Ingestion ${ingestionId} indexed; ${settings.dreaming} consolidation scheduled in ${delayMs}ms.`,
+        `[ChunkerConsumer] Ingestion ${ingestionId} indexed; ${dreaming} consolidation scheduled in ${delayMs}ms.`,
       );
     } else {
       console.log(
@@ -390,7 +433,14 @@ export async function handleChunkingJob(
       throw err;
     }
     const message = err instanceof Error ? err.message : String(err);
-    if (indexed) {
+    if (upgradeToMemory && !upgraded) {
+      await deps.repo.revertUpgrade(ingestionId, message).catch((dbErr) => {
+        console.error(
+          `[ChunkerConsumer] Failed to revert upgrade of ingestion ${ingestionId}:`,
+          dbErr,
+        );
+      });
+    } else if (indexed) {
       await deps.repo
         .markDreamingScheduleFailed(ingestionId, message)
         .catch((dbErr) => {

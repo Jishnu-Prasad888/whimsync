@@ -45,6 +45,9 @@ export type PositionedChunk = ChunkItem & {
   offsetsApproximate: boolean;
 };
 
+/** A chunk of an earlier ingestion of identical bytes. */
+export type ReusableChunk = ChunkItem & { embedding: number[] };
+
 /** The source's last chunk, which an append may grow. */
 export interface TailChunk {
   id: string;

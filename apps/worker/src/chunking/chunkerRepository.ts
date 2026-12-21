@@ -20,6 +20,7 @@ import type {
   Contribution,
   ExpectedSource,
   InsertedChunkRecord,
+  ReusableChunk,
   SourceContent,
   TailUpdate,
 } from "./types";
@@ -69,6 +70,76 @@ const indexedIngestion = (sourceId: string) =>
     eq(schema.ingestions.sourceId, sourceId),
     eq(schema.ingestions.status, "completed"),
   );
+
+/**
+ * Indexed ingestions that contributed chunks: together, the source's content.
+ * A repeat contributes none, so it is never counted twice.
+ */
+const contributing = (sourceId: string) =>
+  and(
+    indexedIngestion(sourceId),
+    sql`EXISTS (SELECT 1 FROM ${schema.ingestionChunks} WHERE ${schema.ingestionChunks.ingestionId} = ${schema.ingestions.id})`,
+  );
+
+/**
+ * The slices an upgrade of this ingestion to `memory` covers: its own, or for
+ * a repeat, those of the ingestions it matched. Null when it covers none.
+ */
+async function upgradeTarget(
+  tx: Transaction,
+  ingestionId: string,
+): Promise<Parameters<typeof and>[number] | null> {
+  const [ingestion] = await tx
+    .select({
+      sourceId: schema.ingestions.sourceId,
+      repeated: schema.ingestions.repeatedIngestionIds,
+    })
+    .from(schema.ingestions)
+    .where(eq(schema.ingestions.id, ingestionId));
+  if (!ingestion) return null;
+  if (ingestion.repeated === null) {
+    return eq(schema.ingestionChunks.ingestionId, ingestionId);
+  }
+  if (ingestion.repeated.length === 0) return null;
+  return and(
+    eq(schema.ingestionChunks.sourceId, ingestion.sourceId),
+    inArray(schema.ingestionChunks.ingestionId, ingestion.repeated),
+  );
+}
+
+/** Makes the matching `only_rag` slices `pending`, with their ingestions. */
+async function upgradeSlices(
+  tx: Transaction,
+  where: Parameters<typeof and>[number],
+): Promise<void> {
+  const now = new Date();
+  const upgraded = await tx
+    .update(schema.ingestionChunks)
+    .set({
+      taskType: "memory",
+      dreamStatus: "pending",
+      dreamPendingAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        where,
+        eq(schema.ingestionChunks.taskType, "only_rag"),
+        eq(schema.ingestionChunks.dreamStatus, "skipped"),
+      ),
+    )
+    .returning({ ingestionId: schema.ingestionChunks.ingestionId });
+  if (upgraded.length) {
+    await tx
+      .update(schema.ingestions)
+      .set({ dreamingStatus: "pending", updatedAt: now })
+      .where(
+        inArray(schema.ingestions.id, [
+          ...new Set(upgraded.map((u) => u.ingestionId)),
+        ]),
+      );
+  }
+}
 
 /**
  * Data Access Repository for Chunking Pipeline.
@@ -229,12 +300,7 @@ export class ChunkerRepository {
         rawStorageKey: schema.ingestions.rawStorageKey,
       })
       .from(schema.ingestions)
-      .where(
-        and(
-          indexedIngestion(sourceId),
-          sql`EXISTS (SELECT 1 FROM ${schema.ingestionChunks} WHERE ${schema.ingestionChunks.ingestionId} = ${schema.ingestions.id})`,
-        ),
-      )
+      .where(contributing(sourceId))
       // The id breaks ties, so equal timestamps cannot change the hash
       .orderBy(asc(schema.ingestions.completedAt), asc(schema.ingestions.id));
     return rows.map((c) => ({
@@ -291,16 +357,19 @@ export class ChunkerRepository {
    */
   async completeDuplicate(params: {
     scope: IngestionJobScope;
-    taskType: "memory" | "only_rag";
     expected: ExpectedSource;
     content: SourceContent;
   }): Promise<"completed" | "stale" | "missing"> {
-    const { scope, taskType, expected, content } = params;
+    const { scope, expected, content } = params;
     const now = new Date();
     return db.transaction(async (tx) => {
       await lockNextChunkIndex(tx, scope.sourceId);
+      // Read under lock: a re-upload may have switched it to `memory`
       const [current] = await tx
-        .select({ status: schema.ingestions.status })
+        .select({
+          status: schema.ingestions.status,
+          taskType: schema.ingestions.taskType,
+        })
         .from(schema.ingestions)
         .where(eq(schema.ingestions.id, scope.ingestionId))
         .for("no key update");
@@ -308,42 +377,23 @@ export class ChunkerRepository {
       if (current.status === "completed") return "completed";
       if (!(await sourceMatches(tx, scope.sourceId, expected))) return "stale";
 
-      if (taskType === "memory") {
-        const upgraded = await tx
-          .update(schema.ingestionChunks)
-          .set({
-            taskType: "memory",
-            dreamStatus: "pending",
-            dreamPendingAt: now,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(schema.ingestionChunks.sourceId, scope.sourceId),
-              eq(schema.ingestionChunks.taskType, "only_rag"),
-              eq(schema.ingestionChunks.dreamStatus, "skipped"),
-              // Only content the repeat was matched against: a failed or
-              // unfinished ingestion's slices stay out of dreaming
-              inArray(
-                schema.ingestionChunks.ingestionId,
-                tx
-                  .select({ id: schema.ingestions.id })
-                  .from(schema.ingestions)
-                  .where(indexedIngestion(scope.sourceId)),
-              ),
-            ),
-          )
-          .returning({ ingestionId: schema.ingestionChunks.ingestionId });
-        if (upgraded.length) {
-          await tx
-            .update(schema.ingestions)
-            .set({ dreamingStatus: "pending", updatedAt: now })
-            .where(
-              inArray(schema.ingestions.id, [
-                ...new Set(upgraded.map((u) => u.ingestionId)),
-              ]),
-            );
-        }
+      // The content this repeat matched, recorded so that re-uploading it as
+      // `memory` later upgrades exactly that. A failed or unfinished
+      // ingestion's slices are not part of it.
+      const repeated = (
+        await tx
+          .select({ id: schema.ingestions.id })
+          .from(schema.ingestions)
+          .where(contributing(scope.sourceId))
+      ).map((r) => r.id);
+      if (current.taskType === "memory" && repeated.length) {
+        await upgradeSlices(
+          tx,
+          and(
+            eq(schema.ingestionChunks.sourceId, scope.sourceId),
+            inArray(schema.ingestionChunks.ingestionId, repeated),
+          ),
+        );
       }
       await tx
         .update(schema.ingestions)
@@ -353,6 +403,7 @@ export class ChunkerRepository {
           totalChunks: 0,
           processedChunks: 0,
           failedChunks: 0,
+          repeatedIngestionIds: repeated,
           errorMessage: null,
           updatedAt: now,
           completedAt: now,
@@ -364,6 +415,100 @@ export class ChunkerRepository {
         .set({ contentLength: content.length, contentHash: content.hash })
         .where(eq(schema.sources.id, scope.sourceId));
       return "completed";
+    });
+  }
+
+  /**
+   * The chunks of an ingestion of identical bytes, or null unless it still owns
+   * all of them alone: a chunk shared with an append holds other text too.
+   */
+  async loadReusableChunks(
+    ingestionId: string,
+    workspaceId: string,
+  ): Promise<ReusableChunk[] | null> {
+    const own = schema.ingestionChunks;
+    const rows = await db
+      .select({
+        text: schema.chunks.rawText,
+        headingPath: schema.chunks.headingPath,
+        chunkStartOffset: schema.chunks.chunkStartOffset,
+        chunkEndOffset: schema.chunks.chunkEndOffset,
+        offsetsApproximate: schema.chunks.offsetsApproximate,
+        embedding: schema.chunks.embedding,
+        sliceStart: own.chunkStartOffset,
+        sliceEnd: own.chunkEndOffset,
+        slices: sql<number>`(SELECT count(*)::int FROM ${own} AS s WHERE s.chunk_id = ${schema.chunks.id})`,
+        total: schema.ingestions.totalChunks,
+      })
+      .from(own)
+      .innerJoin(schema.chunks, eq(schema.chunks.id, own.chunkId))
+      .innerJoin(schema.ingestions, eq(schema.ingestions.id, own.ingestionId))
+      .where(
+        and(
+          eq(own.ingestionId, ingestionId),
+          eq(schema.chunks.workspaceId, workspaceId),
+          eq(schema.ingestions.status, "completed"),
+        ),
+      )
+      .orderBy(asc(schema.chunks.chunkIndex));
+    const whole =
+      rows.length > 0 &&
+      rows.length === rows[0]?.total &&
+      rows.every(
+        (r) =>
+          r.slices === 1 &&
+          r.sliceStart === 0 &&
+          r.sliceEnd === r.text.length &&
+          r.embedding,
+      );
+    if (!whole) return null;
+    return rows.map(({ sliceStart, sliceEnd, slices, total, ...chunk }) => ({
+      ...chunk,
+      embedding: chunk.embedding as number[],
+    }));
+  }
+
+  /**
+   * Switches an indexed `only_rag` ingestion's slices to `pending`. A repeat
+   * has none of its own, so the content it matched is upgraded instead; an
+   * empty append upgrades nothing. Safe to repeat.
+   */
+  async upgradeIngestion(ingestionId: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      const target = await upgradeTarget(tx, ingestionId);
+      if (target) await upgradeSlices(tx, target);
+    });
+  }
+
+  /**
+   * Undoes a switch to `memory` whose upgrade never ran, so a re-upload can
+   * redo it. If its slices were upgraded after all (the commit outlived the
+   * connection, or another upload upgraded them), the task type stays
+   * `memory` and dreaming is marked `failed`, which a re-upload retries.
+   */
+  async revertUpgrade(
+    ingestionId: string,
+    errorMessage: string,
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      const target = await upgradeTarget(tx, ingestionId);
+      const [upgraded] = target
+        ? await tx
+            .select({ id: schema.ingestionChunks.id })
+            .from(schema.ingestionChunks)
+            .where(and(target, eq(schema.ingestionChunks.taskType, "memory")))
+            .limit(1)
+        : [];
+      await tx
+        .update(schema.ingestions)
+        .set({
+          ...(upgraded
+            ? { dreamingStatus: "failed" as const }
+            : { taskType: "only_rag" as const }),
+          errorMessage,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.ingestions.id, ingestionId));
     });
   }
 
@@ -419,15 +564,12 @@ export class ChunkerRepository {
     scope: IngestionJobScope;
     records: { id: string; embedding: number[] }[];
     insert?: InsertedChunkRecord[];
-    taskType: "memory" | "only_rag";
     content?: SourceContent;
     tail?: TailUpdate;
     // The source state the append was planned against
     expected?: ExpectedSource;
   }): Promise<boolean> {
-    const { scope, records, insert, taskType, tail, expected } = params;
-    const dream: "skipped" | "pending" =
-      taskType === "only_rag" ? "skipped" : "pending";
+    const { scope, records, insert, tail, expected } = params;
     const now = new Date();
     const embeddings = new Map(records.map((r) => [r.id, r.embedding]));
 
@@ -437,16 +579,23 @@ export class ChunkerRepository {
       const base = await lockNextChunkIndex(tx, scope.sourceId);
       // An overlapping job for the same ingestion may have committed while
       // this one was embedding; appending again would duplicate its chunks.
-      // Nothing is left to persist, so report success.
+      // Nothing is left to persist, so report success. The task type is read
+      // under the same lock: a re-upload may have switched it to `memory`.
       const [current] = await tx
-        .select({ status: schema.ingestions.status })
+        .select({
+          status: schema.ingestions.status,
+          taskType: schema.ingestions.taskType,
+        })
         .from(schema.ingestions)
         .where(eq(schema.ingestions.id, scope.ingestionId))
-        .limit(1);
+        .for("no key update");
       if (current?.status === "completed") return true;
       if (expected && !(await sourceMatches(tx, scope.sourceId, expected))) {
         return false;
       }
+      const taskType = current?.taskType ?? "memory";
+      const dream: "skipped" | "pending" =
+        taskType === "only_rag" ? "skipped" : "pending";
       const slices = (insert ?? []).map((r) => ({
         chunkId: r.id,
         start: 0,
@@ -506,6 +655,7 @@ export class ChunkerRepository {
         await tx
           .update(schema.ingestionChunks)
           .set({
+            taskType,
             dreamStatus: dream,
             dreamPendingAt: dream === "pending" ? now : null,
             updatedAt: now,

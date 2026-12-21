@@ -267,6 +267,7 @@ Table ingestions {
   total_chunks integer [not null, default: 0]
   processed_chunks integer [not null, default: 0]
   failed_chunks integer [not null, default: 0]
+  repeated_ingestion_ids uuid[] [note: 'For an append completed as a repeat: the ingestions whose content it matched, upgraded with it when it is re-uploaded as memory. Null otherwise, including for empty appends']
 
   created_at timestamptz [not null, default: `now()`]
   updated_at timestamptz [not null, default: `now()`]
@@ -283,7 +284,8 @@ Table ingestions {
   Note: '''
     Individual ingestion, append, or replace runs belonging to a source.
     Recommended PostgreSQL partial unique index (prevents duplicate upload within the same source while allowing retries on failed runs):
-    CREATE UNIQUE INDEX ingestions_source_file_hash_idx ON ingestions (source_id, file_hash) WHERE file_hash IS NOT NULL AND status <> 'failed';
+    CREATE UNIQUE INDEX ingestions_source_file_hash_untiered_idx ON ingestions (source_id, file_hash) WHERE file_hash IS NOT NULL AND parsing_tier IS NULL AND status <> 'failed';
+    CREATE UNIQUE INDEX ingestions_source_file_hash_tier_idx ON ingestions (source_id, file_hash, parsing_tier) WHERE file_hash IS NOT NULL AND parsing_tier IS NOT NULL AND status <> 'failed';
     Recommended CHECK constraints:
     - total_chunks >= 0 AND processed_chunks >= 0 AND failed_chunks >= 0
     - (source_type = 'inline_text' AND raw_text IS NOT NULL AND raw_storage_key IS NULL) OR (source_type IN ('binary_document', 'text_file') AND raw_storage_key IS NOT NULL AND raw_text IS NULL)

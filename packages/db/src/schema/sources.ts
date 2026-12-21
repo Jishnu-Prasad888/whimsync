@@ -58,12 +58,8 @@ export const sources = pgTable(
     // `taskType` of the latest ingestion
     taskType: taskTypeEnum("task_type").notNull().default("memory"),
     // SHA-256 of the source's normalized concatenated content, for
-    // whole-source append deduplication. Null after an append: it is worked
-    // out again only when needed
+    // whole-source append deduplication
     contentHash: text("content_hash"),
-    // Length of the text `content_hash` covers, so an append only reads it
-    // back when it could be a duplicate
-    contentLength: integer("content_length"),
     // Last time an ingestion of this source finished indexing (debounce telemetry)
     lastIngestedAt: timestamp("last_ingested_at", { withTimezone: true }),
 

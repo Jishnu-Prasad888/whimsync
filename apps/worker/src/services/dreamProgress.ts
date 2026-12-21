@@ -21,18 +21,11 @@ export type Executor =
  * `settleDreaming`. Indexing readiness (`ingestions.status`) is never touched.
  */
 
-/** One claimed `ingestion_chunks` slice. */
-export interface ClaimedSpan {
+export interface ClaimedChunk {
   id: string;
-  chunkId: string;
   ingestionId: string;
   chunkIndex: number;
-  /** Where `text` starts within `chunks.raw_text`. */
-  startOffset: number;
-  text: string;
-  /** Already-dreamed `memory` text before the slice in the same chunk. */
-  precedingText: string | null;
-  /** The chunk's embedding, or null when the slice is only part of it. */
+  rawText: string;
   embedding: number[] | null;
 }
 
@@ -49,10 +42,10 @@ export async function getPendingDreamStats(
 ): Promise<PendingDreamStats> {
   const [row] = await db
     .select({
-      count: sql<number>`count(DISTINCT ${schema.ingestionChunks.chunkId})::int`,
+      count: sql<number>`count(*)::int`,
       oldestPendingAt: sql<
         Date | string | null
-      >`MIN(COALESCE(${schema.ingestionChunks.dreamPendingAt}, ${schema.ingestionChunks.createdAt}))`,
+      >`MIN(${schema.ingestionChunks.createdAt})`,
       hasInstant: sql<boolean>`COALESCE(BOOL_OR(${schema.ingestions.dreaming} = 'instant'), false)`,
     })
     .from(schema.ingestionChunks)
@@ -107,13 +100,13 @@ const spans = schema.ingestionChunks;
  * returns them in ingestion order (ingestion creation, then chunk index, then
  * offset): a fast-path ingestion can take lower source-wide chunk indexes than
  * an earlier file still being parsed, so chunk index alone does not preserve
- * chronology. Slices arriving while this run consolidates stay pending for
- * the next run.
+ * chronology. Slices arriving
+ * while this run consolidates stay pending for the next run.
  */
-export async function claimPendingSpans(
+export async function claimPendingChunks(
   workspaceId: string,
   sourceId: string,
-): Promise<ClaimedSpan[]> {
+): Promise<ClaimedChunk[]> {
   return db.transaction(async (tx) => {
     const claimed = await tx
       .update(spans)
@@ -130,12 +123,9 @@ export async function claimPendingSpans(
 
     const rows = await tx
       .select({
-        id: spans.id,
-        chunkId: spans.chunkId,
+        id: schema.chunks.id,
         ingestionId: spans.ingestionId,
         chunkIndex: schema.chunks.chunkIndex,
-        startOffset: spans.chunkStartOffset,
-        endOffset: spans.chunkEndOffset,
         rawText: schema.chunks.rawText,
         embedding: schema.chunks.embedding,
       })
@@ -154,24 +144,6 @@ export async function claimPendingSpans(
         asc(spans.chunkStartOffset),
       );
 
-    // `only_rag` slices are never `consolidated` or `filtered`; the task type
-    // check keeps them out of the context even if that changes
-    const dreamed = await tx
-      .select({
-        chunkId: spans.chunkId,
-        startOffset: spans.chunkStartOffset,
-        endOffset: spans.chunkEndOffset,
-      })
-      .from(spans)
-      .where(
-        and(
-          inArray(spans.chunkId, [...new Set(rows.map((r) => r.chunkId))]),
-          eq(spans.taskType, "memory"),
-          inArray(spans.dreamStatus, ["consolidated", "filtered"]),
-        ),
-      )
-      .orderBy(asc(spans.chunkStartOffset));
-
     await tx
       .update(schema.ingestions)
       .set({ dreamingStatus: "dreaming", updatedAt: new Date() })
@@ -180,28 +152,11 @@ export async function claimPendingSpans(
           ...new Set(rows.map((r) => r.ingestionId)),
         ]),
       );
-
-    return rows.map(({ rawText, endOffset, embedding, ...row }) => {
-      const preceding = dreamed
-        .filter(
-          (p) => p.chunkId === row.chunkId && p.endOffset <= row.startOffset,
-        )
-        .map((p) => rawText.slice(p.startOffset, p.endOffset));
-      const text = rawText.slice(row.startOffset, endOffset);
-      return {
-        ...row,
-        text,
-        precedingText: preceding.length ? preceding.join("\n") : null,
-        embedding: text.length === rawText.length ? embedding : null,
-      };
-    });
+    return rows;
   });
 }
 
-/**
- * Records filter scores; dropped slices become `filtered`. The pipeline's
- * chunk IDs are span IDs here.
- */
+/** Records filter scores; dropped chunks become `filtered`. */
 export async function recordFilterDecisions(
   decisions: FilterDecision[],
 ): Promise<void> {
@@ -215,36 +170,42 @@ export async function recordFilterDecisions(
           ...(d.kept ? {} : { dreamStatus: "filtered" as const }),
           updatedAt: new Date(),
         })
-        .where(and(eq(spans.id, d.chunkId), eq(spans.dreamStatus, "queued")));
+        .where(
+          and(eq(spans.chunkId, d.chunkId), eq(spans.dreamStatus, "queued")),
+        );
     }
   });
 }
 
-/** Marks a unit's slices consolidated; call inside the commit transaction. */
-export async function markSpansConsolidated(
+/** Marks a unit's chunks consolidated; call inside the commit transaction. */
+export async function markChunksConsolidated(
   executor: Executor,
-  spanIds: string[],
+  chunkIds: string[],
 ): Promise<void> {
-  if (spanIds.length === 0) return;
+  if (chunkIds.length === 0) return;
   await executor
     .update(spans)
     .set({ dreamStatus: "consolidated", updatedAt: new Date() })
-    .where(and(inArray(spans.id, spanIds), eq(spans.dreamStatus, "queued")));
+    .where(
+      and(inArray(spans.chunkId, chunkIds), eq(spans.dreamStatus, "queued")),
+    );
 }
 
 /**
- * Releases slices a failed run still holds: back to `pending` for a retry,
+ * Releases chunks a failed run still holds: back to `pending` for a retry,
  * or `failed` on the job's final attempt.
  */
-export async function releaseQueuedSpans(
-  spanIds: string[],
+export async function releaseQueuedChunks(
+  chunkIds: string[],
   outcome: "pending" | "failed",
 ): Promise<void> {
-  if (spanIds.length === 0) return;
+  if (chunkIds.length === 0) return;
   await db
     .update(spans)
     .set({ dreamStatus: outcome, updatedAt: new Date() })
-    .where(and(inArray(spans.id, spanIds), eq(spans.dreamStatus, "queued")));
+    .where(
+      and(inArray(spans.chunkId, chunkIds), eq(spans.dreamStatus, "queued")),
+    );
 }
 
 /**

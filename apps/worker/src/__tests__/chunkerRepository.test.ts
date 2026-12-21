@@ -9,7 +9,7 @@ import {
 } from "@whimsync/db";
 import { chunkerRepository } from "../chunking/chunkerRepository";
 import type { ChunkItem } from "../chunking/types";
-import { claimPendingSpans } from "../services/dreamProgress";
+import { claimPendingChunks } from "../services/dreamProgress";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -141,7 +141,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
 
   test("claims pending chunks in ingestion order, not chunk index order", async () => {
     // Drain what earlier tests left pending in this source
-    await claimPendingSpans(scope.workspaceId, scope.sourceId);
+    await claimPendingChunks(scope.workspaceId, scope.sourceId);
 
     const earlier = await seedQueuedIngestion(new Date(Date.now() - 60_000));
     const later = await seedQueuedIngestion(new Date());
@@ -149,7 +149,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
     await indexChunks(later, [{ text: "Later update." }]);
     await indexChunks(earlier, [{ text: "Earlier text." }]);
 
-    const claimed = await claimPendingSpans(scope.workspaceId, scope.sourceId);
+    const claimed = await claimPendingChunks(scope.workspaceId, scope.sourceId);
     expect(claimed.map((c) => c.ingestionId)).toEqual([earlier, later]);
     expect(claimed[0].chunkIndex).toBeGreaterThan(claimed[1].chunkIndex);
   });

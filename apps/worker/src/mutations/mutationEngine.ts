@@ -3,7 +3,7 @@ import type {
   ProposedMutation,
 } from "@whimsync/core";
 import { and, db, eq, inArray, schema, sql } from "@whimsync/db";
-import { markSpansConsolidated } from "../services/dreamProgress";
+import { markChunksConsolidated } from "../services/dreamProgress";
 
 /**
  * Mutation Evaluation & Atomic Status Transition
@@ -174,10 +174,10 @@ export async function evaluateAndApplyMutations(
     }
 
     // 6. Mark the unit's chunks consolidated
-    await markSpansConsolidated(tx, payload.spanIds);
+    await markChunksConsolidated(tx, payload.chunkIds);
   });
 
   console.log(
-    `[MutationEngine] Committed atomic transaction for ${payload.spanIds.length} slice(s) of source ${payload.sourceId}.`,
+    `[MutationEngine] Committed atomic transaction for ${payload.chunkIds.length} chunk(s) of source ${payload.sourceId}.`,
   );
 }

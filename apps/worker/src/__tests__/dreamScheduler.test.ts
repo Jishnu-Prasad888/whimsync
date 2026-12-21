@@ -579,22 +579,9 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
     const repo: ChunkerRepoLike = {
       getIngestionSettings: async () => {
         calls.push("getIngestionSettings");
-        return {
-          status,
-          operation: "create",
-          taskType: "memory",
-          dreaming: "dynamic",
-        };
+        return { status, taskType: "memory", dreaming: "dynamic" };
       },
       loadIngestionChunks: async () => [],
-      getAppendContext: async () => ({
-        contentHash: null,
-        contentLength: null,
-        tail: null,
-        contributions: [],
-      }),
-      completeDuplicate: async () => true,
-      hasEarlierInFlight: async () => false,
       markStatusChunking: async () => {
         calls.push("markStatusChunking");
       },
@@ -619,7 +606,6 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
       },
       persistIndexedChunks: async () => {
         calls.push("persistIndexedChunks");
-        return true;
       },
       markFailed: async () => {
         calls.push("markFailed");
@@ -651,9 +637,6 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
     },
     queue: new FakeConsolidationQueue(),
     scheduleConfig: schedule,
-    defer: async (): Promise<never> => {
-      throw new Error("should not defer");
-    },
   });
 
   test.each([
@@ -734,9 +717,6 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
         },
         queue: new FakeConsolidationQueue(),
         scheduleConfig: schedule,
-        defer: async (): Promise<never> => {
-          throw new Error("should not defer");
-        },
       },
     );
 
@@ -760,9 +740,6 @@ describe("handleChunkingJob post-commit retry idempotency", () => {
           },
           queue: new FakeConsolidationQueue(),
           scheduleConfig: schedule,
-          defer: async (): Promise<never> => {
-            throw new Error("should not defer");
-          },
         },
       ),
     ).rejects.toThrow("redis down");

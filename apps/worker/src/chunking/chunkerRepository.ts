@@ -541,22 +541,20 @@ export class ChunkerRepository {
       const base = await lockNextChunkIndex(tx, scope.sourceId);
       // An overlapping job for the same ingestion may have committed while
       // this one was embedding; appending again would duplicate its chunks.
-      // Nothing is left to persist, so report success.
+      // Nothing is left to persist, so report success. The task type is read
+      // under the same lock: a re-upload may have switched it to `memory`.
       const [current] = await tx
-        .select({ status: schema.ingestions.status })
+        .select({
+          status: schema.ingestions.status,
+          taskType: schema.ingestions.taskType,
+        })
         .from(schema.ingestions)
         .where(eq(schema.ingestions.id, scope.ingestionId))
-        .limit(1);
+        .for("no key update");
       if (current?.status === "completed") return true;
       if (expected && !(await sourceMatches(tx, scope.sourceId, expected))) {
         return false;
       }
-      // Read under lock: a re-upload may have switched it to `memory`
-      const [current] = await tx
-        .select({ taskType: schema.ingestions.taskType })
-        .from(schema.ingestions)
-        .where(eq(schema.ingestions.id, scope.ingestionId))
-        .for("no key update");
       const taskType = current?.taskType ?? "memory";
       const dream: "skipped" | "pending" =
         taskType === "only_rag" ? "skipped" : "pending";

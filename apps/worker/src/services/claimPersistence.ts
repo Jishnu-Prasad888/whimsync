@@ -192,13 +192,13 @@ export async function fetchCandidateClaims(params: {
 /**
  * Embeds the proposed claims in one batch call and writes them as
  * `pending_review` rows of the source, with inline embeddings and the
- * source's metadata.
+ * source's metadata. The metadata is read here, under a lock an append's
+ * metadata update waits for, because it may have changed since the run began.
  */
 export async function persistPendingClaims(params: {
   orgId: string;
   workspaceId: string;
   sourceId: string;
-  sourceMetadata: Record<string, unknown>;
   claims: CognitiveExtractionResult["claims"];
 }): Promise<ExtractedClaimWithEmbedding[]> {
   if (params.claims.length === 0) {
@@ -223,23 +223,31 @@ export async function persistPendingClaims(params: {
     }),
   );
 
-  await db.insert(schema.memoryClaims).values(
-    extractedClaims.map((claim) => ({
-      id: claim.id,
-      orgId: params.orgId,
-      workspaceId: params.workspaceId,
-      sourceId: params.sourceId,
-      content: claim.content,
-      kind: claim.kind,
-      status: "pending_review" as const,
-      confidence: claim.confidence,
-      categories: claim.categories,
-      metadata: params.sourceMetadata,
-      embedding: claim.embedding,
-      occurredAt: claim.occurredAt,
-      forgetAfter: claim.forgetAfter,
-    })),
-  );
+  await db.transaction(async (tx) => {
+    const [source] = await tx
+      .select({ metadata: schema.sources.metadata })
+      .from(schema.sources)
+      .where(eq(schema.sources.id, params.sourceId))
+      .for("share");
+    if (!source) throw new Error(`Source not found: ${params.sourceId}`);
+    await tx.insert(schema.memoryClaims).values(
+      extractedClaims.map((claim) => ({
+        id: claim.id,
+        orgId: params.orgId,
+        workspaceId: params.workspaceId,
+        sourceId: params.sourceId,
+        content: claim.content,
+        kind: claim.kind,
+        status: "pending_review" as const,
+        confidence: claim.confidence,
+        categories: claim.categories,
+        metadata: source.metadata,
+        embedding: claim.embedding,
+        occurredAt: claim.occurredAt,
+        forgetAfter: claim.forgetAfter,
+      })),
+    );
+  });
 
   return extractedClaims;
 }

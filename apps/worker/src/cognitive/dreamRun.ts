@@ -81,7 +81,6 @@ async function commitUnit(
     orgId: data.orgId,
     workspaceId: data.workspaceId,
     sourceId: data.sourceId,
-    sourceMetadata,
     claims: result.claims,
   });
   const first = outcome.unit.chunks[0];

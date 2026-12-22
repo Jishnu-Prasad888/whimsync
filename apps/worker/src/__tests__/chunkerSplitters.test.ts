@@ -416,7 +416,7 @@ describe("Conditional overlap", () => {
     expect(body(afterCode as ChunkItem)).not.toContain("```");
   });
 
-  it("overlap comes from the previous body, not its heading path", async () => {
+  it("overlap comes from the previous body, not its heading prefix", async () => {
     const chunks = await splitMarkdownContent(
       `# Doc\n\n## Part\n\n${sentences(30, "Text")}`,
       500,
@@ -425,8 +425,8 @@ describe("Conditional overlap", () => {
     const part = chunks.filter((c) => c.headingPath === "# Doc > ## Part");
     expect(part.length).toBeGreaterThan(2);
     for (const chunk of part) {
-      expect(chunk.text.split("# Doc").length - 1).toBe(1);
-      expect(body(chunk)).not.toContain("# Doc");
+      expect(chunk.text).not.toContain("# Doc");
+      expect(chunk.text.split("## Part").length - 1).toBe(1);
     }
   });
 
@@ -441,7 +441,7 @@ describe("Conditional overlap", () => {
   });
 });
 
-describe("Heading path in Markdown chunks", () => {
+describe("Heading prefix in Markdown chunks", () => {
   const source = [
     "# Guide",
     "",
@@ -452,7 +452,7 @@ describe("Heading path in Markdown chunks", () => {
     sentences(25, "Install"),
   ].join("\n");
 
-  it("prepends the heading path, without repeating the section's own heading", async () => {
+  it("prepends only the innermost heading, without repeating the section's own heading", async () => {
     const chunks = await splitMarkdownContent(source, 600);
     const install = chunks.filter(
       (c) => c.headingPath === "# Guide > ## Install",
@@ -460,27 +460,31 @@ describe("Heading path in Markdown chunks", () => {
     expect(install.length).toBeGreaterThan(1);
 
     // The first chunk already starts with "## Install"
-    expect(install[0].text.startsWith("# Guide\n\n## Install\n\n")).toBe(true);
+    expect(install[0].text.startsWith("## Install\n\n")).toBe(true);
+    expect(install[0].headingPrefixLength).toBeUndefined();
     expect(install[0].text.split("## Install").length - 1).toBe(1);
     for (const chunk of install.slice(1)) {
-      expect(chunk.text.startsWith("# Guide > ## Install\n\n")).toBe(true);
-      expect(chunk.headingPrefixLength).toBe("# Guide > ## Install\n\n".length);
+      expect(chunk.text.startsWith("## Install\n\n")).toBe(true);
+      expect(chunk.headingPrefixLength).toBe("## Install\n\n".length);
     }
+    for (const chunk of install) expect(chunk.text).not.toContain("# Guide");
     for (const chunk of chunks) {
       expect(chunk.text.length).toBeLessThanOrEqual(600);
     }
   });
 
-  it("caps a deep heading path at a quarter of the chunk size", async () => {
+  it("caps a long heading at a quarter of the chunk size, and ignores its parents", async () => {
     const headings = Array.from(
       { length: 6 },
       (_, i) =>
         `${"#".repeat(i + 1)} Level ${i + 1} heading with a long descriptive title`,
     );
-    const prefix = headingPrefix(headings, 150);
-    expect(prefix.length).toBeLessThanOrEqual(150);
-    expect(prefix.startsWith("… > ")).toBe(true);
-    expect(prefix).toContain("###### Level 6");
+    expect(headingPrefix(headings, 150)).toBe(`${headings[5]}\n\n`);
+    const truncated = headingPrefix(headings, 30);
+    expect(truncated.length).toBeLessThanOrEqual(30);
+    expect(truncated).toMatch(/^###### Level 6 .*…\n\n$/);
+    expect(headingPrefix(headings, 3)).toBe("");
+    expect(headingPrefix([], 150)).toBe("");
 
     const chunks = await splitMarkdownContent(
       `${headings.join("\n\n")}\n\n${sentences(20, "Deep")}`,
@@ -492,7 +496,7 @@ describe("Heading path in Markdown chunks", () => {
     }
   });
 
-  it("leaves JSON, code and plain-text chunks without a heading path", async () => {
+  it("leaves JSON, code and plain-text chunks without a heading prefix", async () => {
     const json = await splitJsonContent('{"a": 1, "b": [1, 2, 3]}', 600);
     const code = await splitPureCode(
       "export const answer = 42;\n",
@@ -506,7 +510,7 @@ describe("Heading path in Markdown chunks", () => {
     }
   });
 
-  it("gets exact offsets for chunks with a heading path and overlap", async () => {
+  it("gets exact offsets for chunks with a heading prefix and overlap", async () => {
     const chunks = calculateChunkOffsets(
       source,
       await splitMarkdownContent(source, 600),
@@ -547,17 +551,18 @@ describe("Orphan merging", () => {
 });
 
 describe("Size limits and section boundaries", () => {
-  it("a section's first chunk fits when its parent path is longer than the shortened full path", async () => {
-    // Full path is shortened to "… > ### Child"; the parents-only path is not
+  it("a section's first chunk fits and leaves out its parent heading", async () => {
     const parent = `# ${"Parent heading words ".repeat(2).trim()}`;
     const source = `${parent}\n\n### Child\n\n${sentences(10, "Child")}`;
     for (const size of [160, 200, 240, 300]) {
       const chunks = await splitMarkdownContent(source, size);
       const child = chunks.filter((c) => c.headingPath?.endsWith("### Child"));
-      expect(body(child[0]).startsWith("### Child")).toBe(true);
+      expect(child[0].text.startsWith("### Child")).toBe(true);
       // Merged orphans may reach 1.5×; nothing goes past it
       for (const chunk of child) {
         expect(chunk.text.length).toBeLessThanOrEqual(Math.floor(size * 1.5));
+        expect(chunk.text).not.toContain(parent);
+        expect(chunk.headingPath).toBe(`${parent} > ### Child`);
       }
     }
   });
@@ -619,12 +624,11 @@ describe("Size limits and section boundaries", () => {
     const chunks = await splitMarkdownContent(source, 600);
     expect(chunks.some((c) => body(c).trim() === "## Install")).toBe(false);
     const code = chunks.find((c) => c.text.includes("def install"));
-    expect(code?.text.startsWith("# Guide > ## Install\n\n```python")).toBe(
-      true,
-    );
+    expect(code?.text.startsWith("## Install\n\n```python")).toBe(true);
+    expect(code?.headingPath).toBe("# Guide > ## Install");
   });
 
-  it("keeps a heading before a code fence when the path would truncate it", async () => {
+  it("keeps a heading before a code fence when the prefix would truncate it", async () => {
     const heading = `# ${"word ".repeat(78)}UNIQUETAIL`;
     const chunks = await splitMarkdownContent(
       `${heading}\n\n\`\`\`ts\nconst a = 1;\n\`\`\``,

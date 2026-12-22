@@ -8,7 +8,7 @@ export interface ChunkItem {
   // Set by chunkerEngine.routeAndChunk
   route?: ChunkRoute;
   headingPath?: string | null;
-  // Length of the heading path prepended to `text` (Markdown only). Offsets
+  // Length of the heading prepended to `text` (Markdown only). Offsets
   // locate the rest of `text`, which is verbatim in the source.
   headingPrefixLength?: number;
   chunkStartOffset?: number | null;

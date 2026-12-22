@@ -12,6 +12,6 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Review guidelines
 
-- **API Tenant & Error Contracts:** Verify frontend API calls pass `x-tenant-id` when targeting tenant-scoped endpoints in `apps/api` and handle the standard `{ success: false, error: { code, message, details? } }` error envelope cleanly.
+- **API Org & Error Contracts:** Verify frontend API calls pass `x-org-id` when targeting org-scoped endpoints in `apps/api` and handle the standard `{ success: false, error: { code, message, details? } }` error envelope cleanly.
 - **Next.js App Router Boundaries:** Flag server-only credentials (`CLERK_SECRET_KEY`, DB/MinIO/Redis secrets) imported into Client Components (`"use client"`) or exposed via `NEXT_PUBLIC_*` variables.
 - **Review Sandbox Constraint:** Do not fail or block a PR review solely because `node_modules/next/dist/docs/` is absent in a checkout without installed dependencies.

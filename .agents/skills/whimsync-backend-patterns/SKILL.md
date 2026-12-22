@@ -1,6 +1,6 @@
 ---
 name: whimsync-backend-patterns
-description: Core backend development patterns, rules, and code snippets for Whimsync Hono API (apps/api), including authentication, tenant resolution, error handling, Zod validation, and centralized TypeScript typing. Trigger when building routes, controllers, middleware, or services.
+description: Core backend development patterns, rules, and code snippets for Whimsync Hono API (apps/api), including authentication, org resolution, error handling, Zod validation, and centralized TypeScript typing. Trigger when building routes, controllers, middleware, or services.
 ---
 
 # Whimsync Backend API Development Patterns (`apps/api`)
@@ -22,20 +22,20 @@ type AppContext = Context<{ Variables: AppVariables }>;
 ## 2. Layered Authentication & Scope Guards (`middleware/`)
 Every authenticated route mounts `clerkAuth` (identity extraction) followed by our domain guards:
 1. `authGuard()`: Auto-provisions `users`, personal `org`, and its default workspace on first login (`findOrProvisionUser`), attaching `c.set("user", user)`.
-2. `tenantGuard()`: Resolves active tenant strictly from `x-tenant-id` request header (no fallbacks), verifying membership in Postgres and setting `c.set("orgId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
+2. `orgGuard()`: Resolves the active org strictly from `x-org-id` request header (no fallbacks), verifying membership in Postgres and setting `c.set("orgId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
 3. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug (default workspace if omitted), 404s if missing, checks `workspace_permissions` roles for non-owners/admins, and sets `c.set("workspace")`.
 
 ### Route Setup Example:
 ```typescript
 import { Hono } from "hono";
-import { authGuard, tenantGuard } from "../middleware/authMiddleware";
+import { authGuard, orgGuard } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import type { AppVariables } from "../types";
 
 const router = new Hono<{ Variables: AppVariables }>();
 
-// Apply identity and tenant scope guards across all routes in this module
-router.use("*", clerkAuth, authGuard(), tenantGuard());
+// Apply identity and org scope guards across all routes in this module
+router.use("*", clerkAuth, authGuard(), orgGuard());
 ```
 
 ## 3. Standardized Validation & Error Handling
@@ -95,7 +95,7 @@ During local `bun test` execution (`NODE_ENV === "test"` and no `CLERK_SECRET_KE
 - `x-test-clerk-user-id`: Sets synthetic Clerk user ID.
 - `x-test-clerk-name`: Sets user name.
 - `x-test-clerk-email`: Sets user email address.
-- `x-tenant-id`: Switches active target organization.
+- `x-org-id`: Switches active target organization.
 
 ```typescript
 const res = await app.request("/v1/orgs", {

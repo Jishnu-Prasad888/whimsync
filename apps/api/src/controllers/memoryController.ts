@@ -14,7 +14,7 @@ function requireScope(c: {
 
   if (!user || !orgId || !workspace) {
     throw new UnauthorizedError(
-      "Unauthorized: Missing identity, tenant or workspace context",
+      "Unauthorized: Missing identity, org or workspace context",
     );
   }
 

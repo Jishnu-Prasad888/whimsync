@@ -9,7 +9,7 @@ import {
   ValidationError,
 } from "../lib/errors";
 import { WorkspaceSelectorSchema } from "../schemas/workspace";
-import { tenantService } from "../services/tenantService";
+import { orgService } from "../services/orgService";
 import { userService } from "../services/userService";
 
 import type { AppVariables, ClerkSessionClaims } from "../types";
@@ -45,38 +45,38 @@ export const authGuard = () =>
   });
 
 /**
- * Organization Scope Guard (`tenantGuard`):
- * 1. Strictly requires `x-tenant-id` header on all tenant-scoped endpoints.
- * 2. Verifies the user is actually a member of the requested tenant.
+ * Organization Scope Guard (`orgGuard`):
+ * 1. Strictly requires `x-org-id` header on all org-scoped endpoints.
+ * 2. Verifies the user is actually a member of the requested organization.
  * 3. Attaches `c.set("orgId")`, `c.set("orgRole")`, and `c.set("orgMembership")`.
  */
-export const tenantGuard = () =>
+export const orgGuard = () =>
   createMiddleware<{ Variables: AppVariables }>(async (c, next) => {
     const user = c.get("user");
     if (!user) {
       throw new UnauthorizedError(
-        "Unauthorized: Identity context required before tenant resolution",
+        "Unauthorized: Identity context required before org resolution",
       );
     }
 
-    const requestedTenantId = c.req.header("x-tenant-id");
-    if (!requestedTenantId) {
+    const requestedOrgId = c.req.header("x-org-id");
+    if (!requestedOrgId) {
       throw new ValidationError(
-        "x-tenant-id header is required for tenant-scoped endpoints.",
+        "x-org-id header is required for org-scoped endpoints.",
       );
     }
-    if (!z.uuid().safeParse(requestedTenantId).success) {
-      throw new ValidationError("x-tenant-id header must be an org UUID.");
+    if (!z.uuid().safeParse(requestedOrgId).success) {
+      throw new ValidationError("x-org-id header must be an org UUID.");
     }
 
-    const membership = await tenantService.verifyTenantMembership(
+    const membership = await orgService.verifyOrgMembership(
       user.id,
-      requestedTenantId,
+      requestedOrgId,
     );
 
     if (!membership) {
       throw new ForbiddenError(
-        "Forbidden: User is not a member of the requested tenant/organization",
+        "Forbidden: User is not a member of the requested organization",
       );
     }
 
@@ -135,7 +135,7 @@ export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
     const orgRole = c.get("orgRole");
 
     if (!orgId || !user || !orgRole) {
-      throw new UnauthorizedError("Unauthorized or missing tenant context");
+      throw new UnauthorizedError("Unauthorized or missing org context");
     }
 
     // Validated here, before any lookup, so a malformed slug is a 400 rather
@@ -143,14 +143,14 @@ export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
     const { workspace: slug } = WorkspaceSelectorSchema.parse({
       workspace: await readWorkspaceField(c),
     });
-    const workspace = await tenantService.resolveWorkspace(orgId, slug);
+    const workspace = await orgService.resolveWorkspace(orgId, slug);
     if (!workspace) {
       throw new NotFoundError(
         slug ? `Workspace '${slug}'` : "Default workspace",
       );
     }
 
-    const hasAccess = await tenantService.hasWorkspacePermission(
+    const hasAccess = await orgService.hasWorkspacePermission(
       workspace.id,
       user.id,
       orgRole,

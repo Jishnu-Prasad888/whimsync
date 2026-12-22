@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 
 import { ConflictError } from "../lib/errors";
 import type { ClerkUserIdentity, User } from "../types";
-import { tenantService } from "./tenantService";
+import { orgService } from "./orgService";
 
 /** Emails are stored lowercase; uniqueness is enforced on lower(email). */
 function normalizeEmail(email: string): string {
@@ -91,7 +91,7 @@ export class UserService {
 
       // Personal org, owner membership and default workspace
       const orgName = clerkUser.name ? `${clerkUser.name}'s Org` : "My Org";
-      await tenantService.provisionOrg(tx, newUser.id, orgName);
+      await orgService.provisionOrg(tx, newUser.id, orgName);
 
       return newUser;
     });

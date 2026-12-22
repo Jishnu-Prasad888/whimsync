@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
-import { tenantService } from "../services/tenantService";
+import { orgService } from "../services/orgService";
 import { userService } from "../services/userService";
 import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
 
@@ -17,7 +17,7 @@ async function captureRejection(fn: () => Promise<unknown>): Promise<unknown> {
   }
 }
 
-describe("UserService & TenantService Domain Integration Tests", () => {
+describe("UserService & OrgService Domain Integration Tests", () => {
   beforeAll(async () => {
     await cleanupStaleTestRows();
     await cleanupUsersAndOrgs([testClerkId, testMemberClerkId]);
@@ -42,13 +42,13 @@ describe("UserService & TenantService Domain Integration Tests", () => {
     );
     expect(user.avatarUrl).toBe("https://avatar.test/1.png");
 
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+    const orgs = await orgService.getUserOrgs(testClerkId);
     expect(orgs.length).toBeGreaterThanOrEqual(1);
     expect(orgs[0].name).toBe("Domain Test User's Org");
     expect(orgs[0].role).toBe("owner");
 
     // Default workspace and the owner's admin grant
-    const workspace = await tenantService.resolveWorkspace(orgs[0].id);
+    const workspace = await orgService.resolveWorkspace(orgs[0].id);
     expect(workspace?.slug).toBe("default");
     expect(workspace?.isDefault).toBe(true);
 
@@ -72,25 +72,25 @@ describe("UserService & TenantService Domain Integration Tests", () => {
     expect(updated.avatarUrl).toBe("https://avatar.test/new.png");
   });
 
-  test("verifyTenantMembership should strictly require tenantId and query membership directly at DB level without fallbacks", async () => {
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+  test("verifyOrgMembership should strictly require orgId and query membership directly at DB level without fallbacks", async () => {
+    const orgs = await orgService.getUserOrgs(testClerkId);
     const personalOrgId = orgs[0].id;
 
-    // Without tenantId, must strictly return null
+    // Without orgId, must strictly return null
     const fallbackMembership =
-      await tenantService.verifyTenantMembership(testClerkId);
+      await orgService.verifyOrgMembership(testClerkId);
     expect(fallbackMembership).toBeNull();
 
-    // Explicit valid tenantId
-    const explicitMembership = await tenantService.verifyTenantMembership(
+    // Explicit valid orgId
+    const explicitMembership = await orgService.verifyOrgMembership(
       testClerkId,
       personalOrgId,
     );
     expect(explicitMembership?.orgId).toBe(personalOrgId);
     expect(explicitMembership?.role).toBe("owner");
 
-    // Explicit invalid tenantId (not a member)
-    const invalidMembership = await tenantService.verifyTenantMembership(
+    // Explicit invalid orgId (not a member)
+    const invalidMembership = await orgService.verifyOrgMembership(
       testClerkId,
       crypto.randomUUID(),
     );
@@ -98,27 +98,27 @@ describe("UserService & TenantService Domain Integration Tests", () => {
   });
 
   test("resolveWorkspace should find workspaces by slug within the org only", async () => {
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+    const orgs = await orgService.getUserOrgs(testClerkId);
     const orgId = orgs[0].id;
 
-    expect((await tenantService.resolveWorkspace(orgId, "default"))?.slug).toBe(
+    expect((await orgService.resolveWorkspace(orgId, "default"))?.slug).toBe(
       "default",
     );
-    expect(await tenantService.resolveWorkspace(orgId, "missing")).toBeNull();
+    expect(await orgService.resolveWorkspace(orgId, "missing")).toBeNull();
     expect(
-      await tenantService.resolveWorkspace(crypto.randomUUID(), "default"),
+      await orgService.resolveWorkspace(crypto.randomUUID(), "default"),
     ).toBeNull();
   });
 
   test("hasWorkspacePermission should allow owner bypass and enforce workspace roles for members", async () => {
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+    const orgs = await orgService.getUserOrgs(testClerkId);
     const orgId = orgs[0].id;
-    const workspace = await tenantService.resolveWorkspace(orgId);
+    const workspace = await orgService.resolveWorkspace(orgId);
     if (!workspace) throw new Error("default workspace missing");
 
     // Owner should bypass
     expect(
-      await tenantService.hasWorkspacePermission(
+      await orgService.hasWorkspacePermission(
         workspace.id,
         testClerkId,
         "owner",
@@ -153,7 +153,7 @@ describe("UserService & TenantService Domain Integration Tests", () => {
 
     // Members without a grant are denied
     expect(
-      await tenantService.hasWorkspacePermission(
+      await orgService.hasWorkspacePermission(
         workspace.id,
         testMemberClerkId,
         "member",
@@ -170,7 +170,7 @@ describe("UserService & TenantService Domain Integration Tests", () => {
     });
 
     expect(
-      await tenantService.hasWorkspacePermission(
+      await orgService.hasWorkspacePermission(
         workspace.id,
         testMemberClerkId,
         "member",
@@ -178,7 +178,7 @@ describe("UserService & TenantService Domain Integration Tests", () => {
       ),
     ).toBe(true);
     expect(
-      await tenantService.hasWorkspacePermission(
+      await orgService.hasWorkspacePermission(
         workspace.id,
         testMemberClerkId,
         "member",
@@ -188,7 +188,7 @@ describe("UserService & TenantService Domain Integration Tests", () => {
   });
 
   test("org_memberships should allow only one owner per org", async () => {
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+    const orgs = await orgService.getUserOrgs(testClerkId);
     expect(
       await captureRejection(() =>
         db

@@ -14,8 +14,8 @@ import { db, schema } from "@whimsync/db";
 import { eq } from "drizzle-orm";
 import server, { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
+import { orgService } from "../services/orgService";
 import { storageService } from "../services/storageService";
-import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
 import { cleanupUsersAndOrgs } from "./testUtils";
 
@@ -82,8 +82,8 @@ beforeAll(async () => {
     email: `${userId}@whimsync.test`,
     name: "Ingress Test User",
   });
-  orgId = (await tenantService.getUserOrgs(userId))[0].id;
-  authHeaders = { "x-test-clerk-user-id": userId, "x-tenant-id": orgId };
+  orgId = (await orgService.getUserOrgs(userId))[0].id;
+  authHeaders = { "x-test-clerk-user-id": userId, "x-org-id": orgId };
 });
 
 beforeEach(() => {
@@ -379,9 +379,9 @@ describe("first sign-in", () => {
           }),
         );
         expect(statuses).toEqual(Array(10).fill(200));
-        const orgs = await tenantService.getUserOrgs(newUserId);
+        const orgs = await orgService.getUserOrgs(newUserId);
         expect(orgs).toHaveLength(1);
-        expect(await tenantService.resolveWorkspace(orgs[0].id)).not.toBeNull();
+        expect(await orgService.resolveWorkspace(orgs[0].id)).not.toBeNull();
       }
     } finally {
       await cleanupUsersAndOrgs(newUserIds);

@@ -12,8 +12,8 @@ For coding standards, file placement rules, and validation conventions, see [AGE
 ### Why Middleware Runs in this Order
 1. **Correlation (`requestId`) First:** Every downstream log, error, and database trace can be tagged with the same correlation ID.
 2. **CORS:** Allows browser-based dashboards to communicate with the API without pre-flight blocks.
-3. **Identity (`clerkAuth` + `authGuard`) Before Tenancy:** You cannot resolve tenant membership without knowing who the caller is. `authGuard` opportunistically provisions a personal organization on the user's first API call.
-4. **Tenant Guard (`tenantGuard`) Before Workspace Guard:** A user must belong to an organization before their permissions on one of its workspaces can be evaluated.
+3. **Identity (`clerkAuth` + `authGuard`) Before Org Scope:** You cannot resolve org membership without knowing who the caller is. `authGuard` opportunistically provisions a personal organization on the user's first API call.
+4. **Org Guard (`orgGuard`) Before Workspace Guard:** A user must belong to an organization before their permissions on one of its workspaces can be evaluated.
 5. **Workspace Guard (`workspaceAuthGuard`):** Resolves the target workspace by slug (or the org's default workspace), returns `404` if it does not exist, and enforces default-deny workspace roles for members (`viewer` reads; `editor`/`admin` write) while `owner` and `admin` bypass.
 
 ### Why Ingestion Routes Split by Size & Type
@@ -27,7 +27,7 @@ For coding standards, file placement rules, and validation conventions, see [AGE
 
 ### Headers Contract
 All authenticated endpoints require an authenticated identity and an explicit organization context:
-- `x-tenant-id`: **Required.** The UUID of the organization/tenant being queried or modified.
+- `x-org-id`: **Required.** The UUID of the organization being queried or modified.
 - **Development/Testing Bypass Headers:**
   - `x-test-clerk-user-id`: Simulates an authenticated user ID without an external Clerk call.
   - `x-test-clerk-email`: Simulates user email.
@@ -68,7 +68,7 @@ curl -X POST http://localhost:3001/v1/memories \
   -H "Content-Type: application/json" \
   -H "x-test-clerk-user-id: dev_user_01" \
   -H "x-test-clerk-email: dev@whimsync.test" \
-  -H "x-tenant-id: 00000000-0000-0000-0000-000000000000" \
+  -H "x-org-id: 00000000-0000-0000-0000-000000000000" \
   -d '{"text": "Alice is the project lead on Whimsync", "workspace": "default", "customId": "chat_session_1"}'
 ```
 

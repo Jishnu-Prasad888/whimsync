@@ -30,7 +30,7 @@ Place code strictly in its designated directory to maintain clean separation of 
 | `src/controllers/` | Request/Response Adapters | Reads `c.req.valid()` via `ValidatedContext`, invokes services, formats responses. |
 | `src/services/` | Business & Domain Logic | Pure TypeScript services, DB queries (`db.select/insert`), and MinIO calls. |
 | `src/schemas/` | Input Validation | Zod schemas for request payloads, query params, and form uploads. |
-| `src/middleware/` | Cross-Cutting Middleware | `clerkAuth`, `authGuard`, `tenantGuard`, `workspaceAuthGuard`, `errorHandler`. |
+| `src/middleware/` | Cross-Cutting Middleware | `clerkAuth`, `authGuard`, `orgGuard`, `workspaceAuthGuard`, `errorHandler`. |
 | `src/types/` | Centralized Type System | `AppVariables`, `ValidatedContext`, session claims, and shared domain DTOs. |
 | `src/lib/` | Reusable Utilities | Operational error classes (`errors.ts`), `pgErrorMap.ts`, `validate.ts`. |
 | `src/config/` | Configuration & Constants | `constants.ts` (e.g. `FAST_PATH_CHAR_LIMIT`), CORS settings, Clerk config. |
@@ -63,7 +63,7 @@ Place code strictly in its designated directory to maintain clean separation of 
 Every authenticated route must apply the proper guard chain:
 1. `clerkAuth`: Verifies Clerk identity or parses mock test headers (`x-test-clerk-user-id`), which are accepted only when `NODE_ENV` is `test` or `development`.
 2. `authGuard()`: Verifies user exists in PostgreSQL or atomically provisions the user, personal organization, and its default workspace (`findOrProvisionUser`).
-3. `tenantGuard()`: Strictly validates the `x-tenant-id` header (must be a UUID, else 400) against user memberships. Sets `orgId` and `orgRole` in context.
+3. `orgGuard()`: Strictly validates the `x-org-id` header (must be a UUID, else 400) against user memberships. Sets `orgId` and `orgRole` in context.
 4. `workspaceAuthGuard("read" | "write")`: Resolves the workspace slug from the query, path or body (`workspace`, default: the org's default workspace; a present but malformed or empty slug is a 400, validated with `WorkspaceSelectorSchema` from `schemas/workspace.ts`), 404s if missing, and checks the member's workspace role (bypassed for `owner` and `admin`). Sets `workspace` in context. Place `bodyLimit` before it on upload routes.
 
 ---
@@ -87,13 +87,13 @@ Every authenticated route must apply the proper guard chain:
 - Use test headers for authenticated requests:
   - `x-test-clerk-user-id: "test_user_id"`
   - `x-test-clerk-email: "test@whimsync.test"`
-  - `x-tenant-id: "<org-uuid>"`
+  - `x-org-id: "<org-uuid>"`
 
 ---
 
 ## Review guidelines
 
-- **Auth & Tenant Guard Chain:** Flag authenticated routes missing `clerkAuth` -> `authGuard()` -> `tenantGuard()` -> `workspaceAuthGuard("read" | "write")` (with `bodyLimit` placed before `workspaceAuthGuard` on upload routes).
+- **Auth & Org Guard Chain:** Flag authenticated routes missing `clerkAuth` -> `authGuard()` -> `orgGuard()` -> `workspaceAuthGuard("read" | "write")` (with `bodyLimit` placed before `workspaceAuthGuard` on upload routes).
 - **Transaction & Storage Ordering:** Flag MinIO/object-storage calls awaited inside `db.transaction`, reused cache lookups missing `FOR KEY SHARE`, or missing `discardUploads`/`releaseIngestionArtifacts` cleanup paths; verify changes to ingestion keys or cleanup match `apps/worker/src/storage/storageSweep.ts`.
 - **Validation, NUL Safety & Error Mapping:** Flag raw `@hono/zod-validator` instead of `validate()`, manual `c.json({ error })` responses instead of `../lib/errors` subclasses, Postgres-bound strings missing `schemas/text.ts` NUL checks, or `err.code` inspections that skip `getPgErrorCode(err)`.
 - **Queue Failures:** Flag ingestion paths that leave rows stuck in flight when enqueueing fails instead of settling via `enqueueOrFail`.

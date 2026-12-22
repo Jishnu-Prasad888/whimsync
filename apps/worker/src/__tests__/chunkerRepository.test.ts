@@ -13,6 +13,7 @@ import { claimPendingSpans } from "../services/dreamProgress";
 import {
   cleanupWorkerScopes,
   getIngestion,
+  seedChunk,
   seedWorkerScope,
   type WorkerTestScope,
 } from "./testUtils";
@@ -22,13 +23,14 @@ let scope: WorkerTestScope;
 async function seedQueuedIngestion(
   taskType: "memory" | "only_rag" = "memory",
   createdAt?: Date,
+  target: WorkerTestScope = scope,
 ): Promise<string> {
   const [ingestion] = await db
     .insert(schema.ingestions)
     .values({
-      orgId: scope.orgId,
-      workspaceId: scope.workspaceId,
-      sourceId: scope.sourceId,
+      orgId: target.orgId,
+      workspaceId: target.workspaceId,
+      sourceId: target.sourceId,
       sourceType: "inline_text",
       rawText: "placeholder",
       taskType,
@@ -55,8 +57,12 @@ function ingestionChunks(ingestionId: string) {
 }
 
 /** Builds records for `chunks` and indexes them as the chunker does. */
-async function indexChunks(ingestionId: string, chunks: ChunkItem[]) {
-  const chunkScope = { ...scope, ingestionId };
+async function indexChunks(
+  ingestionId: string,
+  chunks: ChunkItem[],
+  target: WorkerTestScope = scope,
+) {
+  const chunkScope = { ...target, ingestionId };
   const records = chunkerRepository.buildRecords(chunkScope, chunks);
   await chunkerRepository.persistIndexedChunks({
     scope: chunkScope,
@@ -113,6 +119,71 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
       .from(schema.sources)
       .where(eq(schema.sources.id, scope.sourceId));
     expect(source.lastIngestedAt).not.toBeNull();
+  });
+
+  test("titles an untitled source from its first chunk, and never retitles it", async () => {
+    const titled = await seedWorkerScope();
+    const title = async () => {
+      const [source] = await db
+        .select({ title: schema.sources.title })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, titled.sourceId));
+      return source?.title;
+    };
+    try {
+      await indexChunks(
+        await seedQueuedIngestion("memory", undefined, titled),
+        [{ text: "# Billing\n\nWe chose  Postgres." }, { text: "Later text." }],
+        titled,
+      );
+      expect(await title()).toBe("Billing We chose Postgres.");
+
+      await indexChunks(
+        await seedQueuedIngestion("memory", undefined, titled),
+        [{ text: "An appended turn." }],
+        titled,
+      );
+      expect(await title()).toBe("Billing We chose Postgres.");
+
+      // `replace` clears the content; a title the caller gave is kept
+      await db
+        .delete(schema.chunks)
+        .where(eq(schema.chunks.sourceId, titled.sourceId));
+      await db
+        .update(schema.sources)
+        .set({ title: "Given" })
+        .where(eq(schema.sources.id, titled.sourceId));
+      await indexChunks(
+        await seedQueuedIngestion("memory", undefined, titled),
+        [{ text: "Replacement text." }],
+        titled,
+      );
+      expect(await title()).toBe("Given");
+    } finally {
+      await cleanupWorkerScopes([titled]);
+    }
+  });
+
+  test("titles a source whose chunk the API already inserted (fast path)", async () => {
+    const fast = await seedWorkerScope();
+    try {
+      const chunk = await seedChunk(fast, "A short inline note.");
+      await db
+        .update(schema.ingestions)
+        .set({ status: "indexing" })
+        .where(eq(schema.ingestions.id, chunk.ingestionId));
+      await chunkerRepository.persistIndexedChunks({
+        scope: { ...fast, ingestionId: chunk.ingestionId },
+        records: [{ id: chunk.chunkId, embedding: Array(768).fill(0.2) }],
+      });
+      const [source] = await db
+        .select({ title: schema.sources.title })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, fast.sourceId));
+      expect(source?.title).toBe("A short inline note.");
+    } finally {
+      await cleanupWorkerScopes([fast]);
+    }
   });
 
   test("chunk_index continues across ingestions of one source", async () => {

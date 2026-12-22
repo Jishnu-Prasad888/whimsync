@@ -77,7 +77,7 @@ Every authenticated route must apply the proper guard chain:
   - Parsed Markdown is reused only when it was produced at the requested `parsingTier` and its `parse_metadata.failed_pages` is empty.
   - Binary documents (`.pdf`, `.docx`, `.pptx`) -> enqueue to `DOCUMENT_PARSING_QUEUE`.
   - Code & text files -> enqueue directly to `CHUNKING_QUEUE`.
-- **Replace:** `mode: "replace"` deletes the source's ingestions and claims, resets `metadata` (to the request's) and `summary`, and after commit releases the deleted ingestions' storage artifacts that no remaining ingestion references (`releaseIngestionArtifacts`). A file name titles only new or replaced sources; appends change the title only when `title` is given.
+- **Replace:** `mode: "replace"` deletes the source's ingestions and claims, resets `metadata` (to the request's) and `summary`, and after commit releases the deleted ingestions' storage artifacts that no remaining ingestion references (`releaseIngestionArtifacts`). New and replaced sources without a `title` are left untitled for the chunker, which titles them from their first chunk (`persistIndexedChunks`); appends change the title only when `title` is given.
 - Return `202 Accepted` immediately with the `ingestionId`. Enqueue through `enqueueOrFail`: if the queue is unreachable it marks the ingestion `failed`, so the row is never stuck in flight and a retried upload is not reported as `existing`. The request is a `503` only when nothing was accepted.
 
 ---

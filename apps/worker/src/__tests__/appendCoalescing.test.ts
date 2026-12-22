@@ -294,6 +294,13 @@ describe("Appending to a source", () => {
       expect(await delayMs()).toBe(0);
     });
 
+    test("a pending slice without a clock counts from its creation", async () => {
+      await ingest("First turn.", "create");
+      await age({ dreamPendingAt: null });
+
+      expect(await delayMs()).toBe(0);
+    });
+
     test("releasing claimed slices for a retry keeps their clock", async () => {
       await ingest("First turn.", "create");
       const pendingSince = old();

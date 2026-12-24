@@ -44,6 +44,7 @@ function ingestionChunks(ingestionId: string) {
     .select({
       ...getTableColumns(schema.chunks),
       dreamStatus: schema.ingestionChunks.dreamStatus,
+      dreamPendingAt: schema.ingestionChunks.dreamPendingAt,
     })
     .from(schema.chunks)
     .innerJoin(
@@ -101,6 +102,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
         (r) => r.status === "completed" && r.dreamStatus === "pending",
       ),
     ).toBe(true);
+    expect(rows.every((r) => r.dreamPendingAt !== null)).toBe(true);
 
     const ingestion = await getIngestion(ingestionId);
     expect(ingestion.status).toBe("completed");
@@ -164,6 +166,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
 
     const [row] = await ingestionChunks(ingestionId);
     expect(row.dreamStatus).toBe("skipped");
+    expect(row.dreamPendingAt).toBeNull();
     const ingestion = await getIngestion(ingestionId);
     expect(ingestion.status).toBe("completed");
     expect(ingestion.dreamingStatus).toBe("skipped");
@@ -223,6 +226,7 @@ describe("Chunker Repository (`chunkerRepository`)", () => {
       expect(row.embedding?.length).toBe(768);
       expect(row.status).toBe("completed");
       expect(row.dreamStatus).toBe("pending");
+      expect(row.dreamPendingAt).not.toBeNull();
     }
     const ingestion = await getIngestion(ingestionId);
     expect(ingestion.status).toBe("completed");

@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { DEFAULT_DREAMING_CONFIG } from "@whimsync/core";
 import { asc, db, eq, schema } from "@whimsync/db";
 import { DelayedError } from "bullmq";
 import { chunkerEngine, chunkerRepository } from "../chunking";
 import { appendWaitMs } from "../chunking/appendPlan";
 import { CHUNK_SIZE } from "../chunking/types";
 import { handleChunkingJob } from "../services/chunkingHandler";
+import {
+  claimPendingSpans,
+  getPendingDreamStats,
+  releaseQueuedSpans,
+} from "../services/dreamProgress";
+import { computeScheduleDelayMs } from "../services/dreamScheduler";
 import {
   cleanupWorkerScopes,
   getIngestion,
@@ -232,6 +239,86 @@ describe("Appending to a source", () => {
     expect(slice?.dreamPendingAt).not.toBeNull();
     expect((await getIngestion(first)).dreamingStatus).toBe("pending");
     expect(scheduled).toBe(1);
+  });
+
+  describe("max-wait clock", () => {
+    const { schedule } = DEFAULT_DREAMING_CONFIG;
+    const old = () => new Date(Date.now() - schedule.maxWaitMs - 60_000);
+
+    /** Delay the scheduler would pick for the source right now. */
+    const delayMs = async () => {
+      const pending = await getPendingDreamStats(
+        scope.workspaceId,
+        scope.sourceId,
+      );
+      expect(pending.count).toBeGreaterThan(0);
+      return computeScheduleDelayMs({ mode: "dynamic", pending }, schedule);
+    };
+
+    /** Makes the source's chunk and slices older than `maxWaitMs`. */
+    const age = async (
+      slice: Partial<typeof schema.ingestionChunks.$inferInsert> = {},
+    ) => {
+      await db
+        .update(schema.chunks)
+        .set({ createdAt: old() })
+        .where(eq(schema.chunks.sourceId, scope.sourceId));
+      await db
+        .update(schema.ingestionChunks)
+        .set({ createdAt: old(), ...slice })
+        .where(eq(schema.ingestionChunks.sourceId, scope.sourceId));
+    };
+
+    test("appending to an old, already dreamed chunk waits the full inactivity delay", async () => {
+      await ingest("First turn.", "create");
+      await age({ dreamPendingAt: old(), dreamStatus: "consolidated" });
+      await ingest("Second turn.");
+
+      expect(await chunkRows()).toHaveLength(1);
+      expect(await delayMs()).toBe(schedule.inactivityDelayMs);
+    });
+
+    test("upgrading an old only_rag chunk waits the full inactivity delay", async () => {
+      await ingest("Reference text.", "create", "only_rag");
+      await age();
+      await ingest("Reference text.");
+
+      expect(await delayMs()).toBe(schedule.inactivityDelayMs);
+    });
+
+    test("a slow drip onto a pending chunk still flushes at maxWaitMs", async () => {
+      await ingest("First turn.", "create");
+      await age({ dreamPendingAt: old() });
+      await ingest("Second turn.");
+
+      expect(await delayMs()).toBe(0);
+    });
+
+    test("a pending slice without a clock counts from its creation", async () => {
+      await ingest("First turn.", "create");
+      await age({ dreamPendingAt: null });
+
+      expect(await delayMs()).toBe(0);
+    });
+
+    test("releasing claimed slices for a retry keeps their clock", async () => {
+      await ingest("First turn.", "create");
+      const pendingSince = old();
+      await age({ dreamPendingAt: pendingSince });
+      const claimed = await claimPendingSpans(
+        scope.workspaceId,
+        scope.sourceId,
+      );
+      await releaseQueuedSpans(
+        claimed.map((c) => c.id),
+        "pending",
+      );
+
+      const [slice] = await sliceRows();
+      expect(slice?.dreamStatus).toBe("pending");
+      expect(slice?.dreamPendingAt).toEqual(pendingSince);
+      expect(await delayMs()).toBe(0);
+    });
   });
 
   const contents = async () =>

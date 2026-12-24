@@ -7,6 +7,7 @@ import type {
 } from "@whimsync/core";
 import {
   and,
+  asc,
   db,
   desc,
   eq,
@@ -256,15 +257,37 @@ export async function persistPendingClaims(params: {
  * Deletes claims written by `persistPendingClaims` that are still
  * `pending_review`, so a unit whose mutation commit failed leaves no rows
  * behind for its retry to duplicate. Claims already activated are kept.
+ *
+ * Runs in one transaction that participates in the claim-locking protocol:
+ * it takes the source's shared lock first, as `persistPendingClaims` and an
+ * append's metadata sync do, then prelocks the affected claim rows in
+ * ascending ID order, as the mutation engine does. Without the prelock, the
+ * `DELETE` below locks rows in heap or bitmap scan order, so it can lock
+ * claim B before A while an append's metadata sync locks A before B and the
+ * two transactions deadlock.
  */
-export async function discardPendingClaims(claimIds: string[]): Promise<void> {
+export async function discardPendingClaims(params: {
+  sourceId: string;
+  claimIds: string[];
+}): Promise<void> {
+  const { sourceId, claimIds } = params;
   if (claimIds.length === 0) return;
-  await db
-    .delete(schema.memoryClaims)
-    .where(
-      and(
-        inArray(schema.memoryClaims.id, claimIds),
-        eq(schema.memoryClaims.status, "pending_review"),
-      ),
-    );
+  const stillPending = and(
+    inArray(schema.memoryClaims.id, claimIds),
+    eq(schema.memoryClaims.status, "pending_review"),
+  );
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: schema.sources.id })
+      .from(schema.sources)
+      .where(eq(schema.sources.id, sourceId))
+      .for("share");
+    await tx
+      .select({ id: schema.memoryClaims.id })
+      .from(schema.memoryClaims)
+      .where(stillPending)
+      .orderBy(asc(schema.memoryClaims.id))
+      .for("no key update");
+    await tx.delete(schema.memoryClaims).where(stillPending);
+  });
 }

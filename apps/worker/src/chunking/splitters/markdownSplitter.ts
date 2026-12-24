@@ -82,7 +82,7 @@ export class MarkdownHeaderSplitter {
   }
 }
 
-/** Share of `maxChunkSize` the heading path prepended to a chunk may take. */
+/** Share of `maxChunkSize` the heading prepended to a chunk may take. */
 const MAX_HEADING_PREFIX_SHARE = 0.25;
 /**
  * Bodies shorter than this are orphans: 100 characters at the default chunk
@@ -93,25 +93,18 @@ const minOrphanChars = (maxChunkSize: number) =>
 const PLACEHOLDER_PATTERN = /(\[\[WHIMSYNC_CODE_BLOCK_\d+\]\])/;
 
 /**
- * Heading path prepended to a Markdown chunk: the headings joined by " > ",
- * then a blank line. When that exceeds `maxLength`, the outermost headings are
- * replaced by "…" and, as a last resort, the innermost heading is truncated.
- * Empty when there are no headings or no room for one.
+ * Heading prepended to a Markdown chunk: the innermost (most recent) one, then
+ * a blank line. It is truncated with "…" when that exceeds `maxLength`. Empty
+ * when there are no headings or no room for one. The full hierarchy is kept in
+ * `ChunkItem.headingPath` only.
  */
 export function headingPrefix(headings: string[], maxLength: number): string {
   const end = "\n\n";
-  const fits = (path: string) => path.length + end.length <= maxLength;
-  if (headings.length === 0) return "";
-
-  const full = headings.join(" > ");
-  if (fits(full)) return `${full}${end}`;
-  for (let i = 1; i < headings.length; i++) {
-    const path = `… > ${headings.slice(i).join(" > ")}`;
-    if (fits(path)) return `${path}${end}`;
-  }
+  const heading = headings[headings.length - 1];
+  if (heading === undefined) return "";
+  if (heading.length + end.length <= maxLength) return `${heading}${end}`;
   const room = maxLength - end.length - 1;
-  const innermost = headings[headings.length - 1];
-  return room > 0 ? `${innermost.slice(0, room).trimEnd()}…${end}` : "";
+  return room > 0 ? `${heading.slice(0, room).trimEnd()}…${end}` : "";
 }
 
 interface FenceInfo {
@@ -120,7 +113,7 @@ interface FenceInfo {
   code: string;
 }
 
-/** A chunk body before overlap and its heading path are added. */
+/** A chunk body before overlap and its heading are added. */
 interface BodyChunk {
   text: string;
   headingPath: string | null;
@@ -133,7 +126,7 @@ interface BodyChunk {
   start: number;
   end: number;
   breakBefore: ProseBreak | null;
-  /** Length of the section's full heading prefix, and its overlap allowance. */
+  /** Length of the section's heading prefix, and its overlap allowance. */
   prefixLength: number;
   maxOverlap: number;
 }
@@ -257,15 +250,15 @@ function mergeOrphanedChunks(
  * 1. Extracts all code fences (```lang ... ```).
  * 2. Runs MarkdownHeaderSplitter along #, ## ... preserving hierarchical header paths.
  * 3. Splits each section's prose into verbatim spans and its code fences into
- *    code-chunk AST chunks, leaving room for the heading path and overlap.
+ *    code-chunk AST chunks, leaving room for the heading and overlap.
  * 4. Merges orphaned fragments into their neighbours.
  * 5. Starts each prose chunk cut mid-paragraph with ~150 characters of the
  *    previous chunk (100–200, from a sentence or word start); none after a
  *    blank line, heading or code fence.
- * 6. Prepends the heading path, without the section's own heading on the
- *    chunk that already starts with it.
+ * 6. Prepends the section's own (innermost) heading, except on the chunk that
+ *    already starts with it. `headingPath` keeps the full hierarchy.
  *
- * Heading path, overlap and body together stay within `maxChunkSize`, except
+ * Heading, overlap and body together stay within `maxChunkSize`, except
  * code chunks with large AST context and merged orphans (up to 1.5×).
  */
 export async function splitMarkdownContent(
@@ -311,13 +304,10 @@ export async function splitMarkdownContent(
   let blockId = 0;
 
   for (const section of sections) {
-    // Room for the longer of the two prefixes a body can get: the full path,
-    // or the parents only on the body that starts with the section's heading.
-    // A shortened full path can be shorter than the parents-only one.
-    const prefixLength = Math.max(
-      headingPrefix(section.headings, maxPrefixLength).length,
-      headingPrefix(section.headings.slice(0, -1), maxPrefixLength).length,
-    );
+    const prefixLength = headingPrefix(
+      section.headings,
+      maxPrefixLength,
+    ).length;
     const available = Math.max(1, maxChunkSize - prefixLength);
     const maxOverlap = maxOverlapFor(available);
     const base = {
@@ -373,7 +363,7 @@ export async function splitMarkdownContent(
     }
 
     // A body holding only the section's heading (before a code fence) is
-    // dropped when the next body's heading path carries it in full. A heading
+    // dropped when the next body's heading prefix carries it in full. A heading
     // too long for that is kept, so its text is still embedded.
     const ownHeading = section.headings[section.headings.length - 1];
     const first = bodies[sectionStart];
@@ -393,7 +383,7 @@ export async function splitMarkdownContent(
   const merged = mergeOrphanedChunks(bodies, maxChunkSize);
   const orphansMerged = bodies.length - merged.length;
 
-  // 5 & 6. Add overlap to mid-paragraph cuts, then the heading path
+  // 5 & 6. Add overlap to mid-paragraph cuts, then the heading
   const finalChunks = merged.map((body, i): ChunkItem => {
     let text = body.text;
     const prev = merged[i - 1];
@@ -424,10 +414,9 @@ export async function splitMarkdownContent(
       body.opensSection &&
       ownHeading !== undefined &&
       text.startsWith(ownHeading);
-    const prefix = headingPrefix(
-      startsWithOwnHeading ? body.headings.slice(0, -1) : body.headings,
-      maxPrefixLength,
-    );
+    const prefix = startsWithOwnHeading
+      ? ""
+      : headingPrefix(body.headings, maxPrefixLength);
 
     return {
       text: `${prefix}${text}`,

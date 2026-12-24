@@ -17,7 +17,7 @@ export function calculateChunkOffsets(
   let matchedCount = 0;
 
   const result = chunks.map((chunk) => {
-    // A heading path prepended by the Markdown splitter is not in the source
+    // A heading prepended by the Markdown splitter is not in the source
     const text = chunk.text.slice(chunk.headingPrefixLength ?? 0);
 
     // 1. Try finding exact chunk text (or CRLF-aligned if sourceText uses \r\n)

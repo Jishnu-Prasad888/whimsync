@@ -70,7 +70,7 @@ erDiagram
 - **Email uniqueness note:** Recommends storing lowercase emails and enforcing case-insensitive uniqueness (`citext` or `UNIQUE INDEX ON (lower(email))`).
 
 #### `orgs`
-- **Kept `id uuid [pk]` without `slug`:** Because personal orgs are auto-provisioned (`"<Name>'s Org"` / `"My Org"`), identifying orgs by `uuid` PK avoids slug collision suffix generation while `x-tenant-id` already passes `org.id`.
+- **Kept `id uuid [pk]` without `slug`:** Because personal orgs are auto-provisioned (`"<Name>'s Org"` / `"My Org"`), identifying orgs by `uuid` PK avoids slug collision suffix generation while `x-org-id` already passes `org.id`.
 - **Added `updated_at`:** Previously missing audit timestamp.
 
 #### `org_memberships`

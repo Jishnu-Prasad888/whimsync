@@ -21,12 +21,12 @@ const WORKSPACE_ROLES_FOR: Record<"read" | "write", WorkspaceRole[]> = {
   write: ["editor", "admin"],
 };
 
-export class TenantService {
+export class OrgService {
   /**
    * Verifies that the user is a member of the requested organization (`orgId`),
    * querying directly at the database level using indexed columns (`userId`, `orgId`).
    */
-  async verifyTenantMembership(
+  async verifyOrgMembership(
     userId: string,
     orgId?: string | null,
   ): Promise<OrgMembershipSummary | null> {
@@ -219,4 +219,4 @@ export class TenantService {
   }
 }
 
-export const tenantService = new TenantService();
+export const orgService = new OrgService();

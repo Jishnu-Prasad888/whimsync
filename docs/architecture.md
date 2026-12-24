@@ -26,8 +26,8 @@ flowchart TD
 
     subgraph APILayer ["apps/api Entry & Auth"]
         API --> Auth["clerkAuth & authGuard()<br/>(Auto-provisions user, personal org, default workspace)"]
-        Auth --> TenantGuard["tenantGuard() & workspaceAuthGuard()"]
-        TenantGuard --> ResolveSource["Resolve source<br/>(sourceId / customId / new) + insert ingestion"]
+        Auth --> OrgGuard["orgGuard() & workspaceAuthGuard()"]
+        OrgGuard --> ResolveSource["Resolve source<br/>(sourceId / customId / new) + insert ingestion"]
         ResolveSource --> IngestRouter{"Payload Type"}
     end
 

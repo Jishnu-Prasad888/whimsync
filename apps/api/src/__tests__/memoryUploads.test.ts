@@ -14,8 +14,8 @@ import { eq } from "drizzle-orm";
 import { app } from "../index";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import { memoryIngestService } from "../services/memoryIngestService";
+import { orgService } from "../services/orgService";
 import { storageService } from "../services/storageService";
-import { tenantService } from "../services/tenantService";
 import { userService } from "../services/userService";
 import { cleanupUsersAndOrgs } from "./testUtils";
 
@@ -74,8 +74,8 @@ describe("memoryIngestService.ingestFiles", () => {
       email: `uploads-${testClerkId}@whimsync.test`,
       name: "Upload Test User",
     });
-    orgId = (await tenantService.getUserOrgs(testClerkId))[0].id;
-    const workspace = await tenantService.resolveWorkspace(orgId);
+    orgId = (await orgService.getUserOrgs(testClerkId))[0].id;
+    const workspace = await orgService.resolveWorkspace(orgId);
     if (!workspace) throw new Error("default workspace missing");
     workspaceId = workspace.id;
   });
@@ -152,7 +152,7 @@ describe("memoryIngestService.ingestFiles", () => {
     form.append("dreaming", "instant");
     const res = await app.request("/v1/memories/upload", {
       method: "POST",
-      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      headers: { "x-test-clerk-user-id": testClerkId, "x-org-id": orgId },
       body: form,
     });
     expect(res.status).toBe(202);
@@ -167,7 +167,7 @@ describe("memoryIngestService.ingestFiles", () => {
     bad.append("taskType", "summarize");
     const badRes = await app.request("/v1/memories/upload", {
       method: "POST",
-      headers: { "x-test-clerk-user-id": testClerkId, "x-tenant-id": orgId },
+      headers: { "x-test-clerk-user-id": testClerkId, "x-org-id": orgId },
       body: bad,
     });
     expect(badRes.status).toBe(400);

@@ -13,7 +13,7 @@ import { asc, eq } from "drizzle-orm";
 import { redisConnection } from "../config/redis";
 import { app } from "../index";
 import { chunkingQueue } from "../lib/queue";
-import { tenantService } from "../services/tenantService";
+import { orgService } from "../services/orgService";
 import { userService } from "../services/userService";
 import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
 
@@ -32,7 +32,7 @@ function postMemory(body: Record<string, unknown>, userId = testClerkId) {
     method: "POST",
     headers: {
       "x-test-clerk-user-id": userId,
-      "x-tenant-id": personalOrgId,
+      "x-org-id": personalOrgId,
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
@@ -50,7 +50,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
       email: `memory-${testClerkId}@whimsync.test`,
       name: "Memory Test User",
     });
-    const orgs = await tenantService.getUserOrgs(testClerkId);
+    const orgs = await orgService.getUserOrgs(testClerkId);
     personalOrgId = orgs[0].id;
     // biome-ignore lint/suspicious/noExplicitAny: queue stub returns no job
     enqueue = spyOn(chunkingQueue, "add").mockResolvedValue(undefined as any);
@@ -73,7 +73,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(res.status).toBe(401);
   });
 
-  test("POST /v1/memories without x-tenant-id header should return 400 Validation Error", async () => {
+  test("POST /v1/memories without x-org-id header should return 400 Validation Error", async () => {
     const res = await app.request("/v1/memories", {
       method: "POST",
       headers: {
@@ -87,7 +87,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     const json = (await res.json()) as any;
     expect(json.success).toBe(false);
     expect(json.error.code).toBe("VALIDATION_ERROR");
-    expect(json.error.message).toContain("x-tenant-id");
+    expect(json.error.message).toContain("x-org-id");
   });
 
   test("POST /v1/memories with empty text should return 400 Validation Error", async () => {
@@ -95,7 +95,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
       method: "POST",
       headers: {
         "x-test-clerk-user-id": testClerkId,
-        "x-tenant-id": personalOrgId,
+        "x-org-id": personalOrgId,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ text: "" }),
@@ -107,12 +107,12 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(json.error.code).toBe("VALIDATION_ERROR");
   });
 
-  test("POST /v1/memories with a non-UUID x-tenant-id should return 400", async () => {
+  test("POST /v1/memories with a non-UUID x-org-id should return 400", async () => {
     const res = await app.request("/v1/memories", {
       method: "POST",
       headers: {
         "x-test-clerk-user-id": testClerkId,
-        "x-tenant-id": "not-a-uuid",
+        "x-org-id": "not-a-uuid",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ text: "Valid memory text" }),
@@ -120,7 +120,35 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
     expect(res.status).toBe(400);
     const json = (await res.json()) as Json;
     expect(json.error.code).toBe("VALIDATION_ERROR");
-    expect(json.error.message).toContain("x-tenant-id");
+    expect(json.error.message).toContain("x-org-id");
+  });
+
+  test("POST /v1/memories for an org the user is not a member of should return 403", async () => {
+    const res = await app.request("/v1/memories", {
+      method: "POST",
+      headers: {
+        "x-test-clerk-user-id": testClerkId,
+        "x-org-id": crypto.randomUUID(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: "Valid memory text" }),
+    });
+    expect(res.status).toBe(403);
+    const json = (await res.json()) as Json;
+    expect(json.error.code).toBe("FORBIDDEN");
+  });
+
+  test("POST /v1/memories ignores the former x-tenant-id header", async () => {
+    const res = await app.request("/v1/memories", {
+      method: "POST",
+      headers: {
+        "x-test-clerk-user-id": testClerkId,
+        "x-tenant-id": personalOrgId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: "Valid memory text" }),
+    });
+    expect(res.status).toBe(400);
   });
 
   test("POST /v1/memories with whitespace-only text should return 400", async () => {
@@ -331,7 +359,7 @@ describe("Memory Ingestion Routes (`POST /v1/memories`)", () => {
       email: `member-${memberClerkId}@whimsync.test`,
       name: "Memory Member",
     });
-    const workspace = await tenantService.resolveWorkspace(personalOrgId);
+    const workspace = await orgService.resolveWorkspace(personalOrgId);
     if (!workspace) throw new Error("default workspace missing");
 
     await db.insert(schema.orgMemberships).values({

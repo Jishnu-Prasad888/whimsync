@@ -5,7 +5,7 @@ import {
   ValidationError,
 } from "../lib/errors";
 import type { CreateOrgSchema } from "../schemas/org";
-import { tenantService } from "../services/tenantService";
+import { orgService } from "../services/orgService";
 import type { AppVariables, ValidatedContext } from "../types";
 
 export class OrgController {
@@ -17,7 +17,7 @@ export class OrgController {
     if (!user) {
       throw new UnauthorizedError();
     }
-    const orgs = await tenantService.getUserOrgs(user.id);
+    const orgs = await orgService.getUserOrgs(user.id);
     return c.json(orgs, 200);
   }
 
@@ -30,7 +30,7 @@ export class OrgController {
       throw new UnauthorizedError();
     }
     const { name } = c.req.valid("json");
-    const org = await tenantService.createOrg(user.id, name);
+    const org = await orgService.createOrg(user.id, name);
     return c.json(org, 201);
   }
 
@@ -46,7 +46,7 @@ export class OrgController {
     if (!id) {
       throw new ValidationError("Organization ID is required");
     }
-    const org = await tenantService.getOrgById(user.id, id);
+    const org = await orgService.getOrgById(user.id, id);
     if (!org) {
       throw new NotFoundError("Organization");
     }

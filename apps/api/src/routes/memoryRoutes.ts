@@ -8,7 +8,7 @@ import { memoryController } from "../controllers/memoryController";
 import { validate } from "../lib/validate";
 import {
   authGuard,
-  tenantGuard,
+  orgGuard,
   workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
@@ -17,7 +17,7 @@ import type { AppVariables } from "../types";
 
 const router = new Hono<{ Variables: AppVariables }>();
 
-router.use("*", clerkAuth, authGuard(), tenantGuard());
+router.use("*", clerkAuth, authGuard(), orgGuard());
 
 router.post(
   "/",

@@ -115,14 +115,19 @@ describe("memoryIngestService.ingestFiles", () => {
     await cleanupUsersAndOrgs([testClerkId]);
   });
 
-  test("titles a new source with the file name; appends keep the title", async () => {
-    const [first] = await ingest([textFile("notes.md", "# One")]);
-    expect((await getSource(first.sourceId)).title).toBe("notes.md");
+  test("leaves an untitled source for the chunker to title; appends keep the title", async () => {
+    const [untitled] = await ingest([textFile("untitled.md", "# Zero")]);
+    expect((await getSource(untitled.sourceId)).title).toBeNull();
+
+    const [first] = await ingest([textFile("notes.md", "# One")], {
+      title: "Notes",
+    });
+    expect((await getSource(first.sourceId)).title).toBe("Notes");
 
     await ingest([textFile("other.md", "# Two"), textFile("third.md", "# 3")], {
       sourceId: first.sourceId,
     });
-    expect((await getSource(first.sourceId)).title).toBe("notes.md");
+    expect((await getSource(first.sourceId)).title).toBe("Notes");
 
     await ingest([textFile("fourth.md", "# Four")], {
       sourceId: first.sourceId,
@@ -173,10 +178,11 @@ describe("memoryIngestService.ingestFiles", () => {
     expect(badRes.status).toBe(400);
   });
 
-  test("replace resets metadata and summary and releases old artifacts", async () => {
+  test("replace resets title, metadata and summary and releases old artifacts", async () => {
     const customId = `doc_${crypto.randomUUID()}`;
     const [first] = await ingest([textFile("v1.md", "# Version one")], {
       customId,
+      title: "Version one",
       metadata: { team: "core", draft: true },
     });
     await db
@@ -197,7 +203,7 @@ describe("memoryIngestService.ingestFiles", () => {
     expect(second.sourceId).toBe(first.sourceId);
     expect(source.metadata).toEqual({ team: "search" });
     expect(source.summary).toBeNull();
-    expect(source.title).toBe("v2.md");
+    expect(source.title).toBeNull();
     expect(await getIngestion(first.ingestionId)).toBeUndefined();
     expect(
       [...objects.keys()].filter((k) => k.includes(first.ingestionId)),

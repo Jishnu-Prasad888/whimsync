@@ -7,6 +7,7 @@ import {
   desc,
   eq,
   inArray,
+  isNull,
   lockNextChunkIndex,
   ne,
   notInArray,
@@ -14,6 +15,7 @@ import {
   sql,
 } from "@whimsync/db";
 import { isCoalescable } from "./appendPlan";
+import { deriveSourceTitle } from "./sourceTitle";
 import type {
   AppendContext,
   ChunkItem,
@@ -62,6 +64,25 @@ async function sourceMatches(
     last?.rawText === expected.tail?.rawText &&
     last?.status === expected.tail?.status
   );
+}
+
+/** Title for a source that has none, from its first chunk; else undefined. */
+async function missingTitle(
+  tx: Transaction,
+  sourceId: string,
+): Promise<string | undefined> {
+  const [first] = await tx
+    .select({ rawText: schema.chunks.rawText })
+    .from(schema.chunks)
+    .innerJoin(schema.sources, eq(schema.sources.id, schema.chunks.sourceId))
+    .where(
+      and(
+        eq(schema.chunks.sourceId, sourceId),
+        eq(schema.chunks.chunkIndex, 0),
+        isNull(schema.sources.title),
+      ),
+    );
+  return (first && deriveSourceTitle(first.rawText)) ?? undefined;
 }
 
 /** Ingestions of the source whose content counts as its content. */
@@ -554,7 +575,7 @@ export class ChunkerRepository {
    * With `tail`, the source's last chunk also grows and gains a slice.
    * 3. completes the ingestion (`status = completed`, all chunks processed)
    *    with `dreaming_status` `pending` or `skipped`, and stamps the source's
-   *    `last_ingested_at`.
+   *    `last_ingested_at`, and a title from its first chunk if it has none.
    *
    * Takes the source row lock first, then does nothing if the ingestion is
    * already `completed` (another job for it committed first) and returns
@@ -695,6 +716,7 @@ export class ChunkerRepository {
         .update(schema.sources)
         .set({
           lastIngestedAt: now,
+          title: await missingTitle(tx, scope.sourceId),
           ...(content
             ? { contentHash: content.hash, contentLength: content.length }
             : {}),

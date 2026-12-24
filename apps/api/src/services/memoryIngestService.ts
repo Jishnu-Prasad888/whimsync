@@ -423,7 +423,6 @@ export class MemoryIngestService {
           const { source, operation, released } = await this.resolveSource(
             tx,
             target,
-            file.name,
           );
 
           const duplicate = await this.findLiveIngestionByHash(
@@ -562,16 +561,15 @@ export class MemoryIngestService {
    * evidence) and claims (cascading to their edges), and resets the source's
    * metadata and summary, before the new run.
    *
-   * `defaultTitle` (e.g. the uploaded file name) titles a new source and a
-   * replaced one; appends only change the title when `title` is given.
+   * A new or replaced source without a `title` is left untitled: the chunker
+   * titles it from its first chunk. Appends only change the title when `title`
+   * is given.
    */
   private async resolveSource(
     tx: Transaction,
     target: SourceTarget,
-    defaultTitle?: string,
   ): Promise<ResolvedSource> {
     let source: Source | undefined;
-    const newTitle = target.title ?? defaultTitle;
 
     if (target.sourceId) {
       [source] = await tx
@@ -590,7 +588,7 @@ export class MemoryIngestService {
     } else if (target.customId) {
       [source] = await tx
         .insert(schema.sources)
-        .values(newSourceValues(target, newTitle))
+        .values(newSourceValues(target))
         .onConflictDoNothing({
           target: [schema.sources.workspaceId, schema.sources.customId],
           where: sql`${schema.sources.customId} IS NOT NULL`,
@@ -612,7 +610,7 @@ export class MemoryIngestService {
     } else {
       [source] = await tx
         .insert(schema.sources)
-        .values(newSourceValues(target, newTitle))
+        .values(newSourceValues(target))
         .returning();
       return { source, operation: "create", released: [] };
     }
@@ -646,7 +644,7 @@ export class MemoryIngestService {
       const [updated] = await tx
         .update(schema.sources)
         .set({
-          title: newTitle ?? source.title,
+          title: target.title ?? null,
           summary: null,
           contentHash: null,
           contentLength: null,
@@ -759,13 +757,13 @@ export class MemoryIngestService {
   }
 }
 
-function newSourceValues(target: SourceTarget, title: string | undefined) {
+function newSourceValues(target: SourceTarget) {
   return {
     orgId: target.orgId,
     workspaceId: target.workspaceId,
     customId: target.customId ?? null,
     createdByUserId: target.userId,
-    title: title ?? null,
+    title: target.title ?? null,
     metadata: target.metadata ?? {},
     taskType: target.taskType ?? "memory",
   };

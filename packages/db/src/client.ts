@@ -15,6 +15,11 @@ export const queryClient = postgres(connectionString, {
   max: process.env.DB_MAX_CONNECTIONS
     ? Number(process.env.DB_MAX_CONNECTIONS)
     : 10,
+  // ParadeDB sends a warning for each join it leaves to Postgres. The driver
+  // prints notices by default, which would log several lines per search.
+  onnotice: (notice) => {
+    if (notice.file !== "planner_warnings.rs") console.log(notice);
+  },
 });
 
 export const db = drizzle(queryClient, { schema });

@@ -1,15 +1,2 @@
-import { GoogleGenAI } from "@google/genai";
-
-// Singleton Google Gen AI client initialized lazily from environment variable
-let aiClient: GoogleGenAI | null = null;
-
-export function getAiClient(): GoogleGenAI {
-  if (!aiClient) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY environment variable is missing.");
-    }
-    aiClient = new GoogleGenAI({ apiKey });
-  }
-  return aiClient;
-}
+// Moved to the shared package. Kept for whimsync-evals and existing imports.
+export * from "@whimsync/retrieval/aiClient";

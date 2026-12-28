@@ -13,6 +13,7 @@ import {
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import { SearchSchema } from "../schemas/search";
 import type { AppVariables } from "../types";
 
 const router = new Hono<{ Variables: AppVariables }>();
@@ -34,6 +35,14 @@ router.post(
   workspaceAuthGuard("write"),
   validate("form", UploadMemorySchema),
   (c) => memoryController.ingestFiles(c),
+);
+
+router.post(
+  "/search",
+  bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
+  workspaceAuthGuard("read"),
+  validate("json", SearchSchema),
+  (c) => memoryController.search(c),
 );
 
 export const memoryRoutes = router;

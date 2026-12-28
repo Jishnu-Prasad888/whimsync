@@ -21,11 +21,12 @@ Whimsync is organized as a layered polyglot monorepo. Each component contains it
 
 | Component | Runtime / Stack | Description |
 |---|---|---|
-| [`apps/api`](apps/api/README.md) | Bun, Hono | HTTP gateway, Clerk auth, and ingestion routing |
+| [`apps/api`](apps/api/README.md) | Bun, Hono | HTTP gateway, Clerk auth, ingestion routing, and memory search |
 | [`apps/extractor`](apps/extractor/README.md) | Python 3.12, uv | PDF/Office layout parser and Gemini VLM |
 | [`apps/worker`](apps/worker/README.md) | Bun, BullMQ | AST chunker, Gemini extraction, and mutation engine |
 | [`packages/db`](packages/db/README.md) | Drizzle, PostgreSQL | Database schema, pgvector HNSW index, and migrations |
 | [`packages/core`](packages/core/README.md) | TypeScript | Shared queue contracts, cognitive schemas, and S3 client |
+| [`packages/retrieval`](packages/retrieval/README.md) | TypeScript | Hybrid search over claims and chunks, and the embedding client |
 | [`docs/architecture.md`](docs/architecture.md) | Markdown | Master architectural specification and data contracts |
 
 ---

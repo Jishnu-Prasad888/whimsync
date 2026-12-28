@@ -15,6 +15,7 @@ Whimsync is a stateful, explainable AI memory and context engine designed for AI
 - **Multi-Stage Document Ingestion:** Handles plain text (fast-path <= `FAST_PATH_CHAR_LIMIT` = `CHUNK_SIZE` / 1200 chars), code/text files, and complex binary documents (PDF, DOCX, PPTX) via a Python layout parser and AST-aware chunking pipeline.
 - **Unified Multi-Tenant Scoping:** Every account is an org; organizations and their workspaces form strict isolation boundaries enforced by composite foreign keys in PostgreSQL.
 - **Postgres + pgvector Knowledge Store:** Leverages PostgreSQL with `pgvector` HNSW cosine similarity indexing (`vector_cosine_ops`) for low-latency claim retrieval.
+- **Hybrid Memory Search:** Ranks claims and source chunks together by vector similarity and BM25 keywords.
 
 ---
 
@@ -188,6 +189,11 @@ uploads/{orgId}/{workspaceId}/{ingestionId}/
   5. Inserts semantic edges into `memory_relationships` (duplicate active edges are skipped).
   6. Upserts entities by `(workspace_id, normalized_name)` and inserts quintuplets into `entity_relationships`.
   7. Marks the unit's chunks `consolidated`, then settles the ingestion's `dreaming_status`.
+
+### Memory Search (`apps/api`, `packages/retrieval`)
+- `POST /v1/memories/search` runs four searches in parallel over one workspace: HNSW and BM25, over both active claims and indexed chunks. Chunks are searched because `only_rag` sources never produce claims.
+- The two vector lists are joined by cosine distance, then fused with the two BM25 lists by reciprocal rank.
+- Chunks are checked against the claims citing them in `evidence`, so a superseded, retracted or expired fact does not come back through its source text. See [`packages/retrieval`](../packages/retrieval/README.md).
 
 ---
 

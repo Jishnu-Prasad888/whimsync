@@ -14,6 +14,9 @@ class StorageService:
     def __init__(self):
         self.bucket = settings.MINIO_BUCKET
         s3_config = Config(
+            # Page and figure cache writes share asyncio's default executor
+            # (up to 32 threads). Retain connections across those bursts.
+            max_pool_connections=32,
             s3={"addressing_style": "path"},
             signature_version="s3v4",
         )

@@ -105,6 +105,13 @@ class TraceRecorder:
         setattr(owner, attr, value)
 
     def __enter__(self) -> "TraceRecorder":
+        from . import link_injector
+
+        self._patch(
+            link_injector,
+            "inject_links_inline",
+            self._wrap_inject(link_injector.inject_links_inline),
+        )
         for module in _strategy_modules().values():
             if hasattr(module, "analyze_page_complexity"):
                 self._patch(

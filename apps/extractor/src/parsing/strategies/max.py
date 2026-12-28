@@ -9,7 +9,7 @@ from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
 from ..image_enricher import unwrap_picture_text
-from ..link_injector import inject_links_inline
+from ..pdf_lane import page_links, pdf_call, render_scan
 from .base import (
     BaseParsingStrategy,
     format_page_signals,
@@ -37,7 +37,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
     ) -> ParsedDocument:
         options = options or ParseOptions()
         vlm_model = resolve_vlm_model(ParseTier.MAX, options.vlm_model)
-        total_pages = len(doc)
+        total_pages = await pdf_call(len, doc)
         logger.info(
             f"[MaxTier] Executing vision-first extraction for {pdf_path.name} ({total_pages} pages)"
         )
@@ -54,8 +54,9 @@ class MaxParsingStrategy(BaseParsingStrategy):
         complexities: list[PageComplexity] = []
 
         for i in range(total_pages):
-            page = doc[i]
-            c = analyze_page_complexity(page, page_number=i)
+            c = await pdf_call(
+                lambda index: analyze_page_complexity(doc[index], page_number=index), i
+            )
             complexities.append(c)
 
             signals = format_page_signals(c)
@@ -115,17 +116,15 @@ class MaxParsingStrategy(BaseParsingStrategy):
         digital_page_numbers = [
             i for i in range(total_pages) if i not in vlm_page_set and not complexities[i].is_empty
         ]
-        digital_text = await asyncio.to_thread(_extract_pages, digital_page_numbers)
+        digital_text = await pdf_call(_extract_pages, digital_page_numbers)
 
         # Asynchronously process VLM pages in parallel
         scans_dir = work_dir / "max_scans"
         scans_dir.mkdir(parents=True, exist_ok=True)
 
         async def _process_vlm_page(page_idx: int) -> tuple[int, str | None]:
-            page = doc[page_idx]
-            pix = await asyncio.to_thread(page.get_pixmap, matrix=pymupdf.Matrix(2.5, 2.5))
             scan_img = scans_dir / f"page_{page_idx + 1}.png"
-            await asyncio.to_thread(pix.save, str(scan_img))
+            await pdf_call(render_scan, doc, page_idx, scan_img)
 
             md_text = await vlm_service.process_image(scan_img, model=vlm_model)
             return page_idx, md_text
@@ -144,7 +143,7 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 f"[MaxTier] VLM failed for pages {[i + 1 for i in failed_vlm_pages]} - "
                 "falling back to scoped digital extraction"
             )
-            fallback_text = await asyncio.to_thread(_extract_pages, failed_vlm_pages)
+            fallback_text = await pdf_call(_extract_pages, failed_vlm_pages)
             digital_text.update(fallback_text)
 
         # Assemble pages
@@ -156,13 +155,13 @@ class MaxParsingStrategy(BaseParsingStrategy):
                 final_routes[i] = "empty (skipped)"
             if i in vlm_text:
                 final_routes[i] = "vlm"
-                final_page_md = inject_links_inline(doc[i], vlm_text[i])
+                final_page_md = await pdf_call(page_links, doc, i, vlm_text[i])
                 assembled_pages.append(final_page_md)
             else:
                 if not complexities[i].is_empty:
                     final_routes[i] = "digital (vlm-fallback)" if i in failed_vlm_set else "digital"
                 digital_page_text = unwrap_picture_text(digital_text.get(i, ""))
-                final_page_md = inject_links_inline(doc[i], digital_page_text)
+                final_page_md = await pdf_call(page_links, doc, i, digital_page_text)
                 assembled_pages.append(final_page_md.strip())
                 if i in unanswered and not digital_page_text.strip():
                     failed_pages.append(i)

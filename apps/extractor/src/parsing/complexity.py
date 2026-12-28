@@ -3,6 +3,7 @@ import unicodedata
 import pymupdf
 
 from ..schemas.parsing import PageComplexity
+from .headings import HeadingIndex
 
 # --- Vector table / grid detection tuning ---
 _MIN_RULE_LENGTH = 20.0  # minimum stroke span (pt) to count as a grid rule
@@ -417,7 +418,9 @@ def figure_regions(
     return _graphic_regions(outside, drawings, text_lines)
 
 
-def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageComplexity:
+def analyze_page_complexity(
+    page: pymupdf.Page, page_number: int = 0, *, headings: HeadingIndex | None = None
+) -> PageComplexity:
     """
     Multi-signal complexity analysis per PDF page.
     Determines if a page is clean digital text or complex (scanned, garbled, vector grid tables).
@@ -446,6 +449,8 @@ def analyze_page_complexity(page: pymupdf.Page, page_number: int = 0) -> PageCom
 
     # Text coverage: area of all text bboxes / page area
     blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT).get("blocks", [])
+    if headings is not None:
+        headings.collect(page_number, blocks)
     text_area = sum(pymupdf.Rect(b["bbox"]).get_area() for b in blocks if b.get("type") == 0)
     text_coverage = min(text_area / page_area, 1.0)
     text_lines = [

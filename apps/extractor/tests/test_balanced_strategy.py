@@ -1,3 +1,4 @@
+import asyncio
 import io
 import tempfile
 from pathlib import Path
@@ -155,6 +156,69 @@ async def _parse(pdf, tmp_path, options=None):
         doc.close()
 
 
+async def test_planning_allows_worker_callbacks_between_pages(pdf, tmp_path, calls, monkeypatch):
+    from src.parsing.strategies import balanced
+
+    analyze = balanced.analyze_page_complexity
+    visited = []
+    loop = asyncio.get_running_loop()
+
+    def observe(page, page_number, **kwargs):
+        if page_number:
+            assert visited[-1] == page_number - 1
+        loop.call_soon_threadsafe(visited.append, page_number)
+        return analyze(page, page_number=page_number, **kwargs)
+
+    monkeypatch.setattr(balanced, "analyze_page_complexity", observe)
+    await _parse(pdf, tmp_path)
+    assert len(visited) == 6
+
+
+async def test_early_request_cancelled_if_local_extraction_fails(pdf, tmp_path, calls, monkeypatch):
+    import threading
+
+    from src.parsing.strategies import balanced
+
+    started = threading.Event()
+    stopped = threading.Event()
+
+    async def wait(self, path, pages, cache):
+        assert pages == [3, 4]
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    def fail(*args):
+        assert started.wait(5)
+        raise ValueError("digital failure")
+
+    monkeypatch.setattr(BalancedParsingStrategy, "_llamaparse", wait)
+    monkeypatch.setattr(balanced, "_extract_digital", fail)
+    with pytest.raises(ValueError, match="digital failure"):
+        await _parse(pdf, tmp_path)
+    assert stopped.is_set()
+
+
+@pytest.mark.parametrize("cap", [0, 2])
+async def test_late_page_never_resends_initial_pages_or_exceeds_cap(
+    pdf, tmp_path, calls, monkeypatch, cap
+):
+    from src.parsing.strategies import balanced
+
+    monkeypatch.setattr(settings, "PARSE_MAX_PAID_PAGES", cap)
+
+    def short(doc, pages, images):
+        return {i: "short" if i == 0 else "text " * 300 for i in pages}
+
+    monkeypatch.setattr(balanced, "_extract_digital", short)
+    result = await _parse(pdf, tmp_path)
+    assert calls.lp_pages == ([[3, 4]] if cap else [[3, 4], [0]])
+    assert result.metadata["llamaparse_jobs"] == len(calls.lp_pages)
+    assert result.metadata["cost_guard_degraded_pages"] == ([0] if cap else [])
+
+
 async def test_routes_pages_between_pymupdf_and_llamaparse_and_enriches_images(
     pdf, tmp_path, calls
 ):
@@ -184,7 +248,7 @@ async def test_routes_pages_between_pymupdf_and_llamaparse_and_enriches_images(
 async def test_tenant_opt_out_falls_back_to_full_page_vlm(pdf, tmp_path, calls):
     result = await _parse(pdf, tmp_path, ParseOptions(allow_llamaparse=False))
 
-    assert calls.lp_pages == [[]]
+    assert calls.lp_pages == []
     assert result.metadata["llamaparse_enabled"] is False
     assert result.metadata["pages_by_source"]["gemini"] == [3, 4]
     assert sorted(calls.full_page) == ["page_4.png", "page_5.png"]
@@ -229,21 +293,21 @@ class FakeStorage:
         self.fail_reads = False
 
     def install(self, monkeypatch):
-        from src.services.storage_service import StorageService
+        from src.parsing.strategies import balanced
 
         store = self
 
-        def download_bytes(self, key):
+        def download_bytes(key):
             if store.fail_reads:
                 raise RuntimeError("storage down")
             return store.objects.get(key)
 
-        def upload_bytes(self, data, key, content_type=None):
+        def upload_bytes(data, key, content_type=None):
             store.objects[key] = data
             return key
 
-        monkeypatch.setattr(StorageService, "download_bytes", download_bytes)
-        monkeypatch.setattr(StorageService, "upload_bytes", upload_bytes)
+        monkeypatch.setattr(balanced.storage_service, "download_bytes", download_bytes)
+        monkeypatch.setattr(balanced.storage_service, "upload_bytes", upload_bytes)
         return self
 
 
@@ -354,3 +418,43 @@ async def test_vlm_model_option_overrides_the_balanced_model(pdf, tmp_path, call
 
         assert result.metadata["vlm_model"] == model
         assert set(calls.models_seen) == {model}  # full pages and figures
+
+
+async def test_concurrent_documents_share_pdf_owner_but_overlap_io(
+    pdf, tmp_path, calls, monkeypatch
+):
+    import threading
+
+    from src.parsing.strategies import balanced
+
+    owner_threads = set()
+    gate = asyncio.Event()
+    started = 0
+    original = balanced.analyze_page_complexity
+    extract = balanced._extract_digital
+
+    def watch(fn):
+        def run(*args, **kwargs):
+            owner_threads.add(threading.get_ident())
+            return fn(*args, **kwargs)
+
+        return run
+
+    async def remote(self, path, pages, cache_prefix):
+        nonlocal started
+        started += 1
+        if started == 2:
+            gate.set()
+        await asyncio.wait_for(gate.wait(), 30)
+        return LlamaParseResult(pages={i: f"remote {i}" for i in pages}, jobs=1)
+
+    monkeypatch.setattr(balanced, "analyze_page_complexity", watch(original))
+    monkeypatch.setattr(balanced, "_extract_digital", watch(extract))
+    monkeypatch.setattr(BalancedParsingStrategy, "_llamaparse", remote)
+    engine = ParsingEngine()
+    outputs = await asyncio.gather(
+        *(engine.parse(pdf, tmp_path / name) for name in ("first", "second"))
+    )
+    assert len(owner_threads) == 1 and threading.get_ident() not in owner_threads
+    assert outputs[0].markdown == outputs[1].markdown
+    assert outputs[0].metadata["pages_by_source"]["llamaparse"] == [3, 4]

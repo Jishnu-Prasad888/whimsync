@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pymupdf
@@ -38,12 +39,14 @@ from ...services.vlm_prompts import FIGURE_PROMPT_VERSION
 from ...services.vlm_service import vlm_service
 from ...utils.logger import get_logger
 from ..complexity import analyze_page_complexity
+from ..headings import HeadingIndex
 from ..image_enricher import (
     apply_figure_descriptions,
     prepare_markdown_images,
     unwrap_picture_text,
 )
-from ..link_injector import inject_links_inline
+from ..layout_document import LayoutDocument
+from ..pdf_lane import page_links, pdf_call, render_scan
 from ..router import PagePlan, TextEngine, load_reason_policy, plan_page
 from .base import (
     BaseParsingStrategy,
@@ -163,6 +166,22 @@ def _log_page_plans(
         )
 
 
+@asynccontextmanager
+async def _background(operation):
+    task = asyncio.create_task(operation)
+    try:
+        yield task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _expected_length(doc, index):
+    page = doc[index]
+    return len(page.get_text(clip=page.rect + (0, 50, 0, -50)).strip())
+
+
 class BalancedParsingStrategy(BaseParsingStrategy):
     """
     Balanced Tier: routes pages between PyMuPDF4LLM (with batched VLM image
@@ -178,13 +197,20 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         options: ParseOptions | None = None,
     ) -> ParsedDocument:
         options = options or ParseOptions()
-        total_pages = len(doc)
+        total_pages = await pdf_call(len, doc)
         policy = load_reason_policy(settings.PARSE_ROUTE_POLICY)
         vlm_model = resolve_vlm_model(ParseTier.BALANCED, options.vlm_model)
         logger.info(f"[BalancedTier] Planning {total_pages} pages for {pdf_path.name}")
 
         # 1. Classify and plan every page.
-        complexities = [analyze_page_complexity(doc[i], page_number=i) for i in range(total_pages)]
+        headings = await pdf_call(HeadingIndex.read, doc)
+
+        def analyze(index):
+            return analyze_page_complexity(doc[index], page_number=index, headings=headings)
+
+        complexities = []
+        for i in range(total_pages):
+            complexities.append(await pdf_call(analyze, i))
         plans: list[PagePlan] = [plan_page(c, policy) for c in complexities]
 
         # 2. Resolve text lanes.
@@ -233,59 +259,94 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         # 4. Digital lane (scoped to digital_pages) with write_images=True.
         images_dir = work_dir / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
-        digital_text = await asyncio.to_thread(_extract_digital, doc, digital_pages, images_dir)
+        # Snapshot only the allowed paid pages. A short digital result can
+        # add a separate request later without resubmitting the initial pages.
+        initial = list(lp_pages)
 
-        rerouted_pages: set[int] = set()
-        for i in list(digital_pages):
-            if i in degraded_set or complexities[i].text_length < _MIN_TEXT_LENGTH_FOR_RATIO_CHECK:
-                continue
-            page = doc[i]
-            expected = len(page.get_text(clip=page.rect + (0, 50, 0, -50)).strip())
-            if expected < _MIN_TEXT_LENGTH_FOR_RATIO_CHECK:
-                continue
-            got = len(_MD_IMAGE_RE.sub("", unwrap_picture_text(digital_text.get(i, ""))).strip())
-            if got >= _MIN_DIGITAL_TEXT_RATIO * expected:
-                continue
-            target = lp_pages if use_llamaparse else vlm_pages if can_vlm else None
-            if target is None:
-                continue
-            target.append(i)
-            rerouted_pages.add(i)
-            digital_text.pop(i, None)
-            logger.warning(
-                f"[BalancedTier] Page {i + 1} digital output too short ({got} vs {expected} "
-                f"chars) - re-routing to {'LlamaParse' if target is lp_pages else 'VLM'}"
+        async def early():
+            if not initial:
+                return LlamaParseResult()
+            return await self._llamaparse(pdf_path, initial, options.cache_prefix)
+
+        async with _background(early()) as pending:
+            digital_text = await pdf_call(_extract_digital, doc, digital_pages, images_dir)
+            if isinstance(doc, LayoutDocument):
+                await pdf_call(doc.finish_layout_reuse)
+
+            rerouted_pages: set[int] = set()
+            for i in list(digital_pages):
+                if (
+                    i in degraded_set
+                    or complexities[i].text_length < _MIN_TEXT_LENGTH_FOR_RATIO_CHECK
+                ):
+                    continue
+                expected = await pdf_call(_expected_length, doc, i)
+                if expected < _MIN_TEXT_LENGTH_FOR_RATIO_CHECK:
+                    continue
+                got = len(
+                    _MD_IMAGE_RE.sub("", unwrap_picture_text(digital_text.get(i, ""))).strip()
+                )
+                if got >= _MIN_DIGITAL_TEXT_RATIO * expected:
+                    continue
+                target = lp_pages if use_llamaparse else vlm_pages if can_vlm else None
+                if target is None:
+                    continue
+                if (
+                    settings.PARSE_MAX_PAID_PAGES > 0
+                    and len(lp_pages) + len(vlm_pages) >= settings.PARSE_MAX_PAID_PAGES
+                ):
+                    degraded_set.add(i)
+                    degraded_pages.append(i)
+                    continue
+                target.append(i)
+                rerouted_pages.add(i)
+                digital_text.pop(i, None)
+                logger.warning(
+                    f"[BalancedTier] Page {i + 1} digital output too short ({got} vs {expected} "
+                    f"chars) - re-routing to {'LlamaParse' if target is lp_pages else 'VLM'}"
+                )
+
+            # Filter, hash-dedupe, and JPEG-compress images written on remaining digital pages.
+            # Pages with only vector graphics hold charts and diagrams with small text.
+            high_detail_pages = {
+                c.page_number for c in complexities if c.vg_coverage > 0 and c.raster_coverage == 0
+            }
+            prepared = await asyncio.to_thread(
+                prepare_markdown_images,
+                digital_text,
+                images_dir,
+                total_pages,
+                high_detail_pages=high_detail_pages,
+                max_images=settings.PARSE_MAX_IMAGES,
             )
+            if prepared.skipped_ids:
+                logger.warning(
+                    f"[BalancedTier] Cost guard: {len(prepared.skipped_ids)} images of {pdf_path.name} "
+                    f"not described (cap {settings.PARSE_MAX_IMAGES})"
+                )
+            if prepared.filtered:
+                logger.info(f"[BalancedTier] Filtered written images: {dict(prepared.filtered)}")
 
-        # Filter, hash-dedupe, and JPEG-compress images written on remaining digital pages.
-        # Pages with only vector graphics hold charts and diagrams with small text.
-        high_detail_pages = {
-            c.page_number for c in complexities if c.vg_coverage > 0 and c.raster_coverage == 0
-        }
-        prepared = await asyncio.to_thread(
-            prepare_markdown_images,
-            digital_text,
-            images_dir,
-            total_pages,
-            high_detail_pages=high_detail_pages,
-            max_images=settings.PARSE_MAX_IMAGES,
-        )
-        if prepared.skipped_ids:
-            logger.warning(
-                f"[BalancedTier] Cost guard: {len(prepared.skipped_ids)} images of {pdf_path.name} "
-                f"not described (cap {settings.PARSE_MAX_IMAGES})"
+            # 5. LlamaParse, full-page VLM fallback, and batched image descriptions in parallel.
+            scans_dir = work_dir / "scans"
+            scans_dir.mkdir(parents=True, exist_ok=True)
+
+            async def remote():
+                extra = sorted(rerouted_pages) if use_llamaparse else []
+                result = await pending
+                if extra:
+                    late = await self._llamaparse(pdf_path, extra, options.cache_prefix)
+                    result.pages.update(late.pages)
+                    result.failed = sorted(result.failed + late.failed)
+                    result.cached = sorted(result.cached + late.cached)
+                    result.jobs += late.jobs
+                return result
+
+            lp_result, vlm_answers, (figures, figures_cached) = await asyncio.gather(
+                remote(),
+                self._full_page_vlm(doc, sorted(vlm_pages), scans_dir, vlm_model),
+                self._describe_figures(prepared.unique_images, options.cache_prefix, vlm_model),
             )
-        if prepared.filtered:
-            logger.info(f"[BalancedTier] Filtered written images: {dict(prepared.filtered)}")
-
-        # 5. LlamaParse, full-page VLM fallback, and batched image descriptions in parallel.
-        scans_dir = work_dir / "scans"
-        scans_dir.mkdir(parents=True, exist_ok=True)
-        lp_result, vlm_answers, (figures, figures_cached) = await asyncio.gather(
-            self._llamaparse(pdf_path, lp_pages, options.cache_prefix),
-            self._full_page_vlm(doc, sorted(vlm_pages), scans_dir, vlm_model),
-            self._describe_figures(prepared.unique_images, options.cache_prefix, vlm_model),
-        )
         lp_text = {i: _clean_llamaparse(t) for i, t in lp_result.pages.items()}
 
         # 6. Fallbacks: LlamaParse failures and near-empty scanned pages get a
@@ -313,7 +374,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 "their lane - falling back to digital extraction"
             )
             digital_text.update(
-                await asyncio.to_thread(
+                await pdf_call(
                     _extract_digital, doc, fallback_pages, images_dir, write_images=False
                 )
             )
@@ -323,7 +384,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
 
         sources: dict[int, str] = {}
         final_routes: dict[int, str] = {}
-        assembled: list[str] = []
+        page_text: dict[int, str] = {}
         failed_pages: list[int] = []
         for plan in plans:
             i = plan.page_number
@@ -362,8 +423,12 @@ class BalancedParsingStrategy(BaseParsingStrategy):
                 if needs_ocr and not answered and i not in degraded_set:
                     failed_pages.append(i)
                 continue
-            # Link injection as the ABSOLUTE LAST STEP
-            assembled.append(inject_links_inline(doc[i], page_md).strip())
+            page_text[i] = page_md
+
+        changes = headings.normalize(page_text)
+        assembled = [
+            (await pdf_call(page_links, doc, i, md)).strip() for i, md in page_text.items()
+        ]
 
         log_routing_summary(logger, "BalancedTier", complexities, final_routes)
         log_failed_pages(logger, "BalancedTier", failed_pages)
@@ -379,6 +444,7 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         }
         metadata = {
             "strategy": "balanced",
+            "heading_changes": changes,
             "vlm_model": vlm_model,
             "llamaparse_enabled": use_llamaparse,
             "pages_by_source": by_source,
@@ -522,9 +588,8 @@ class BalancedParsingStrategy(BaseParsingStrategy):
         """Fallback: render each page and transcribe it with the VLM (None = call failed)."""
 
         async def _one(i: int) -> tuple[int, str | None]:
-            pix = await asyncio.to_thread(doc[i].get_pixmap, matrix=pymupdf.Matrix(2.5, 2.5))
             scan = scans_dir / f"page_{i + 1}.png"
-            await asyncio.to_thread(pix.save, str(scan))
+            await pdf_call(render_scan, doc, i, scan)
             return i, await vlm_service.process_image(scan, model=model)
 
         results = await asyncio.gather(*(_one(i) for i in pages)) if pages else []

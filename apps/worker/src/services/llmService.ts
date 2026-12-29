@@ -5,7 +5,6 @@ import {
   CognitiveExtractionResultJsonSchema,
   CognitiveExtractionResultSchema,
   type ModelUsage,
-  type PromptVariant,
 } from "@whimsync/core";
 import {
   buildCognitiveExtractionPrompt,
@@ -20,7 +19,6 @@ export interface ExtractionOptions
   model?: string;
   temperature?: number;
   maxOutputTokens?: number;
-  promptVariant?: PromptVariant;
   /** Receives the call's token usage. */
   onUsage?: (usage: ModelUsage) => void;
 }
@@ -41,7 +39,10 @@ export async function executeStructuredExtraction(
     model,
     provider: options.provider,
     reasoning: options.reasoning,
-    system: systemInstructionFor(options.promptVariant, options.sourceContexts),
+    system: systemInstructionFor(
+      options.sourceContexts,
+      candidateClaims.length > 0,
+    ),
     input: promptText,
     schema: CognitiveExtractionResultJsonSchema,
     temperature: options.temperature,

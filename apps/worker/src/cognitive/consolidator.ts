@@ -227,7 +227,6 @@ export async function consolidateUnit(
       model: config.consolidation.model,
       temperature: config.consolidation.temperature,
       maxOutputTokens: config.consolidation.maxOutputTokens,
-      promptVariant: config.consolidation.promptVariant,
       sourceContexts: unit.chunks.flatMap((c) =>
         c.context ? [{ index: c.index, ...c.context }] : [],
       ),

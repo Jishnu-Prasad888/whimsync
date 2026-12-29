@@ -13,9 +13,8 @@ import { z } from "zod";
 export const RETRIEVAL_STRATEGIES = ["hybrid", "hybrid_recent"] as const;
 export type RetrievalStrategy = (typeof RETRIEVAL_STRATEGIES)[number];
 
-/** Step 4d: system-prompt variant. */
-export const PROMPT_VARIANTS = ["default", "strict"] as const;
-export type PromptVariant = (typeof PROMPT_VARIANTS)[number];
+/** Single prompt identity exposed to evaluation tooling. */
+export const PROMPT_VARIANTS = ["contextual"] as const;
 
 export const DREAMING_MODES = ["dynamic", "instant"] as const;
 export type DreamingMode = (typeof DREAMING_MODES)[number];
@@ -71,9 +70,9 @@ export const DreamingConfigSchema = z.object({
     .object({
       ...inference,
       model: z.string().min(1),
+      promptVariant: z.enum(PROMPT_VARIANTS),
       temperature: z.number().min(0).max(2),
       maxOutputTokens: z.union([z.literal(0), z.number().int().min(256)]),
-      promptVariant: z.enum(PROMPT_VARIANTS),
     })
     .refine((c) => c.provider !== "anthropic" || c.maxOutputTokens > 0, {
       message: "Anthropic requires a positive maxOutputTokens",
@@ -124,9 +123,9 @@ export const DEFAULT_DREAMING_CONFIG: DreamingConfig = {
     provider: "gemini",
     reasoning: "default",
     model: "gemini-3.5-flash-lite",
+    promptVariant: "contextual",
     temperature: 0,
     maxOutputTokens: 32768,
-    promptVariant: "strict",
   },
   schedule: {
     flushChunkThreshold: 15,
@@ -221,7 +220,6 @@ export function dreamingOverridesFromEnv(
       model: env.DREAM_CONSOLIDATION_MODEL || env.LLM_MODEL || undefined,
       temperature: num(env.DREAM_CONSOLIDATION_TEMPERATURE),
       maxOutputTokens: num(env.DREAM_CONSOLIDATION_MAX_OUTPUT_TOKENS),
-      promptVariant: env.DREAM_PROMPT_VARIANT as PromptVariant | undefined,
     },
     schedule: {
       flushChunkThreshold: num(env.DREAM_FLUSH_CHUNK_THRESHOLD),

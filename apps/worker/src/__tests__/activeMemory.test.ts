@@ -6,18 +6,18 @@ import {
 import { consolidateUnit } from "../cognitive/consolidator";
 import { systemInstructionFor } from "../prompts/prompts";
 
-test("both extraction prompts and the output contract agree on replacement content", () => {
+test("candidate instructions and the output contract agree on replacement content", () => {
   const schema = JSON.stringify(CognitiveExtractionResultJsonSchema);
   expect(schema).not.toContain("explicitly replaced option");
   expect(schema).toContain("restate all still-valid facts");
-  for (const variant of ["strict", "default"] as const) {
-    const prompt = systemInstructionFor(variant);
-    expect(prompt).toContain(
-      "Keep correction history in the mutation reason only",
-    );
-    expect(prompt).toContain("For a partial retraction use update");
-    expect(prompt).toContain("genuine historical events");
-  }
+  const prompt = systemInstructionFor([], true);
+  expect(prompt).toContain(
+    "Keep correction history in the mutation reason only",
+  );
+  expect(prompt).toContain("For a partial retraction use update");
+  expect(prompt).toContain("genuine historical events");
+  expect(prompt).toContain("If both can remain true, leave the prior active");
+  expect(prompt).toContain("retainedEvidence");
 });
 
 test.skipIf(process.env.RUN_ACTIVE_MEMORY_EVAL !== "1")(
@@ -117,4 +117,45 @@ test.skipIf(process.env.RUN_ACTIVE_MEMORY_EVAL !== "1")(
     }
   },
   240000,
+);
+
+test.skipIf(process.env.RUN_ACTIVE_MEMORY_EVAL !== "1")(
+  "a narrower career interest leaves a compatible education commitment active",
+  async () => {
+    const out = await consolidateUnit(
+      {
+        chunks: [
+          {
+            id: "interest",
+            index: 0,
+            text: "Mira: I am considering specializing in family counseling because I want to help parents.",
+          },
+        ],
+        prevContext: null,
+      },
+      resolveDreamingConfig(),
+      {
+        retrieve: async () => [
+          {
+            id: "00000000-0000-4000-8000-000000000002",
+            kind: "goal",
+            content:
+              "Mira plans to continue her education and explore a career in counseling.",
+            recordedAt: new Date("2025-01-01"),
+            priorEvidence: [
+              "I plan to continue my education and explore a career in counseling.",
+            ],
+          },
+        ],
+      },
+    );
+    expect(out.error).toBeUndefined();
+    expect(out.result?.mutations).toEqual([]);
+    expect(
+      out.result?.claims.some((c) =>
+        /family counseling|parents/i.test(c.content),
+      ),
+    ).toBe(true);
+  },
+  90000,
 );

@@ -79,7 +79,7 @@ test("measures expansion and repeated openings without penalizing empty extracti
   });
 });
 
-test("both prompt variants use the same memory construction rules", () => {
+test("content guidance is scoped, deduplicated and separate from source data", () => {
   const contexts = [
     {
       index: 2,
@@ -87,24 +87,18 @@ test("both prompt variants use the same memory construction rules", () => {
       contentType: "personal_professional" as const,
     },
   ];
-  expect(systemInstructionFor("strict")).toContain(
-    systemInstructionFor("default"),
-  );
-  for (const variant of ["strict", "default"] as const) {
-    const prompt = systemInstructionFor(variant, contexts);
-    expect(prompt).toContain("standalone skills");
-    expect(prompt).toContain("one compact memory per named project");
-    const conversation = systemInstructionFor(variant, [
-      { index: 0, summary: "chat", contentType: "conversation" },
-    ]);
-    expect(conversation).not.toContain("one compact memory per named project");
-    expect(conversation).toContain("independently changing states");
-    expect(prompt).not.toContain(contexts[0].summary);
-    expect(prompt).toEqual(
-      systemInstructionFor(variant, [...contexts, ...contexts]),
-    );
-    expect(systemInstructionFor(variant)).not.toContain("standalone skills");
-  }
+  const prompt = systemInstructionFor(contexts);
+  expect(prompt).toContain("Across all bullets for a named project");
+  expect(prompt).not.toContain(contexts[0].summary);
+  expect(prompt).toBe(systemInstructionFor([...contexts, ...contexts]));
+  const dialogue = systemInstructionFor([
+    { ...contexts[0], contentType: "conversation" },
+  ]);
+  expect(dialogue).toContain("For dialogue");
+  expect(dialogue).not.toContain("Across all bullets for a named project");
+  expect(dialogue).toContain("Resolve them against the applicable source date");
+  expect(dialogue).toContain("Return mutations as []");
+  expect(dialogue).not.toContain("replacementTempId");
 });
 
 test.skipIf(process.env.RUN_MEMORY_EVAL !== "1")(

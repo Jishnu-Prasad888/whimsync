@@ -11,9 +11,19 @@ import {
 
 /** Optional request filters. A row must match all of them. */
 export interface SearchFilters {
-  sourceId?: string;
+  sourceIds?: string[];
   /** Top-level metadata keys and the exact values they must have. */
   metadata?: Record<string, unknown>;
+}
+
+/** Fail closed for an empty list so callers never widen to all sources by mistake. */
+function sourceConditions(
+  column: SQLWrapper,
+  sourceIds: SearchFilters["sourceIds"],
+): SQL[] {
+  if (sourceIds === undefined) return [];
+  if (sourceIds.length === 0) return [sql`false`];
+  return [inArray(column, sourceIds)];
 }
 
 /**
@@ -39,9 +49,7 @@ function metadataConditions(
 
 export function claimFilterConditions(filters: SearchFilters = {}): SQL[] {
   return [
-    ...(filters.sourceId
-      ? [eq(schema.memoryClaims.sourceId, filters.sourceId)]
-      : []),
+    ...sourceConditions(schema.memoryClaims.sourceId, filters.sourceIds),
     ...metadataConditions(schema.memoryClaims.metadata, filters.metadata),
   ];
 }
@@ -56,7 +64,7 @@ export function chunkFilterConditions(
     filters.metadata,
   );
   return [
-    ...(filters.sourceId ? [eq(schema.chunks.sourceId, filters.sourceId)] : []),
+    ...sourceConditions(schema.chunks.sourceId, filters.sourceIds),
     ...(metadata.length > 0
       ? [
           inArray(

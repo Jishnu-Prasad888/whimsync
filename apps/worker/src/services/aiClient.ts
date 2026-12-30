@@ -1,2 +1,2 @@
 // Moved to the shared package. Kept for whimsync-evals and existing imports.
-export * from "@whimsync/retrieval/aiClient";
+export * from "@whimsync/ai/aiClient";

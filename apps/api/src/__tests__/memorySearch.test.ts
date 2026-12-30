@@ -8,8 +8,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import * as embeddingService from "@whimsync/ai/embeddingService";
 import { db, schema } from "@whimsync/db";
-import * as embeddingService from "@whimsync/retrieval/embeddingService";
 import { app } from "../index";
 import { orgService } from "../services/orgService";
 import { userService } from "../services/userService";
@@ -20,6 +20,7 @@ const memberId = `memory-member-user-${crypto.randomUUID()}`;
 const vector = new Array<number>(768).fill(0.1);
 let orgId: string;
 let sourceId: string;
+let secondSourceId: string;
 let otherSourceId: string;
 let embed: Mock<typeof embeddingService.generateTextEmbedding>;
 
@@ -89,6 +90,7 @@ beforeAll(async () => {
   if (!main) throw new Error("No default workspace");
   valid.workspace = main.slug;
   sourceId = await seedSource(main.id, "zebra main");
+  secondSourceId = await seedSource(main.id, "zebra second");
   otherSourceId = await seedSource(other.id, "zebra other");
   embed = spyOn(embeddingService, "generateTextEmbedding");
 });
@@ -113,7 +115,13 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
       data: { degraded: false },
     });
     const { results } = json.data;
-    expect(results.map((r: Json) => r.type).sort()).toEqual(["chunk", "claim"]);
+    expect(results).toHaveLength(4);
+    expect(results.map((r: Json) => r.type).sort()).toEqual([
+      "chunk",
+      "chunk",
+      "claim",
+      "claim",
+    ]);
     for (const result of results) {
       expect(Object.keys(result).sort()).toEqual(
         [
@@ -130,20 +138,18 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
           "type",
         ].sort(),
       );
-      expect(result).toMatchObject({
-        sourceId,
-        sourceTitle: "zebra main",
-        content: "zebra main",
-      });
+      expect([sourceId, secondSourceId]).toContain(result.sourceId);
       expect(result.similarity).toBeCloseTo(1, 4);
     }
   });
 
-  test("applies limit, sourceId and metadata filters", async () => {
+  test("applies limit, sourceIds and metadata filters", async () => {
     const count = async (extra: Record<string, unknown>) =>
       (await search({ ...valid, ...extra })).json.data.results.length;
     expect(await count({ limit: 1 })).toBe(1);
-    expect(await count({ sourceId })).toBe(2);
+    expect(await count({ sourceIds: [sourceId] })).toBe(2);
+    expect(await count({ sourceIds: [sourceId, sourceId] })).toBe(2);
+    expect(await count({ sourceIds: [sourceId, secondSourceId] })).toBe(4);
     expect(await count({ filters: { metadata: { team: "zebra main" } } })).toBe(
       2,
     );
@@ -158,7 +164,12 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
       { ...valid, query: "x".repeat(2001) },
       { ...valid, query: "nul\0" },
       { ...valid, workspace: "Not A Slug" },
-      { ...valid, sourceId: "not-a-uuid" },
+      { ...valid, sourceIds: [] },
+      { ...valid, sourceIds: ["not-a-uuid"] },
+      {
+        ...valid,
+        sourceIds: Array.from({ length: 51 }, () => crypto.randomUUID()),
+      },
       { ...valid, limit: 0 },
       { ...valid, limit: 51 },
       { ...valid, filters: { metdata: {} } },
@@ -193,9 +204,9 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
   test("ignores a workspace in the URL", async () => {
     const { status, json } = await search(valid, {}, "?workspace=other");
     expect(status).toBe(200);
-    expect(json.data.results).toHaveLength(2);
+    expect(json.data.results).toHaveLength(4);
     for (const result of json.data.results) {
-      expect(result.sourceId).toBe(sourceId);
+      expect([sourceId, secondSourceId]).toContain(result.sourceId);
     }
     const missing = await search({ query: "zebra" }, {}, "?workspace=other");
     expect(missing.status).toBe(400);
@@ -203,8 +214,12 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
 
   test("404s for an unknown workspace or a source outside the workspace", async () => {
     expect((await search({ ...valid, workspace: "missing" })).status).toBe(404);
-    for (const id of [crypto.randomUUID(), otherSourceId]) {
-      expect((await search({ ...valid, sourceId: id })).status).toBe(404);
+    for (const ids of [
+      [crypto.randomUUID()],
+      [otherSourceId],
+      [sourceId, otherSourceId],
+    ]) {
+      expect((await search({ ...valid, sourceIds: ids })).status).toBe(404);
     }
   });
 
@@ -222,7 +237,7 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
       const { status, json } = await search(valid);
       expect(status).toBe(200);
       expect(json.data.degraded).toBe(true);
-      expect(json.data.results).toHaveLength(2);
+      expect(json.data.results).toHaveLength(4);
       expect(json.data.results[0].similarity).toBeNull();
 
       const none = await search({ ...valid, query: "?!" });

@@ -26,13 +26,29 @@ type EmbeddingColumn =
   | typeof schema.memoryClaims.embedding
   | typeof schema.chunks.embedding;
 
-/** Cosine distance to the query. Null without a query or stored embedding. */
-function distanceTo(column: EmbeddingColumn, queryEmbedding: number[] | null) {
-  return queryEmbedding
-    ? sql<
-        number | null
-      >`${column} <=> ${JSON.stringify(queryEmbedding)}::vector`
-    : sql<number | null>`NULL::float8`;
+type IdColumn = typeof schema.memoryClaims.id | typeof schema.chunks.id;
+
+/**
+ * Cosine distance to the query for rows missing a precomputed vector distance.
+ * Skips sending the query vector when degraded or when every id already has one.
+ */
+function distanceExpr(
+  column: EmbeddingColumn,
+  idColumn: IdColumn,
+  ids: string[],
+  queryEmbedding: number[] | null,
+  knownDistances?: Map<string, number>,
+) {
+  if (!queryEmbedding) return sql<number | null>`NULL::float8`;
+  const missingIds = ids.filter((id) => !knownDistances?.has(id));
+  if (missingIds.length === 0) return sql<number | null>`NULL::float8`;
+  const distance = sql<
+    number | null
+  >`${column} <=> ${JSON.stringify(queryEmbedding)}::vector`;
+  if (missingIds.length === ids.length) return distance;
+  return sql<
+    number | null
+  >`CASE WHEN ${inArray(idColumn, missingIds)} THEN ${distance} ELSE NULL::float8 END`;
 }
 
 const toSimilarity = (distance: number | null) =>
@@ -43,6 +59,7 @@ export async function loadClaims(params: {
   workspaceId: string;
   ids: string[];
   queryEmbedding: number[] | null;
+  knownDistances?: Map<string, number>;
 }): Promise<LoadedRow[]> {
   if (params.ids.length === 0) return [];
   const c = schema.memoryClaims;
@@ -52,7 +69,13 @@ export async function loadClaims(params: {
       sourceId: c.sourceId,
       sourceTitle: schema.sources.title,
       content: c.content,
-      distance: distanceTo(c.embedding, params.queryEmbedding),
+      distance: distanceExpr(
+        c.embedding,
+        c.id,
+        params.ids,
+        params.queryEmbedding,
+        params.knownDistances,
+      ),
       metadata: c.metadata,
       occurredAt: c.occurredAt,
       createdAt: c.recordedAt,
@@ -65,7 +88,7 @@ export async function loadClaims(params: {
   return rows.map(({ distance, ...row }) => ({
     type: "claim",
     ...row,
-    similarity: toSimilarity(distance),
+    similarity: toSimilarity(params.knownDistances?.get(row.id) ?? distance),
     hasOutdatedFacts: false,
   }));
 }
@@ -106,6 +129,7 @@ export async function loadChunks(params: {
   workspaceId: string;
   ids: string[];
   queryEmbedding: number[] | null;
+  knownDistances?: Map<string, number>;
 }): Promise<LoadedRow[]> {
   if (params.ids.length === 0) return [];
   const c = schema.chunks;
@@ -116,7 +140,13 @@ export async function loadChunks(params: {
         sourceId: c.sourceId,
         sourceTitle: schema.sources.title,
         content: c.rawText,
-        distance: distanceTo(c.embedding, params.queryEmbedding),
+        distance: distanceExpr(
+          c.embedding,
+          c.id,
+          params.ids,
+          params.queryEmbedding,
+          params.knownDistances,
+        ),
         metadata: schema.sources.metadata,
         createdAt: c.createdAt,
       })
@@ -134,7 +164,9 @@ export async function loadChunks(params: {
       {
         type: "chunk" as const,
         ...row,
-        similarity: toSimilarity(distance),
+        similarity: toSimilarity(
+          params.knownDistances?.get(row.id) ?? distance,
+        ),
         occurredAt: null,
         hasOutdatedFacts: state?.outdated ?? false,
       },

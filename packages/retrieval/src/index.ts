@@ -1,7 +1,5 @@
-export * from "./aiClient";
 export * from "./chunkSearch";
 export * from "./claimSearch";
-export * from "./embeddingService";
 export type { SearchFilters } from "./filters";
 export * from "./ranking";
 export type { SearchResult } from "./results";

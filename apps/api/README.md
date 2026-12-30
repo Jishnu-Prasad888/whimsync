@@ -55,7 +55,7 @@ All authenticated endpoints require an authenticated identity and an explicit or
 - `POST /v1/memories/search`: Hybrid (vector and keyword) search over a workspace's memory claims and chunks. Needs read access.
   - Body: `{ "query": string, "workspace": string, "sourceId"?: uuid, "limit"?: number, "filters"?: { "metadata"?: object } }`
   - `query` is at most 2,000 characters. `limit` is 1-50, default 10.
-  - `workspace` is required here: search never falls back to the default workspace.
+  - `workspace` is required here: search never falls back to the default workspace. A `workspace` in the URL is ignored.
   - `filters.metadata` matches top-level keys exactly, and all of them must match. Chunks are matched on their source's metadata.
   - Returns `200` with `{ results, degraded }`, best result first. Each result has `type` (`"claim" | "chunk"`), `id`, `sourceId`, `sourceTitle`, `content`, `score`, `similarity`, `metadata`, `occurredAt`, `createdAt` and `hasOutdatedFacts`.
   - `score` only gives the order. `similarity` is 0-1, or `null` when there was no embedding to compare.

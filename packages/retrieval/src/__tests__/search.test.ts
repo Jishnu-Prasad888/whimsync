@@ -242,9 +242,31 @@ describe("searchMemories", () => {
       expect(degraded).toBe(true);
       expect(results.map((r) => r.id)).toEqual([claim]);
       expect(results[0].similarity).toBeNull();
-      expect(ws.search({ query: "?!" }, embedFails)).rejects.toThrow(
+      await expect(ws.search({ query: "?!" }, embedFails)).rejects.toThrow(
         SearchUnavailableError,
       );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("puts the claim first when a claim and a chunk tie without similarity", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ws = await seedWorkspace();
+      // Ids that would sort every chunk first
+      const id = (prefix: string) => prefix + crypto.randomUUID().slice(1);
+      for (const content of ["zebra", "zebra and many other longer words"]) {
+        await ws.addClaim(content, null, { id: id("f") });
+        await ws.addChunk(content, null, { id: id("0") });
+      }
+      const { results } = await ws.search({}, embedFails);
+      expect(results.map((r) => r.type)).toEqual([
+        "claim",
+        "chunk",
+        "claim",
+        "chunk",
+      ]);
     } finally {
       log.mockRestore();
     }

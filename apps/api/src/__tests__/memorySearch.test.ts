@@ -29,8 +29,9 @@ type Json = any;
 async function search(
   body: Record<string, unknown>,
   headers: Record<string, string> = {},
+  urlQuery = "",
 ) {
-  const res = await app.request("/v1/memories/search", {
+  const res = await app.request(`/v1/memories/search${urlQuery}`, {
     method: "POST",
     headers: {
       "x-test-clerk-user-id": ownerId,
@@ -179,6 +180,25 @@ describe("Memory search (`POST /v1/memories/search`)", () => {
     expect(anonymous.status).toBe(401);
     const member = { "x-test-clerk-user-id": memberId };
     expect((await search(valid, member)).status).toBe(403);
+  });
+
+  test("validates the body before checking workspace access", async () => {
+    // This member cannot read the default workspace
+    const member = { "x-test-clerk-user-id": memberId };
+    expect((await search({ query: "zebra" }, member)).status).toBe(400);
+    const text = { ...member, "Content-Type": "text/plain" };
+    expect((await search(valid, text)).status).toBe(415);
+  });
+
+  test("ignores a workspace in the URL", async () => {
+    const { status, json } = await search(valid, {}, "?workspace=other");
+    expect(status).toBe(200);
+    expect(json.data.results).toHaveLength(2);
+    for (const result of json.data.results) {
+      expect(result.sourceId).toBe(sourceId);
+    }
+    const missing = await search({ query: "zebra" }, {}, "?workspace=other");
+    expect(missing.status).toBe(400);
   });
 
   test("404s for an unknown workspace or a source outside the workspace", async () => {

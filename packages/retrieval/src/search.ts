@@ -29,7 +29,8 @@ export interface SearchParams {
   filters?: SearchFilters;
   /**
    * Drops rows less similar than this, keyword matches included. Unset until
-   * whimsync-evals gives a value. Ignored when degraded.
+   * whimsync-evals gives a value. Rows without a similarity are kept: all of
+   * them when degraded, otherwise keyword matches that have no embedding yet.
    */
   minSimilarity?: number;
 }
@@ -76,7 +77,11 @@ export function fuseCandidates(
   );
 }
 
-/** Loads scored rows, best first. Equal scores are ordered by similarity. */
+/**
+ * Loads scored rows, best first. Equal scores are ordered by similarity, then
+ * claims before chunks. When degraded there is no similarity, and the claim and
+ * chunk at the same BM25 rank always tie.
+ */
 export async function loadRanked(
   scores: Map<string, number>,
   params: Omit<SearchParams, "query" | "filters"> & {
@@ -110,6 +115,7 @@ export async function loadRanked(
       (a, b) =>
         b.score - a.score ||
         (b.similarity ?? 0) - (a.similarity ?? 0) ||
+        Number(a.type === "chunk") - Number(b.type === "chunk") ||
         // Keeps the order stable between identical requests
         a.id.localeCompare(b.id),
     )

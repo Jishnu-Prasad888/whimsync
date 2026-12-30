@@ -9,7 +9,7 @@ Hybrid search over memory claims and chunks, and the embedding client. Used by `
 1. **Prepare:** `searchQueryText()` turns the query into BM25 terms, and one embedding is requested (5 s timeout).
 2. **Search:** four searches run in parallel, vector (HNSW) and BM25 (ParadeDB) over both claims and chunks, 50 rows each.
 3. **Fuse:** the two vector lists are joined by cosine distance, then reciprocal rank fusion (k = 60) combines three lists: vector, claim BM25 and chunk BM25.
-4. **Load:** rows are loaded and rechecked, outdated chunks are dropped, equal scores are ordered by similarity, and the list is cut to `limit`.
+4. **Load:** rows are loaded and rechecked, outdated chunks are dropped, equal scores are ordered by similarity and then claims before chunks, and the list is cut to `limit`.
 
 If the embedding fails, only BM25 runs and the response has `degraded: true`. With no keywords either, it throws `SearchUnavailableError`.
 

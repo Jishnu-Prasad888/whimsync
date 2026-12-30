@@ -40,8 +40,9 @@ router.post(
 router.post(
   "/search",
   bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
-  workspaceAuthGuard("read"),
+  // Validated first: without a `workspace` the guard would check the default one
   validate("json", SearchSchema),
+  workspaceAuthGuard("read", { bodyOnly: true }),
   (c) => memoryController.search(c),
 );
 

@@ -14,6 +14,7 @@
         "@clerk/backend": "^3.11.7",
         "@clerk/hono": "^0.1.53",
         "@hono/zod-validator": "^0.9.0",
+        "@whimsync/ai": "workspace:*",
         "@whimsync/core": "workspace:*",
         "@whimsync/db": "workspace:*",
         "@whimsync/retrieval": "workspace:*",
@@ -53,6 +54,7 @@
       "dependencies": {
         "@google/genai": "^2.13.0",
         "@types/uuid": "^11.0.0",
+        "@whimsync/ai": "workspace:*",
         "@whimsync/core": "workspace:*",
         "@whimsync/db": "workspace:*",
         "@whimsync/retrieval": "workspace:*",
@@ -61,6 +63,17 @@
         "drizzle-orm": "^0.45.2",
         "ioredis": "^5.5.0",
         "uuid": "^14.0.2",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.4",
+        "typescript": "^5",
+      },
+    },
+    "packages/ai": {
+      "name": "@whimsync/ai",
+      "version": "0.1.0",
+      "dependencies": {
+        "@google/genai": "^2.13.0",
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
@@ -97,7 +110,6 @@
       "name": "@whimsync/retrieval",
       "version": "0.1.0",
       "dependencies": {
-        "@google/genai": "^2.13.0",
         "@whimsync/core": "workspace:*",
         "@whimsync/db": "workspace:*",
       },
@@ -372,6 +384,8 @@
     "@types/retry": ["@types/retry@0.12.0", "", {}, "sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA=="],
 
     "@types/uuid": ["@types/uuid@11.0.0", "", { "dependencies": { "uuid": "*" } }, "sha512-HVyk8nj2m+jcFRNazzqyVKiZezyhDKrGUA3jlEcg/nZ6Ms+qHwocba1Y/AaVaznJTAM9xpdFSh+ptbNrhOGvZA=="],
+
+    "@whimsync/ai": ["@whimsync/ai@workspace:packages/ai"],
 
     "@whimsync/core": ["@whimsync/core@workspace:packages/core"],
 

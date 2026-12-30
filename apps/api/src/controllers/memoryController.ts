@@ -92,7 +92,7 @@ export class MemoryController {
       workspaceId,
       query: body.query,
       limit: body.limit,
-      filters: { sourceId: body.sourceId, metadata: body.filters?.metadata },
+      filters: { sourceIds: body.sourceIds, metadata: body.filters?.metadata },
     });
 
     return successResponse(c, "Search completed", data);

@@ -206,7 +206,11 @@ describe("searchMemories", () => {
     const first = [claim, chunk].sort();
     const second = [otherClaim, otherChunk].sort();
 
-    expect(await ids({ sourceId: ws.sourceId })).toEqual(first);
+    expect(await ids({ sourceIds: [ws.sourceId] })).toEqual(first);
+    expect(await ids({ sourceIds: [ws.sourceId, otherSource] })).toEqual(
+      [...first, ...second].sort(),
+    );
+    expect(await ids({ sourceIds: [] })).toEqual([]);
     expect(await ids({ metadata: { team: "a" } })).toEqual(
       [...first, ...second].sort(),
     );
@@ -216,7 +220,7 @@ describe("searchMemories", () => {
     expect(await ids({ metadata: { extra: { b: 2, a: 1 } } })).toEqual(second);
     expect(await ids({ metadata: { team: "a", missing: 1 } })).toEqual([]);
     expect(
-      await ids({ sourceId: ws.sourceId, metadata: { tags: ["x", "y"] } }),
+      await ids({ sourceIds: [ws.sourceId], metadata: { tags: ["x", "y"] } }),
     ).toEqual([]);
     expect(await ids({ metadata: {} })).toEqual([...first, ...second].sort());
   });
@@ -326,6 +330,47 @@ describe("outdated facts in chunks", () => {
     await ws.addChunk("third", 0.7);
     const { results } = await ws.search({ limit: 1 });
     expect(results.map((r) => r.id)).toEqual([next]);
+  });
+
+  test("reuses precomputed distances and still computes missing ones", async () => {
+    const ws = await seedWorkspace();
+    const fromVector = await ws.addClaim("alpha", 0.2);
+    const fromBm25 = await ws.addClaim("zebra", 0.8);
+    const scores = new Map([
+      [`claim:${fromVector}`, 1 / 61],
+      [`claim:${fromBm25}`, 1 / 61],
+    ]);
+    const results = await loadRanked(scores, {
+      workspaceId: ws.workspaceId,
+      limit: 10,
+      queryEmbedding: QUERY,
+      knownDistances: new Map([[`claim:${fromVector}`, 0.05]]),
+    });
+    expect(results.map((r) => r.id)).toEqual([fromVector, fromBm25]);
+    expect(results[0].similarity).toBeCloseTo(0.95, 4);
+    expect(results[1].similarity).toBeCloseTo(0.8, 4);
+  });
+
+  test("fills a limit across tied score groups without splitting a tie group", async () => {
+    const ws = await seedWorkspace();
+    const lowSim = await ws.addClaim("zebra low", 0.2);
+    const highSim = await ws.addClaim("zebra high", 0.9);
+    const outdated = await ws.addChunk("outdated", 0.95);
+    await ws.cite(
+      await ws.addClaim("old", null, { status: "superseded" }),
+      outdated,
+    );
+    const scores = new Map([
+      [`chunk:${outdated}`, 1 / 61],
+      [`claim:${lowSim}`, 1 / 62],
+      [`claim:${highSim}`, 1 / 62],
+    ]);
+    const results = await loadRanked(scores, {
+      workspaceId: ws.workspaceId,
+      limit: 1,
+      queryEmbedding: QUERY,
+    });
+    expect(results.map((r) => r.id)).toEqual([highSim]);
   });
 
   test("drops a claim superseded between search and load", async () => {

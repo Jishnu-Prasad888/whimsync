@@ -8,6 +8,7 @@
   "dependencies": {
     "@google/genai": "^2.13.0",
     "@types/uuid": "^11.0.0",
+    "@whimsync/ai": "workspace:*",
     "@whimsync/core": "workspace:*",
     "@whimsync/db": "workspace:*",
     "@whimsync/retrieval": "workspace:*",

@@ -21,7 +21,9 @@ async function executeEmbedContent(texts: string[], abortSignal?: AbortSignal) {
 
 /** Fails when the embedding client is not configured, for checks at startup. */
 export function assertEmbeddingConfig(): void {
-  getAiClient();
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY environment variable is missing.");
+  }
   if (!process.env.EMBEDDING_MODEL) {
     throw new Error("EMBEDDING_MODEL environment variable is missing.");
   }

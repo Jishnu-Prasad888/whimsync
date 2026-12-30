@@ -26,7 +26,8 @@ Whimsync is organized as a layered polyglot monorepo. Each component contains it
 | [`apps/worker`](apps/worker/README.md) | Bun, BullMQ | AST chunker, Gemini extraction, and mutation engine |
 | [`packages/db`](packages/db/README.md) | Drizzle, PostgreSQL | Database schema, pgvector HNSW index, and migrations |
 | [`packages/core`](packages/core/README.md) | TypeScript | Shared queue contracts, cognitive schemas, and S3 client |
-| [`packages/retrieval`](packages/retrieval/README.md) | TypeScript | Hybrid search over claims and chunks, and the embedding client |
+| [`packages/retrieval`](packages/retrieval/README.md) | TypeScript | Hybrid search over claims and chunks |
+| [`packages/ai`](packages/ai/README.md) | TypeScript | Shared Gemini client and text embedding helpers |
 | [`docs/architecture.md`](docs/architecture.md) | Markdown | Master architectural specification and data contracts |
 
 ---

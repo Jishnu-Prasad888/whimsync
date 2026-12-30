@@ -53,15 +53,16 @@ All authenticated endpoints require an authenticated identity and an explicit or
 
 ### Search (`/v1/memories/search`)
 - `POST /v1/memories/search`: Hybrid (vector and keyword) search over a workspace's memory claims and chunks. Needs read access.
-  - Body: `{ "query": string, "workspace": string, "sourceId"?: uuid, "limit"?: number, "filters"?: { "metadata"?: object } }`
+  - Body: `{ "query": string, "workspace": string, "sourceIds"?: uuid[], "limit"?: number, "filters"?: { "metadata"?: object } }`
   - `query` is at most 2,000 characters. `limit` is 1-50, default 10.
+  - `sourceIds` is optional, 1-50 UUIDs (duplicates are removed). Omit it to search all sources in the workspace.
   - `workspace` is required here: search never falls back to the default workspace. A `workspace` in the URL is ignored.
   - `filters.metadata` matches top-level keys exactly, and all of them must match. Chunks are matched on their source's metadata.
   - Returns `200` with `{ results, degraded }`, best result first. Each result has `type` (`"claim" | "chunk"`), `id`, `sourceId`, `sourceTitle`, `content`, `score`, `similarity`, `metadata`, `occurredAt`, `createdAt` and `hasOutdatedFacts`.
   - `score` only gives the order. `similarity` is 0-1, or `null` when there was no embedding to compare.
   - `hasOutdatedFacts: true` marks a chunk where some of the claims taken from it have since been replaced, retracted or expired. A chunk whose claims are all outdated is not returned. Another chunk repeating an outdated fact can still appear.
   - If the query cannot be embedded, only keywords are searched and `degraded` is `true`. If it has no keywords either, the response is `503 SERVICE_UNAVAILABLE`.
-  - Returns `404 NOT_FOUND` for an unknown workspace, or a `sourceId` that is not in it.
+  - Returns `404 NOT_FOUND` for an unknown workspace, or when any id in `sourceIds` is not in it.
 
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.

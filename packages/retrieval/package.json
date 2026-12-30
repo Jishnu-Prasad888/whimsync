@@ -1,0 +1,25 @@
+{
+  "name": "@whimsync/retrieval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./aiClient": "./src/aiClient.ts",
+    "./embeddingService": "./src/embeddingService.ts",
+    "./ranking": "./src/ranking.ts"
+  },
+  "scripts": {
+    "test": "bun --env-file=../../.env.test test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.13.0",
+    "@whimsync/core": "workspace:*",
+    "@whimsync/db": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "typescript": "^5"
+  }
+}

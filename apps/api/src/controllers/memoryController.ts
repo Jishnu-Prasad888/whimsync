@@ -1,7 +1,9 @@
 import { successResponse } from "../lib/apiResponse";
 import { UnauthorizedError } from "../lib/errors";
 import type { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import type { SearchSchema } from "../schemas/search";
 import { memoryIngestService } from "../services/memoryIngestService";
+import { memorySearchService } from "../services/memorySearchService";
 import type { AppVariables, ValidatedContext } from "../types";
 
 /** Reads the identity, org and workspace attached by the guard chain. */
@@ -79,6 +81,21 @@ export class MemoryController {
     });
 
     return successResponse(c, "Files uploaded", { results }, 202);
+  }
+
+  /** Hybrid search over claims and chunks (`POST /v1/memories/search`). */
+  async search(c: ValidatedContext<"json", typeof SearchSchema>) {
+    const { workspaceId } = requireScope(c);
+    const body = c.req.valid("json");
+
+    const data = await memorySearchService.search({
+      workspaceId,
+      query: body.query,
+      limit: body.limit,
+      filters: { sourceId: body.sourceId, metadata: body.filters?.metadata },
+    });
+
+    return successResponse(c, "Search completed", data);
   }
 }
 

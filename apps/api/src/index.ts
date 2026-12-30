@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
+import "./config/embedding";
 import { MAX_UPLOAD_BODY_BYTES } from "./config/constants";
 import { allowedOrigins } from "./config/cors";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";

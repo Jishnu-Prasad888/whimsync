@@ -91,14 +91,17 @@ export const orgGuard = () =>
  * Reads the raw `workspace` value from the query/path parameter or the
  * `workspace` field of a JSON or multipart body (undefined when absent). Hono
  * caches parsed bodies, so the validator downstream reads the same body
- * without re-consuming it.
+ * without re-consuming it. With `bodyOnly` the URL is ignored.
  */
 async function readWorkspaceField(
   c: Context<{ Variables: AppVariables }>,
+  bodyOnly: boolean,
 ): Promise<unknown> {
-  const fromUrl = c.req.query("workspace") ?? c.req.param("workspace");
-  if (fromUrl !== undefined) {
-    return fromUrl;
+  if (!bodyOnly) {
+    const fromUrl = c.req.query("workspace") ?? c.req.param("workspace");
+    if (fromUrl !== undefined) {
+      return fromUrl;
+    }
   }
 
   if (c.req.method !== "POST" && c.req.method !== "PUT") {
@@ -127,8 +130,14 @@ async function readWorkspaceField(
  * 2. Checks the caller's access level. Org owners and admins bypass explicit
  *    grants; members need a workspace role (`viewer` reads, `editor`/`admin` write).
  * 3. Attaches `c.set("workspace")`.
+ *
+ * `bodyOnly` is for routes whose schema requires `workspace` in the body: a
+ * `?workspace=` cannot then select another workspace than the validated one.
  */
-export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
+export const workspaceAuthGuard = (
+  requiredPermission: "read" | "write",
+  { bodyOnly = false }: { bodyOnly?: boolean } = {},
+) =>
   createMiddleware<{ Variables: AppVariables }>(async (c, next) => {
     const orgId = c.get("orgId");
     const user = c.get("user");
@@ -141,7 +150,7 @@ export const workspaceAuthGuard = (requiredPermission: "read" | "write") =>
     // Validated here, before any lookup, so a malformed slug is a 400 rather
     // than a 404 and an empty one never falls back to the default workspace
     const { workspace: slug } = WorkspaceSelectorSchema.parse({
-      workspace: await readWorkspaceField(c),
+      workspace: await readWorkspaceField(c, bodyOnly),
     });
     const workspace = await orgService.resolveWorkspace(orgId, slug);
     if (!workspace) {

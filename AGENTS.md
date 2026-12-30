@@ -12,9 +12,10 @@
 bun run setup             # Installs Bun packages & syncs Python uv virtualenv
 
 # Testing
-bun run test:all          # Runs all test suites (API, Worker, Extractor)
+bun run test:all          # Runs all test suites (API, Worker, Retrieval, Extractor)
 bun run test:api          # Runs Hono API tests
 bun run test:worker       # Runs BullMQ Worker tests
+bun run test:retrieval    # Runs hybrid search tests
 bun run test:extractor    # Runs Python Extractor tests (pytest)
 
 # Linting & Type Checking
@@ -56,7 +57,7 @@ AI agents must **NEVER** directly modify, overwrite, or delete the following fil
 
 ## 5. Technology Stack & Language Boundaries
 - **Polyglot Monorepo Structure:**
-  - **TypeScript on Bun:** For HTTP API ([`apps/api`](apps/api/AGENTS.md)), background workers ([`apps/worker`](apps/worker/AGENTS.md)), database schemas ([`packages/db`](packages/db/AGENTS.md)), and shared contracts ([`packages/core`](packages/core/AGENTS.md)).
+  - **TypeScript on Bun:** For HTTP API ([`apps/api`](apps/api/AGENTS.md)), background workers ([`apps/worker`](apps/worker/AGENTS.md)), database schemas ([`packages/db`](packages/db/AGENTS.md)), shared contracts ([`packages/core`](packages/core/AGENTS.md)), and hybrid search ([`packages/retrieval`](packages/retrieval/AGENTS.md)).
   - **Python 3.12 with `uv`:** Exclusively for binary document layout parsing and LibreOffice conversion in [`apps/extractor`](apps/extractor/AGENTS.md).
 - **Primary Database:** **PostgreSQL + `pgvector`** for relational facts, evidence citations, entity relationships, and vector embeddings (HNSW 768-dim index). Never introduce SQLite per-space files, Qdrant, Neo4j, or Mongo.
 - **Queue Engine:** **Redis + BullMQ** for asynchronous job queues (`document-parsing`, `chunking`, `consolidation`). Redis is purely transient queue plumbing and must never store persistent memory data.
@@ -80,6 +81,7 @@ For directory-specific coding rules, conventions, and patterns, consult the loca
 - **Background Worker Rules:** [`apps/worker/AGENTS.md`](apps/worker/AGENTS.md)
 - **Database Schema Rules:** [`packages/db/AGENTS.md`](packages/db/AGENTS.md)
 - **Shared Core Contracts:** [`packages/core/AGENTS.md`](packages/core/AGENTS.md)
+- **Retrieval & Embeddings:** [`packages/retrieval/AGENTS.md`](packages/retrieval/AGENTS.md)
 - **Web Frontend Rules:** [`apps/web/AGENTS.md`](apps/web/AGENTS.md)
 
 ---

@@ -11,19 +11,17 @@ import {
   db,
   desc,
   eq,
-  gt,
   inArray,
   isNotNull,
-  isNull,
-  or,
   schema,
-  sql,
 } from "@whimsync/db";
 import {
-  bm25QueryText,
+  bm25CandidateIds,
   reciprocalRankFusion,
+  retrievableClaims,
   retrievalSignals,
-} from "../cognitive/retrieval";
+  vectorCandidateIds,
+} from "@whimsync/retrieval";
 import { generateTextEmbeddingsBatch } from "./embeddingService";
 
 /** Parses an LLM-provided ISO date; anything unparseable becomes null. */
@@ -33,81 +31,12 @@ export function parseOccurredAt(value: string | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/**
- * Retrievable claims of the workspace: active and not past `forget_after`.
- * `status = 'active'` also matches the partial HNSW and BM25 indexes.
- */
-function retrievable(workspaceId: string) {
-  return and(
-    eq(schema.memoryClaims.workspaceId, workspaceId),
-    eq(schema.memoryClaims.status, "active"),
-    or(
-      isNull(schema.memoryClaims.forgetAfter),
-      gt(schema.memoryClaims.forgetAfter, sql`now()`),
-    ),
-  );
-}
-
 const candidateColumns = {
   id: schema.memoryClaims.id,
   content: schema.memoryClaims.content,
   kind: schema.memoryClaims.kind,
   recordedAt: schema.memoryClaims.recordedAt,
 };
-
-/**
- * Nearest active claims by cosine distance. Repeats the partial HNSW
- * predicate and orders by the bare `<=>` expression so the index serves it,
- * with `hnsw.iterative_scan = 'relaxed_order'` so workspace post-filtering
- * keeps scanning past rows belonging to other tenants.
- */
-export async function vectorCandidateIds(params: {
-  workspaceId: string;
-  queryEmbedding: number[];
-  limit: number;
-}): Promise<string[]> {
-  const query = JSON.stringify(params.queryEmbedding);
-  const rows = await db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT NULL::vector`);
-    await tx.execute(sql`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
-    return tx
-      .select({ id: schema.memoryClaims.id })
-      .from(schema.memoryClaims)
-      .where(
-        and(
-          retrievable(params.workspaceId),
-          isNotNull(schema.memoryClaims.embedding),
-        ),
-      )
-      .orderBy(sql`${schema.memoryClaims.embedding} <=> ${query}::vector`)
-      .limit(params.limit);
-  });
-  return rows.map((r) => r.id);
-}
-
-/** Active claims ranked by ParadeDB BM25 (`|||`) over `content`. */
-export async function bm25CandidateIds(params: {
-  workspaceId: string;
-  queryText: string;
-  /** Pre-balanced BM25 term string (skips first-N truncation). */
-  bm25Query?: string;
-  limit: number;
-}): Promise<string[]> {
-  const query = params.bm25Query ?? bm25QueryText(params.queryText);
-  if (!query) return [];
-  const rows = await db
-    .select({ id: schema.memoryClaims.id })
-    .from(schema.memoryClaims)
-    .where(
-      and(
-        retrievable(params.workspaceId),
-        sql`${schema.memoryClaims.content} ||| ${query}`,
-      ),
-    )
-    .orderBy(sql`pdb.score(${schema.memoryClaims.id}) DESC`)
-    .limit(params.limit);
-  return rows.map((r) => r.id);
-}
 
 /** The source's most recent active claims (same-thread earlier decisions). */
 export async function recentSourceCandidateIds(params: {
@@ -120,7 +49,7 @@ export async function recentSourceCandidateIds(params: {
     .from(schema.memoryClaims)
     .where(
       and(
-        retrievable(params.workspaceId),
+        retrievableClaims(params.workspaceId),
         eq(schema.memoryClaims.sourceId, params.sourceId),
       ),
     )
@@ -189,7 +118,7 @@ export async function fetchCandidateClaims(params: {
     .from(schema.memoryClaims)
     .where(
       and(
-        retrievable(params.workspaceId),
+        retrievableClaims(params.workspaceId),
         inArray(schema.memoryClaims.id, ids),
       ),
     );

@@ -384,6 +384,13 @@ export async function runConsolidation(
   await settleDreaming(db, ingestionIds);
 
   if (firstError) {
+    const [remains] = await db
+      .select({ id: schema.sources.id })
+      .from(schema.sources)
+      .where(scope)
+      .limit(1);
+    // Deleted during the run, which rolled its writes back: nothing to retry
+    if (!remains) return summary;
     throw new DreamRunError(
       `${summary.failedUnits || "all"} unit(s) failed for source ${data.sourceId}: ${firstError}`,
     );

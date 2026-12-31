@@ -34,4 +34,12 @@ router.get(
   (c) => sourceController.getById(c),
 );
 
+router.delete(
+  "/:id",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("write"),
+  (c) => sourceController.delete(c),
+);
+
 export const sourceRoutes = router;

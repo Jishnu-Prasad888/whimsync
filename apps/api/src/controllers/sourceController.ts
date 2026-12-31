@@ -18,6 +18,13 @@ export class SourceController {
     const data = await sourceService.getById(requireScope(c), id);
     return successResponse(c, "Source retrieved", data);
   }
+
+  /** Deletes a source and all it holds (`DELETE /v1/sources/:id`). */
+  async delete(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    await sourceService.delete(requireScope(c), id);
+    return successResponse(c, "Source deleted", { id });
+  }
 }
 
 export const sourceController = new SourceController();

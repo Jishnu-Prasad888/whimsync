@@ -65,7 +65,7 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - Returns `404 NOT_FOUND` for an unknown workspace, or when any id in `sourceIds` is not in it.
 
 ### Reading memories, sources and ingestions
-All of these need read access and `?workspace=<slug>`. As with search, there is no fallback to the default workspace. An id from another workspace is a `404 NOT_FOUND`.
+Unless noted, these need read access. All need `?workspace=<slug>`. As with search, there is no fallback to the default workspace. An id from another workspace is a `404 NOT_FOUND`.
 
 - `GET /v1/memories/:id`: Returns one memory: `id`, `sourceId`, `sourceTitle`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt` and `updatedAt`.
   - Replaced (`superseded`), `retracted` and `expired` memories can still be opened. An active memory past its `forgetAfter` is reported as `expired`. A memory still under review is a `404`.
@@ -78,6 +78,10 @@ All of these need read access and `?workspace=<slug>`. As with search, there is 
   - `summary` is written while memories are extracted, so it is `null` before that and for `only_rag` sources.
 - `GET /v1/sources`: Lists sources, last updated first, as `{ sources, nextCursor }`. Items leave out `summary`.
   - Filters: `customId`, `taskType` and `metadata`.
+- `DELETE /v1/sources/:id`: Deletes a source with its ingestions, chunks, memories, quotes and files. Needs write access and returns `{ id }`. It cannot be undone.
+  - Files that another ingestion still uses are kept. Entities with no relationships left are deleted too.
+  - Memories of other sources stay. One that this source had replaced is not restored, and one that quoted it loses those quotes.
+  - Running jobs for the source stop. An upload to it at the same moment can get a `409 CONFLICT`.
 - `GET /v1/ingestions/:id`: Shows whether an ingestion has finished or failed.
   - `status` says when the content is searchable: `completed` or `failed` is final. `dreamingStatus` says when its memories are ready: `completed`, `skipped` or `failed`. It does not advance if `status` is `failed`.
   - `error` is `null`, or `{ stage: "indexing" | "dreaming", message }`. The underlying error is only in the server logs and the database.

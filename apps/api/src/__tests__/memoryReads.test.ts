@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { db, eq, schema, sql } from "@whimsync/db";
+import { db, eq, inArray, schema, sql } from "@whimsync/db";
 import { app } from "../index";
 import { orgService } from "../services/orgService";
 import { userService } from "../services/userService";
@@ -521,6 +521,141 @@ describe("GET /v1/sources", () => {
     const rag = await get("/sources", { ...query, taskType: "only_rag" });
     expect(rag.json.data.sources.map((s: Json) => s.id)).toEqual([ids[0]]);
     expect((await get("/sources", { customid: "x" })).status).toBe(400);
+  });
+});
+
+describe("DELETE /v1/sources/:id", () => {
+  const remove = async (
+    id: string,
+    { workspace = slug, userId = ownerId } = {},
+  ) => {
+    const query = workspace ? `?workspace=${workspace}` : "";
+    const res = await app.request(`/v1/sources/${id}${query}`, {
+      method: "DELETE",
+      headers: { "x-test-clerk-user-id": userId, "x-org-id": scope.orgId },
+    });
+    return { status: res.status, json: (await res.json()) as Json };
+  };
+
+  test("needs write access and the right workspace", async () => {
+    const source = await addSource({}, otherScope);
+    // This member is a viewer of the other workspace
+    const denied = await remove(source.id, {
+      workspace: "other",
+      userId: memberId,
+    });
+    expect(denied.status).toBe(403);
+    expect((await remove(source.id)).status).toBe(404);
+    expect((await remove(source.id, { workspace: "" })).status).toBe(400);
+    expect((await remove("nope")).status).toBe(400);
+    const kept = await get(`/sources/${source.id}`, { workspace: "other" });
+    expect(kept.status).toBe(200);
+  });
+
+  test("removes everything in the source, and a second delete is a 404", async () => {
+    const source = await addSource();
+    const claim = await addClaim(source.id);
+    const chunk = await addChunk(source.id, 0, "Ada");
+    const ingestion = await addIngestion(source.id, { status: "indexing" });
+    await db
+      .insert(schema.evidence)
+      .values({ claimId: claim.id, chunkId: chunk.id, excerpt: "Ada" });
+
+    const { status, json } = await remove(source.id);
+    expect(status).toBe(200);
+    expect(json.data).toEqual({ id: source.id });
+    for (const path of [
+      `/sources/${source.id}`,
+      `/memories/${claim.id}`,
+      `/ingestions/${ingestion.id}`,
+    ]) {
+      expect((await get(path)).status).toBe(404);
+    }
+    const chunks = await db
+      .select()
+      .from(schema.chunks)
+      .where(eq(schema.chunks.sourceId, source.id));
+    expect(chunks).toEqual([]);
+    expect((await remove(source.id)).status).toBe(404);
+  });
+
+  test("keeps memories of other sources, without restoring replaced ones", async () => {
+    const kept = await addSource();
+    const doomed = await addSource();
+    const replaced = await addClaim(kept.id, { status: "superseded" });
+    const replacement = await addClaim(doomed.id);
+    await db.insert(schema.memoryRelationships).values({
+      ...scope,
+      sourceClaimId: replacement.id,
+      targetClaimId: replaced.id,
+      relation: "UPDATES",
+    });
+    const quoting = await addClaim(kept.id);
+    const ownChunk = await addChunk(kept.id, 0, "own text");
+    const doomedChunk = await addChunk(doomed.id, 0, "doomed text");
+    await db.insert(schema.evidence).values([
+      { claimId: quoting.id, chunkId: ownChunk.id, excerpt: "own" },
+      { claimId: quoting.id, chunkId: doomedChunk.id, excerpt: "doomed" },
+    ]);
+
+    expect((await remove(doomed.id)).status).toBe(200);
+    const old = await get(`/memories/${replaced.id}`);
+    expect(old.json.data.status).toBe("superseded");
+    const { json } = await get(`/memories/${quoting.id}/evidence`);
+    expect(json.data.evidence.map((e: Json) => e.excerpt)).toEqual(["own"]);
+  });
+
+  test("removes entities that no relationship names any more", async () => {
+    const kept = await addSource();
+    const doomed = await addSource();
+    const names = ["only", "shared", "object", "unrelated"] as const;
+    const rows = await db
+      .insert(schema.entities)
+      .values(
+        names.map((name) => ({
+          ...scope,
+          canonicalName: name,
+          normalizedName: `${name}-${doomed.id}`,
+        })),
+      )
+      .returning();
+    const [only, shared, object, unrelated] = rows.map((row) => row.id);
+    const keptClaim = await addClaim(kept.id);
+    const doomedClaim = await addClaim(doomed.id);
+    const relation = (
+      sourceClaimId: string,
+      subjectEntityId: string,
+      objectEntityId: string | null = null,
+    ) => ({
+      ...scope,
+      sourceClaimId,
+      subjectEntityId,
+      objectEntityId,
+      objectLiteral: objectEntityId ? null : "x",
+      predicate: "knows",
+    });
+    await db
+      .insert(schema.entityRelationships)
+      .values([
+        relation(doomedClaim.id, only, object),
+        relation(doomedClaim.id, shared),
+        relation(keptClaim.id, shared),
+      ]);
+
+    expect((await remove(doomed.id)).status).toBe(200);
+    const left = await db
+      .select({ id: schema.entities.id })
+      .from(schema.entities)
+      .where(
+        inArray(
+          schema.entities.id,
+          rows.map((row) => row.id),
+        ),
+      );
+    // An entity that never belonged to the source is not touched
+    expect(left.map((row) => row.id).sort()).toEqual(
+      [shared, unrelated].sort(),
+    );
   });
 });
 

@@ -1,12 +1,34 @@
-import { and, db, desc, eq, inArray, schema, sql } from "@whimsync/db";
+import {
+  and,
+  asc,
+  type Database,
+  db,
+  desc,
+  eq,
+  inArray,
+  or,
+  type SQL,
+  schema,
+  sql,
+} from "@whimsync/db";
 import { metadataConditions, retrievableClaims } from "@whimsync/retrieval";
 import type { z } from "zod";
 import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
 import { NotFoundError } from "../lib/errors";
 import type { ListSourcesSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
+import { releaseIngestionArtifacts } from "./storageCleanup";
 
-const { sources, chunks, ingestions, memoryClaims } = schema;
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+const {
+  sources,
+  chunks,
+  ingestions,
+  memoryClaims,
+  entities,
+  entityRelationships,
+} = schema;
 
 type ListQuery = Omit<z.infer<typeof ListSourcesSchema>, "workspace">;
 
@@ -85,6 +107,58 @@ async function withActivity<Row extends { id: string }>(
   }));
 }
 
+/** Matches ids in a list of any length, which `inArray` parameters cannot. */
+const idIn = (column: typeof entities.id, ids: string[]): SQL =>
+  sql`${column} IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`;
+
+/** Entities named in relationships that the source's memories back. */
+async function linkedEntityIds(tx: Transaction, sourceId: string) {
+  const rows = await tx
+    .selectDistinct({ id: entities.id })
+    .from(entityRelationships)
+    .innerJoin(
+      memoryClaims,
+      eq(memoryClaims.id, entityRelationships.sourceClaimId),
+    )
+    .innerJoin(
+      entities,
+      or(
+        eq(entities.id, entityRelationships.subjectEntityId),
+        eq(entities.id, entityRelationships.objectEntityId),
+      ),
+    )
+    .where(eq(memoryClaims.sourceId, sourceId));
+  return rows.map((row) => row.id);
+}
+
+/**
+ * Deletes those of `ids` that no relationship names any more. They are locked
+ * first and checked in a second statement, which sees relationships committed
+ * in between. An entity locked by a running consolidation is about to be used
+ * again, so it is skipped.
+ */
+async function deleteUnusedEntities(tx: Transaction, ids: string[]) {
+  if (ids.length === 0) return;
+  const locked = await tx
+    .select({ id: entities.id })
+    .from(entities)
+    .where(idIn(entities.id, ids))
+    .for("update", { skipLocked: true });
+  if (locked.length === 0) return;
+  const unusedAs = (column: "subject_entity_id" | "object_entity_id") =>
+    sql`NOT EXISTS (SELECT 1 FROM ${entityRelationships} AS r WHERE r.workspace_id = ${entities.workspaceId} AND r.${sql.identifier(column)} = ${entities.id})`;
+  await tx.delete(entities).where(
+    and(
+      idIn(
+        entities.id,
+        locked.map((row) => row.id),
+      ),
+      unusedAs("subject_entity_id"),
+      unusedAs("object_entity_id"),
+    ),
+  );
+}
+
 export class SourceService {
   async getById(scope: WorkspaceScope, id: string) {
     const rows = await db
@@ -122,6 +196,48 @@ export class SourceService {
       sources: await withActivity(scope.workspaceId, items),
       nextCursor,
     };
+  }
+
+  /**
+   * Deletes a source with its ingestions, chunks, memories and quotes (by
+   * foreign key), the entities only it named, and its files. Memories of other
+   * sources stay as they are: one that this source replaced is not restored,
+   * and one that quoted it loses those quotes.
+   */
+  async delete(scope: WorkspaceScope, id: string): Promise<void> {
+    const released = await db.transaction(async (tx) => {
+      // The source is locked first, as indexing and `replace` do, and its
+      // memories in id order, as the mutation engine does, to avoid deadlocks
+      const [source] = await tx
+        .select({ id: sources.id })
+        .from(sources)
+        .where(
+          and(eq(sources.id, id), eq(sources.workspaceId, scope.workspaceId)),
+        )
+        .for("update");
+      if (!source) throw new NotFoundError("Source");
+      await tx
+        .select({ id: memoryClaims.id })
+        .from(memoryClaims)
+        .where(eq(memoryClaims.sourceId, id))
+        .orderBy(asc(memoryClaims.id))
+        .for("update");
+
+      const entityIds = await linkedEntityIds(tx, id);
+      const deleted = await tx
+        .select({
+          id: ingestions.id,
+          orgId: ingestions.orgId,
+          workspaceId: ingestions.workspaceId,
+        })
+        .from(ingestions)
+        .where(eq(ingestions.sourceId, id));
+      await tx.delete(sources).where(eq(sources.id, id));
+      await deleteUnusedEntities(tx, entityIds);
+      return deleted;
+    });
+
+    await releaseIngestionArtifacts(released);
   }
 }
 

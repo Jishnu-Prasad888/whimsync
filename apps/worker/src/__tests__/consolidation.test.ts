@@ -290,6 +290,42 @@ describe("Consolidation run (`runConsolidation`)", () => {
     }
   });
 
+  test("stops without an error when the source is deleted during the run", async () => {
+    const local = await seedWorkerScope();
+    try {
+      const { ingestionId } = await seedPendingChunks(local, [
+        NOISE,
+        QUESTION,
+        DECISION,
+        EXAM,
+      ]);
+      const result = await runConsolidation(
+        { ...local, mode: "instant", ingestionId },
+        {
+          finalAttempt: false,
+          config: CONFIG,
+          deps: {
+            jev: fakeJev,
+            extract: async () => {
+              await db
+                .delete(schema.sources)
+                .where(eq(schema.sources.id, local.sourceId));
+              return decisionResult();
+            },
+          },
+        },
+      );
+      expect(result.committedUnits).toBe(0);
+      const claims = await db
+        .select()
+        .from(schema.memoryClaims)
+        .where(eq(schema.memoryClaims.workspaceId, local.workspaceId));
+      expect(claims).toEqual([]);
+    } finally {
+      await cleanupWorkerScopes([local]);
+    }
+  });
+
   test("filters noise, reuses chunk embeddings, consolidates and settles dreaming", async () => {
     embedSingleCalls = 0;
     const { ingestionId, chunkIds } = await seedPendingChunks(scope, [

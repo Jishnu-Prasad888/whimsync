@@ -9,7 +9,11 @@ import {
 import { type Database, db, lockNextChunkIndex, schema } from "@whimsync/db";
 import { and, asc, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { FAST_PATH_CHAR_LIMIT } from "../config/constants";
-import { NotFoundError, ServiceUnavailableError } from "../lib/errors";
+import {
+  ConflictError,
+  NotFoundError,
+  ServiceUnavailableError,
+} from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
 import {
@@ -80,6 +84,13 @@ export interface IngestTextResult {
   sourceId: string;
   ingestionId: string;
   chunkId?: string;
+}
+
+/** `DELETE /v1/sources/:id` committed between finding the source and using it. */
+class SourceDeletedError extends ConflictError {
+  constructor() {
+    super("The source was deleted during this request. Try again.");
+  }
 }
 
 export class MemoryIngestService {
@@ -608,6 +619,7 @@ export class MemoryIngestService {
           ),
         )
         .limit(1);
+      if (!source) throw new SourceDeletedError();
     } else {
       [source] = await tx
         .insert(schema.sources)
@@ -655,6 +667,7 @@ export class MemoryIngestService {
         })
         .where(eq(schema.sources.id, source.id))
         .returning();
+      if (!updated) throw new SourceDeletedError();
       return { source: updated, operation: "replace", released };
     }
 
@@ -672,6 +685,7 @@ export class MemoryIngestService {
       })
       .where(eq(schema.sources.id, source.id))
       .returning();
+    if (!updated) throw new SourceDeletedError();
     if (target.metadata) {
       await syncClaimMetadata(tx, updated);
     }

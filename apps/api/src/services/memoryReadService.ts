@@ -29,7 +29,7 @@ const dueForExpiry = and(
   lte(claims.forgetAfter, sql`now()`),
 );
 
-const memoryColumns = {
+export const memoryColumns = {
   id: claims.id,
   sourceId: claims.sourceId,
   sourceTitle: schema.sources.title,
@@ -67,6 +67,41 @@ function statusCondition(
     return or(eq(claims.status, "expired"), dueForExpiry);
   }
   return eq(claims.status, status);
+}
+
+/** Verbatim quotes of several memories, in reading order. */
+export function quotesOf(workspaceId: string, claimIds: string[]) {
+  const { evidence, chunks, sources } = schema;
+  return db
+    .select({
+      claimId: evidence.claimId,
+      id: evidence.id,
+      excerpt: evidence.excerpt,
+      chunkId: evidence.chunkId,
+      startOffset: evidence.startOffset,
+      endOffset: evidence.endOffset,
+      bboxes: evidence.bboxes,
+      confidence: evidence.confidence,
+      // The chunk's source: a replacement keeps quotes from the memory it
+      // replaced, which may belong to another source
+      sourceId: chunks.sourceId,
+      sourceTitle: sources.title,
+    })
+    .from(evidence)
+    .innerJoin(chunks, eq(chunks.id, evidence.chunkId))
+    .innerJoin(sources, eq(sources.id, chunks.sourceId))
+    .where(
+      and(
+        inArray(evidence.claimId, claimIds),
+        eq(chunks.workspaceId, workspaceId),
+      ),
+    )
+    .orderBy(
+      asc(chunks.sourceId),
+      asc(chunks.chunkIndex),
+      asc(evidence.startOffset),
+      asc(evidence.id),
+    );
 }
 
 export class MemoryReadService {
@@ -112,36 +147,8 @@ export class MemoryReadService {
       .where(visibleClaim(scope, id));
     if (!memory) throw new NotFoundError("Memory");
 
-    const { evidence, chunks, sources } = schema;
-    return db
-      .select({
-        id: evidence.id,
-        excerpt: evidence.excerpt,
-        chunkId: evidence.chunkId,
-        startOffset: evidence.startOffset,
-        endOffset: evidence.endOffset,
-        bboxes: evidence.bboxes,
-        confidence: evidence.confidence,
-        // The chunk's source: a replacement keeps quotes from the memory it
-        // replaced, which may belong to another source
-        sourceId: chunks.sourceId,
-        sourceTitle: sources.title,
-      })
-      .from(evidence)
-      .innerJoin(chunks, eq(chunks.id, evidence.chunkId))
-      .innerJoin(sources, eq(sources.id, chunks.sourceId))
-      .where(
-        and(
-          eq(evidence.claimId, id),
-          eq(chunks.workspaceId, scope.workspaceId),
-        ),
-      )
-      .orderBy(
-        asc(chunks.sourceId),
-        asc(chunks.chunkIndex),
-        asc(evidence.startOffset),
-        asc(evidence.id),
-      );
+    const quotes = await quotesOf(scope.workspaceId, [id]);
+    return quotes.map(({ claimId: _, ...quote }) => quote);
   }
 
   /**

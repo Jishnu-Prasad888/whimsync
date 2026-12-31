@@ -88,6 +88,10 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.
   - Forgetting it again changes nothing. A `superseded` or `expired` memory is a `409 CONFLICT`.
   - The source text is kept, so search can still return a chunk that states the fact alongside other current memories. Ingesting the fact again creates a new memory.
+- `GET /v1/conflicts`: Lists pairs of current memories that disagree, newest first, as `{ conflicts, nextCursor }`. Filter: `sourceId`, which matches either memory.
+  - Each conflict has `id`, `reason`, `foundAt` and `memories`: both memories, with their quotes in `evidence`.
+  - It is gone once either memory is replaced, retracted or expired.
+  - Conflicts are found while memories are extracted, by comparing new memories with the most similar existing ones. Some are therefore never found, so an empty list does not prove that all memories agree.
 - `GET /v1/sources/:id/chunks`: Returns `{ chunks, nextCursor }`, the source's text in order. Each has `id`, `chunkIndex`, `text`, `headingPath`, `startOffset`, `endOffset` and `offsetsApproximate`.
   - To read around a quote, pass its `chunkId` as `around`, with `before` and `after` (0-20 chunks, default 2). Otherwise pass `limit` and `cursor`.
   - The offsets of a quote are positions in the `text` of its chunk, counted in UTF-16 code units as JavaScript does. A chunk's own offsets are positions in the text or file that was ingested.

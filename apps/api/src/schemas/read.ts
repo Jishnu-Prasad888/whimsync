@@ -52,6 +52,11 @@ export const ListMemoriesSchema = z.strictObject({
   metadata: JsonObjectParamSchema.optional(),
 });
 
+export const ListConflictsSchema = z.strictObject({
+  ...PageFields,
+  sourceId: z.uuid().optional(),
+});
+
 export const ListChunksSchema = z
   .strictObject({
     workspace: WorkspaceSlugSchema,

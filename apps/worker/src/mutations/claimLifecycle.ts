@@ -5,6 +5,7 @@ import {
   eq,
   inArray,
   lte,
+  recordMemoryChanges,
   retireEdges,
   schema,
   sql,
@@ -22,7 +23,7 @@ export async function expireDueClaims(workspaceId?: string) {
   for (;;) {
     const count = await db.transaction(async (tx) => {
       const rows = await tx
-        .select({ id: m.id, workspace: m.workspaceId })
+        .select({ id: m.id, org: m.orgId, workspace: m.workspaceId })
         .from(m)
         .where(
           and(
@@ -47,6 +48,15 @@ export async function expireDueClaims(workspaceId?: string) {
           .where(and(eq(m.workspaceId, workspace), inArray(m.id, ids)));
         await retireEdges(tx, workspace, ids);
       }
+      await recordMemoryChanges(
+        tx,
+        rows.map((row) => ({
+          orgId: row.org,
+          workspaceId: row.workspace,
+          memoryId: row.id,
+          type: "expired",
+        })),
+      );
       return rows.length;
     });
     total += count;

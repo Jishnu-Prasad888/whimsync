@@ -1,5 +1,6 @@
 import { schema } from "@whimsync/db";
 import { z } from "zod";
+import { ChangesSinceSchema } from "../lib/changeCursor";
 import { CursorParamSchema } from "../lib/cursor";
 import { StorableJsonObjectSchema, storableString } from "./text";
 import { WorkspaceSlugSchema } from "./workspace";
@@ -50,6 +51,12 @@ export const ListMemoriesSchema = z.strictObject({
   kind: z.enum(schema.claimKindEnum.enumValues).optional(),
   sourceId: z.uuid().optional(),
   metadata: JsonObjectParamSchema.optional(),
+});
+
+export const ListChangesSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  since: ChangesSinceSchema.optional(),
+  limit: IntegerParamSchema(1, 500).default(100),
 });
 
 export const ListConflictsSchema = z.strictObject({

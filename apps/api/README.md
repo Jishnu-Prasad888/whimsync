@@ -74,6 +74,12 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `sourceId` is the source quoted from. It can differ from the memory's own source, because a memory that replaces another can keep its quotes.
 - `GET /v1/memories`: Lists memories, newest first, as `{ memories, nextCursor }`.
   - Filters: `status` (`"active"` by default, `"superseded"`, `"retracted"` or `"expired"`), `kind`, `sourceId` and `metadata`.
+- `GET /v1/memories/changes`: Lists what happened to memories since a point in time, oldest first, as `{ changes, nextCursor, hasMore }`.
+  - Each change has `memoryId`, `type`, `changedAt` and `replacedByMemoryId` (only for `replaced`). `type` is `created`, `replaced`, `retracted`, `expired` or `deleted`. It never holds the memory's content.
+  - `since` is an ISO 8601 time with a time zone, or a `nextCursor`. Pass the returned cursor each time and nothing is missed. Without `since`, you get only a cursor for now. `limit` is 1-500, default 100. If `hasMore` is `true`, call again at once.
+  - To keep a copy: get a cursor without `since`, read all memories, then follow the changes from that cursor.
+  - Changes are kept for 90 days. An older `since` is a `410 GONE`: start again as above.
+  - The log starts when this feature is deployed. Metadata updates are not recorded. `expired` is recorded when the expiry job runs, up to 15 minutes after `forgetAfter` by default.
 - `GET /v1/memories/:id/history`: Returns `{ versions, replacements, truncated }`: what a memory replaced, what replaced it, and why. Any version gives the same result.
   - `versions` are memories, oldest first. `replacements` links them: `{ memoryId, replacedMemoryId, reason, replacedAt }`. One memory can replace several.
   - A retracted memory has no replacement. Its `retractionReason` says why.

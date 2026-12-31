@@ -86,6 +86,14 @@ export const memoryRelationEnum = pgEnum("memory_relation", [
   "DERIVES",
 ]);
 
+export const memoryChangeTypeEnum = pgEnum("memory_change_type", [
+  "created",
+  "replaced",
+  "retracted",
+  "expired",
+  "deleted",
+]);
+
 export type OrgRole = (typeof orgRoleEnum.enumValues)[number];
 export type WorkspaceRole = (typeof workspaceRoleEnum.enumValues)[number];
 export type IngestionStatus = (typeof ingestionStatusEnum.enumValues)[number];
@@ -93,4 +101,5 @@ export type TaskType = (typeof taskTypeEnum.enumValues)[number];
 export type DreamingStatus = (typeof dreamingStatusEnum.enumValues)[number];
 export type ChunkDreamStatus = (typeof chunkDreamStatusEnum.enumValues)[number];
 export type ClaimKind = (typeof claimKindEnum.enumValues)[number];
+export type MemoryChangeType = (typeof memoryChangeTypeEnum.enumValues)[number];
 export type MemoryRelation = (typeof memoryRelationEnum.enumValues)[number];

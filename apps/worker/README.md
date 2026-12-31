@@ -88,7 +88,7 @@ Run `bun run db:migrate` before restarting workers. Migration 0015 removes obsol
 
 New claims activate from pending review. The model returns the complete replacement for an update and selects still-valid verbatim spans from the targeted prior claim. Only unique matches within that predecessor's evidence can carry over. Stale targets or invalid selections roll back the unit. Retractions retain the reason and have no replacement.
 
-New semantic edges are limited to `CONTRADICTS` and `DERIVES`. The worker writes `UPDATES` for version history. Retirement closes active semantic and entity edges. Retrieval excludes due claims immediately. A separate recurring BullMQ job on the storage sweep queue archives due claims as `expired` every 15 minutes. Set `DREAM_EXPIRY_INTERVAL_MS=0` to disable this job. Archiving preserves source text, evidence and version history.
+New semantic edges are limited to `CONTRADICTS` and `DERIVES`. The worker writes `UPDATES` for version history. Retirement closes active semantic and entity edges. Retrieval excludes due claims immediately. A separate recurring BullMQ job on the storage sweep queue archives due claims as `expired` every 15 minutes. Set `DREAM_EXPIRY_INTERVAL_MS=0` to disable this job. Archiving preserves source text, evidence and version history. Another daily job on the same queue deletes change log entries older than 91 days.
 
 ### Choosing inference providers
 

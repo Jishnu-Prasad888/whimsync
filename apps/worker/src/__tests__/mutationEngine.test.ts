@@ -7,7 +7,7 @@ mock.module("../services/embeddingService", () => ({
 }));
 
 import type { ClaimKind, CognitiveExtractionPayload } from "@whimsync/core";
-import { and, db, eq, inArray, schema } from "@whimsync/db";
+import { and, asc, db, eq, inArray, schema } from "@whimsync/db";
 import { expireDueClaims } from "../mutations/claimLifecycle";
 import { evaluateAndApplyMutations } from "../mutations/mutationEngine";
 import { fetchCandidateClaims } from "../services/claimPersistence";
@@ -19,6 +19,20 @@ import {
   seedWorkerScope,
   type WorkerTestScope,
 } from "./testUtils";
+
+/** The change log entries of these memories, in order. */
+async function changesOf(ids: string[]) {
+  const log = schema.memoryChanges;
+  return db
+    .select({
+      memoryId: log.memoryId,
+      type: log.type,
+      replacedByMemoryId: log.replacedByMemoryId,
+    })
+    .from(log)
+    .where(inArray(log.memoryId, ids))
+    .orderBy(asc(log.position));
+}
 
 let scope: WorkerTestScope;
 let otherScope: WorkerTestScope;
@@ -228,6 +242,10 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     expect(await expireDueClaims(scope.workspaceId)).toBe(1);
     expect(await expireDueClaims(scope.workspaceId)).toBe(0);
     expect((await status(due)).status).toBe("expired");
+    expect(await changesOf([old, due, live, foreign])).toEqual([
+      { memoryId: old, type: "retracted", replacedByMemoryId: null },
+      { memoryId: due, type: "expired", replacedByMemoryId: null },
+    ]);
     expect((await status(foreign)).status).toBe("active");
     expect((await status(live)).status).toBe("active");
     const links = await db
@@ -324,6 +342,14 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
       .from(schema.memoryClaims)
       .where(eq(schema.memoryClaims.id, oldClaimId));
     expect(superseded.status).toBe("superseded");
+    expect(await changesOf([oldClaimId, replacementId])).toEqual([
+      { memoryId: replacementId, type: "created", replacedByMemoryId: null },
+      {
+        memoryId: oldClaimId,
+        type: "replaced",
+        replacedByMemoryId: replacementId,
+      },
+    ]);
 
     const [replacement] = await db
       .select()

@@ -20,6 +20,7 @@ import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
 import { NotFoundError } from "../lib/errors";
 import type { ListChunksSchema, ListSourcesSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
+import { recordDeletedMemories } from "./memoryChangeService";
 import { releaseIngestionArtifacts } from "./storageCleanup";
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -220,8 +221,8 @@ export class SourceService {
         )
         .for("update");
       if (!source) throw new NotFoundError("Source");
-      await tx
-        .select({ id: memoryClaims.id })
+      const memories = await tx
+        .select({ id: memoryClaims.id, status: memoryClaims.status })
         .from(memoryClaims)
         .where(eq(memoryClaims.sourceId, id))
         .orderBy(asc(memoryClaims.id))
@@ -238,6 +239,7 @@ export class SourceService {
         .where(eq(ingestions.sourceId, id));
       await tx.delete(sources).where(eq(sources.id, id));
       await deleteUnusedEntities(tx, entityIds);
+      await recordDeletedMemories(tx, scope, memories);
       return deleted;
     });
 

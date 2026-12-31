@@ -1,4 +1,13 @@
-import { and, db, eq, ne, retireEdges, schema, sql } from "@whimsync/db";
+import {
+  and,
+  db,
+  eq,
+  ne,
+  recordMemoryChanges,
+  retireEdges,
+  schema,
+  sql,
+} from "@whimsync/db";
 import { embedWithTimeout } from "../lib/embedding";
 import {
   ConflictError,
@@ -42,7 +51,7 @@ export async function lockMemory(
   };
 }
 
-/** Retracts a locked, active memory. */
+/** Retracts a locked, active memory. Last in its transaction: it logs. */
 export async function retractMemory(
   tx: Transaction,
   scope: WorkspaceScope,
@@ -58,6 +67,14 @@ export async function retractMemory(
     })
     .where(eq(claims.id, id));
   await retireEdges(tx, scope.workspaceId, [id]);
+  await recordMemoryChanges(tx, [
+    {
+      orgId: scope.orgId,
+      workspaceId: scope.workspaceId,
+      memoryId: id,
+      type: "retracted",
+    },
+  ]);
 }
 
 function requireActive(status: string, action: string) {
@@ -170,6 +187,16 @@ export class MemoryLifecycleService {
         reason: reason ?? null,
         validAt: sql`now()`,
       });
+      const inScope = { orgId: claim.orgId, workspaceId: claim.workspaceId };
+      await recordMemoryChanges(tx, [
+        { ...inScope, memoryId: corrected.id, type: "created" },
+        {
+          ...inScope,
+          memoryId: id,
+          type: "replaced",
+          replacedByMemoryId: corrected.id,
+        },
+      ]);
       return corrected.id;
     });
     return memoryReadService.getById(scope, correctedId);

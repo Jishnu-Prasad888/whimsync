@@ -10,7 +10,9 @@ import {
   gt,
   inArray,
   isNull,
+  type MemoryChange,
   or,
+  recordMemoryChanges,
   schema,
   sql,
 } from "@whimsync/db";
@@ -356,6 +358,31 @@ export async function evaluateAndApplyMutations(
 
     // 6. Mark the unit's chunks consolidated
     await markSpansConsolidated(tx, payload.spanIds);
+
+    // 7. Log what changed. Last, because it locks the workspace's log.
+    await recordMemoryChanges(tx, [
+      ...payload.extractedClaims.map(
+        (claim): MemoryChange => ({
+          ...scope,
+          memoryId: claim.id,
+          type: "created",
+        }),
+      ),
+      ...validMutations.map(
+        (mutation): MemoryChange => ({
+          ...scope,
+          memoryId: mutation.targetClaimId,
+          ...(mutation.action === "update"
+            ? {
+                type: "replaced",
+                replacedByMemoryId: mutation.replacementTempId
+                  ? tempIdToUUID.get(mutation.replacementTempId)
+                  : null,
+              }
+            : { type: "retracted" }),
+        }),
+      ),
+    ]);
   });
 
   console.log(

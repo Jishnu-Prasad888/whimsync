@@ -20,6 +20,7 @@ import {
 } from "../schemas/memory";
 import {
   IdParamSchema,
+  ListChangesSchema,
   ListMemoriesSchema,
   WorkspaceQuerySchema,
 } from "../schemas/read";
@@ -61,6 +62,14 @@ router.get(
   validate("query", ListMemoriesSchema),
   workspaceAuthGuard("read"),
   (c) => memoryController.list(c),
+);
+
+// Before `/:id`, which would match it
+router.get(
+  "/changes",
+  validate("query", ListChangesSchema),
+  workspaceAuthGuard("read"),
+  (c) => memoryController.listChanges(c),
 );
 
 router.get(

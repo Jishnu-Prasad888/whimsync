@@ -6,8 +6,13 @@ import type {
   ForgetMemorySchema,
   UploadMemorySchema,
 } from "../schemas/memory";
-import type { IdParamSchema, ListMemoriesSchema } from "../schemas/read";
+import type {
+  IdParamSchema,
+  ListChangesSchema,
+  ListMemoriesSchema,
+} from "../schemas/read";
 import type { SearchSchema } from "../schemas/search";
+import { memoryChangeService } from "../services/memoryChangeService";
 import { memoryIngestService } from "../services/memoryIngestService";
 import { memoryLifecycleService } from "../services/memoryLifecycleService";
 import { memoryReadService } from "../services/memoryReadService";
@@ -94,6 +99,13 @@ export class MemoryController {
     const { workspace: _, ...query } = c.req.valid("query");
     const data = await memoryReadService.list(requireScope(c), query);
     return successResponse(c, "Memories retrieved", data);
+  }
+
+  /** What changed since a time or cursor (`GET /v1/memories/changes`). */
+  async listChanges(c: ValidatedContext<"query", typeof ListChangesSchema>) {
+    const { workspace: _, ...query } = c.req.valid("query");
+    const data = await memoryChangeService.list(requireScope(c), query);
+    return successResponse(c, "Changes retrieved", data);
   }
 
   /** Opens one memory (`GET /v1/memories/:id`). */

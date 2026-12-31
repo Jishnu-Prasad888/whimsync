@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -20,6 +21,7 @@ import {
   chunkStatusEnum,
   claimKindEnum,
   claimStatusEnum,
+  memoryChangeTypeEnum,
   memoryRelationEnum,
   taskTypeEnum,
 } from "./enums";
@@ -294,6 +296,42 @@ export const memoryRelationships = pgTable(
       "memory_rel_tx_interval_check",
       sql`${table.txExpiredAt} IS NULL OR ${table.txExpiredAt} >= ${table.txCreatedAt}`,
     ),
+  ],
+);
+
+/**
+ * Log of what happened to memories, read by position. Write it only through
+ * `recordMemoryChanges`. It holds ids only, without a foreign key to the
+ * memory, so an entry outlives a deleted memory but none of its content.
+ */
+export const memoryChanges = pgTable(
+  "memory_changes",
+  {
+    position: bigint("position", { mode: "number" })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    orgId: uuid("org_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    memoryId: uuid("memory_id").notNull(),
+    type: memoryChangeTypeEnum("type").notNull(),
+    // The new version, for `replaced`
+    replacedByMemoryId: uuid("replaced_by_memory_id"),
+    // Not `now()`, which is when the transaction began
+    changedAt: timestamp("changed_at", { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+  },
+  (table) => [
+    index("memory_changes_workspace_position_idx").on(
+      table.workspaceId,
+      table.position,
+    ),
+    index("memory_changes_changed_at_idx").on(table.changedAt),
+    foreignKey({
+      name: "fk_memory_changes_workspace",
+      columns: [table.workspaceId, table.orgId],
+      foreignColumns: [workspaces.id, workspaces.orgId],
+    }).onDelete("cascade"),
   ],
 );
 

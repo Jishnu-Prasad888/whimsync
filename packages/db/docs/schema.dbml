@@ -73,6 +73,14 @@ Enum chunk_dream_status {
   failed
 }
 
+Enum memory_change_type {
+  created
+  replaced
+  retracted
+  expired
+  deleted
+}
+
 Enum ingestion_status {
   queued
   parsing
@@ -421,6 +429,23 @@ Table memory_relationships {
     - invalid_at IS NULL OR valid_at IS NULL OR invalid_at >= valid_at
     - tx_expired_at IS NULL OR tx_expired_at >= tx_created_at
   '''
+}
+
+Table memory_changes {
+  position bigint [pk, increment, note: 'Increases in commit order within a workspace (recordMemoryChanges locks the log)']
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  memory_id uuid [not null, note: 'No foreign key: the entry outlives a deleted memory']
+  type memory_change_type [not null]
+  replaced_by_memory_id uuid [note: "The new version, for 'replaced'"]
+  changed_at timestamptz [not null, default: `clock_timestamp()`]
+
+  Indexes {
+    (workspace_id, position) [type: btree, name: 'memory_changes_workspace_position_idx']
+    changed_at [type: btree, name: 'memory_changes_changed_at_idx', note: 'Serves the deletion of old entries']
+  }
+
+  Note: 'Change log behind GET /v1/memories/changes. Holds ids only. Entries are deleted after 91 days.'
 }
 
 Table evidence {

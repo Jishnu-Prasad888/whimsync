@@ -16,6 +16,7 @@ import {
 } from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
+import { recordDeletedMemories } from "./memoryChangeService";
 import {
   discardUploads,
   type ReleasedIngestion,
@@ -36,6 +37,8 @@ interface ResolvedSource {
   operation: IngestionOperation;
   // Ingestions deleted by `replace`, whose storage artifacts are released after commit
   released: ReleasedIngestion[];
+  // Memories deleted by `replace`, logged at the end of the transaction
+  removed: { id: string; status: string }[];
 }
 
 /**
@@ -101,71 +104,71 @@ export class MemoryIngestService {
    * - longer text, and every append: sent to the chunker
    */
   async ingestText(input: IngestTextInput): Promise<IngestTextResult> {
-    const { scope, chunkId, released } = await db.transaction(async (tx) => {
-      const { source, operation, released } = await this.resolveSource(
-        tx,
-        input,
-      );
+    const { scope, chunkId, released } = await this.withSource(
+      input,
+      async (tx, resolved) => {
+        const { source, operation, released } = resolved;
 
-      // Appends always go to the chunker, which may merge them into the
-      // source's last chunk or drop them as duplicates
-      const isFastPath =
-        operation !== "append" && input.text.length <= FAST_PATH_CHAR_LIMIT;
+        // Appends always go to the chunker, which may merge them into the
+        // source's last chunk or drop them as duplicates
+        const isFastPath =
+          operation !== "append" && input.text.length <= FAST_PATH_CHAR_LIMIT;
 
-      const [ingestion] = await tx
-        .insert(schema.ingestions)
-        .values({
-          sourceId: source.id,
+        const [ingestion] = await tx
+          .insert(schema.ingestions)
+          .values({
+            sourceId: source.id,
+            orgId: input.orgId,
+            workspaceId: input.workspaceId,
+            createdByUserId: input.userId,
+            operation,
+            sourceType: "inline_text",
+            rawText: input.text,
+            status: isFastPath ? "indexing" : "queued",
+            totalChunks: isFastPath ? 1 : 0,
+            taskType: input.taskType ?? "memory",
+            dreaming: input.dreaming ?? "dynamic",
+          })
+          .returning({ id: schema.ingestions.id });
+
+        const scope: IngestionJobScope = {
           orgId: input.orgId,
           workspaceId: input.workspaceId,
-          createdByUserId: input.userId,
-          operation,
-          sourceType: "inline_text",
-          rawText: input.text,
-          status: isFastPath ? "indexing" : "queued",
-          totalChunks: isFastPath ? 1 : 0,
-          taskType: input.taskType ?? "memory",
-          dreaming: input.dreaming ?? "dynamic",
-        })
-        .returning({ id: schema.ingestions.id });
+          sourceId: source.id,
+          ingestionId: ingestion.id,
+        };
 
-      const scope: IngestionJobScope = {
-        orgId: input.orgId,
-        workspaceId: input.workspaceId,
-        sourceId: source.id,
-        ingestionId: ingestion.id,
-      };
+        if (!isFastPath) {
+          return { scope, chunkId: undefined, released };
+        }
 
-      if (!isFastPath) {
-        return { scope, chunkId: undefined, released };
-      }
-
-      const [chunk] = await tx
-        .insert(schema.chunks)
-        .values({
-          orgId: scope.orgId,
-          workspaceId: scope.workspaceId,
+        const [chunk] = await tx
+          .insert(schema.chunks)
+          .values({
+            orgId: scope.orgId,
+            workspaceId: scope.workspaceId,
+            sourceId: scope.sourceId,
+            chunkIndex: await lockNextChunkIndex(tx, source.id),
+            chunkStartOffset: 0,
+            chunkEndOffset: input.text.length,
+            rawText: input.text,
+          })
+          .returning({ id: schema.chunks.id });
+        await tx.insert(schema.ingestionChunks).values({
           sourceId: scope.sourceId,
-          chunkIndex: await lockNextChunkIndex(tx, source.id),
+          ingestionId: scope.ingestionId,
+          chunkId: chunk.id,
           chunkStartOffset: 0,
           chunkEndOffset: input.text.length,
-          rawText: input.text,
-        })
-        .returning({ id: schema.chunks.id });
-      await tx.insert(schema.ingestionChunks).values({
-        sourceId: scope.sourceId,
-        ingestionId: scope.ingestionId,
-        chunkId: chunk.id,
-        chunkStartOffset: 0,
-        chunkEndOffset: input.text.length,
-        taskType: input.taskType ?? "memory",
-        // Not dreamable until the chunker has indexed it and set the task's
-        // dream status, so a running consolidation cannot claim it early
-        dreamStatus: "skipped",
-      });
+          taskType: input.taskType ?? "memory",
+          // Not dreamable until the chunker has indexed it and set the task's
+          // dream status, so a running consolidation cannot claim it early
+          dreamStatus: "skipped",
+        });
 
-      return { scope, chunkId: chunk.id, released };
-    });
+        return { scope, chunkId: chunk.id, released };
+      },
+    );
 
     await releaseIngestionArtifacts(released);
 
@@ -430,11 +433,8 @@ export class MemoryIngestService {
             cachedIngestionId?: string;
           };
       try {
-        prepared = await db.transaction(async (tx) => {
-          const { source, operation, released } = await this.resolveSource(
-            tx,
-            target,
-          );
+        prepared = await this.withSource(target, async (tx, resolved) => {
+          const { source, operation, released } = resolved;
 
           const duplicate = await this.findLiveIngestionByHash(
             tx,
@@ -563,6 +563,19 @@ export class MemoryIngestService {
     }
   }
 
+  /** Runs `work` in a transaction that resolves the target source first. */
+  private withSource<Result>(
+    target: SourceTarget,
+    work: (tx: Transaction, resolved: ResolvedSource) => Promise<Result>,
+  ): Promise<Result> {
+    return db.transaction(async (tx) => {
+      const resolved = await this.resolveSource(tx, target);
+      const result = await work(tx, resolved);
+      await recordDeletedMemories(tx, target, resolved.removed);
+      return result;
+    });
+  }
+
   /**
    * Finds or creates the target source and decides the ingestion operation.
    * - `sourceId`: must exist in the workspace (404 otherwise).
@@ -607,7 +620,7 @@ export class MemoryIngestService {
         })
         .returning();
       if (source) {
-        return { source, operation: "create", released: [] };
+        return { source, operation: "create", released: [], removed: [] };
       }
       [source] = await tx
         .select()
@@ -625,7 +638,7 @@ export class MemoryIngestService {
         .insert(schema.sources)
         .values(newSourceValues(target))
         .returning();
-      return { source, operation: "create", released: [] };
+      return { source, operation: "create", released: [], removed: [] };
     }
 
     if (target.mode === "replace") {
@@ -637,9 +650,13 @@ export class MemoryIngestService {
         .from(schema.sources)
         .where(eq(schema.sources.id, source.id))
         .for("no key update");
-      await tx
+      const removed = await tx
         .delete(schema.memoryClaims)
-        .where(eq(schema.memoryClaims.sourceId, source.id));
+        .where(eq(schema.memoryClaims.sourceId, source.id))
+        .returning({
+          id: schema.memoryClaims.id,
+          status: schema.memoryClaims.status,
+        });
       await tx
         .delete(schema.chunks)
         .where(eq(schema.chunks.sourceId, source.id));
@@ -668,7 +685,7 @@ export class MemoryIngestService {
         .where(eq(schema.sources.id, source.id))
         .returning();
       if (!updated) throw new SourceDeletedError();
-      return { source: updated, operation: "replace", released };
+      return { source: updated, operation: "replace", released, removed };
     }
 
     const [updated] = await tx
@@ -690,7 +707,12 @@ export class MemoryIngestService {
       await syncClaimMetadata(tx, updated);
     }
 
-    return { source: updated, operation: "append", released: [] };
+    return {
+      source: updated,
+      operation: "append",
+      released: [],
+      removed: [],
+    };
   }
 
   /**

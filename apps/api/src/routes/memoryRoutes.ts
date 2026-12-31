@@ -13,6 +13,11 @@ import {
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import {
+  IdParamSchema,
+  ListMemoriesSchema,
+  WorkspaceQuerySchema,
+} from "../schemas/read";
 import { SearchSchema } from "../schemas/search";
 import type { AppVariables } from "../types";
 
@@ -44,6 +49,29 @@ router.post(
   validate("json", SearchSchema),
   workspaceAuthGuard("read", { bodyOnly: true }),
   (c) => memoryController.search(c),
+);
+
+router.get(
+  "/",
+  validate("query", ListMemoriesSchema),
+  workspaceAuthGuard("read"),
+  (c) => memoryController.list(c),
+);
+
+router.get(
+  "/:id",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("read"),
+  (c) => memoryController.getById(c),
+);
+
+router.get(
+  "/:id/evidence",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("read"),
+  (c) => memoryController.getEvidence(c),
 );
 
 export const memoryRoutes = router;

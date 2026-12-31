@@ -1,0 +1,605 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { db, eq, schema, sql } from "@whimsync/db";
+import { app } from "../index";
+import { orgService } from "../services/orgService";
+import { userService } from "../services/userService";
+import { cleanupStaleTestRows, cleanupUsersAndOrgs } from "./testUtils";
+
+const ownerId = `memory-test-user-${crypto.randomUUID()}`;
+const memberId = `memory-member-user-${crypto.randomUUID()}`;
+const HOUR = 3_600_000;
+let scope: { orgId: string; workspaceId: string };
+let otherScope: typeof scope;
+let slug: string;
+
+// biome-ignore lint/suspicious/noExplicitAny: Test JSON payload inspection
+type Json = any;
+
+async function get(
+  path: string,
+  query: Record<string, string> = {},
+  headers: Record<string, string> = {},
+) {
+  const params = new URLSearchParams({ workspace: slug, ...query });
+  const res = await app.request(`/v1${path}?${params}`, {
+    headers: {
+      "x-test-clerk-user-id": ownerId,
+      "x-org-id": scope.orgId,
+      ...headers,
+    },
+  });
+  return { status: res.status, json: (await res.json()) as Json };
+}
+
+async function addSource(
+  values: Partial<typeof schema.sources.$inferInsert> = {},
+  target = scope,
+) {
+  const [row] = await db
+    .insert(schema.sources)
+    .values({ ...target, title: "Notes", ...values })
+    .returning();
+  return row;
+}
+
+async function addClaim(
+  sourceId: string,
+  values: Partial<typeof schema.memoryClaims.$inferInsert> = {},
+  target = scope,
+) {
+  const [row] = await db
+    .insert(schema.memoryClaims)
+    .values({
+      ...target,
+      sourceId,
+      content: "A fact",
+      kind: "fact",
+      status: "active",
+      ...values,
+    })
+    .returning();
+  return row;
+}
+
+async function addChunk(sourceId: string, chunkIndex: number, rawText: string) {
+  const [row] = await db
+    .insert(schema.chunks)
+    .values({
+      ...scope,
+      sourceId,
+      chunkIndex,
+      rawText,
+      chunkEndOffset: rawText.length,
+      status: "completed",
+    })
+    .returning();
+  return row;
+}
+
+async function addIngestion(
+  sourceId: string,
+  values: Partial<typeof schema.ingestions.$inferInsert> = {},
+  target = scope,
+) {
+  const [row] = await db
+    .insert(schema.ingestions)
+    .values({
+      ...target,
+      sourceId,
+      sourceType: "inline_text",
+      rawText: "secret raw text",
+      ...values,
+    })
+    .returning();
+  return row;
+}
+
+/** Follows `nextCursor` to the end and returns the ids of every page. */
+async function readPages(
+  path: string,
+  key: string,
+  query: Record<string, string>,
+  afterFirstPage?: () => Promise<unknown>,
+) {
+  const pages: string[][] = [];
+  let cursor: string | null = null;
+  do {
+    const { status, json }: { status: number; json: Json } = await get(path, {
+      ...query,
+      ...(cursor ? { cursor } : {}),
+    });
+    expect(status).toBe(200);
+    pages.push(json.data[key].map((row: Json) => row.id));
+    cursor = json.data.nextCursor;
+    if (pages.length === 1) await afterFirstPage?.();
+  } while (cursor && pages.length < 20);
+  return pages;
+}
+
+beforeAll(async () => {
+  await cleanupStaleTestRows();
+  for (const id of [ownerId, memberId]) {
+    await userService.findOrProvisionUser({
+      id,
+      email: `${id}@whimsync.test`,
+      name: "Read Test User",
+    });
+  }
+  const orgId = (await orgService.getUserOrgs(ownerId))[0].id;
+  await db
+    .insert(schema.orgMemberships)
+    .values({ orgId, userId: memberId, role: "member" });
+  const main = await orgService.resolveWorkspace(orgId, undefined);
+  if (!main) throw new Error("No default workspace");
+  const [other] = await db
+    .insert(schema.workspaces)
+    .values({ orgId, slug: "other", name: "Other" })
+    .returning();
+  slug = main.slug;
+  scope = { orgId, workspaceId: main.id };
+  otherScope = { orgId, workspaceId: other.id };
+});
+
+afterAll(() => cleanupUsersAndOrgs([ownerId, memberId]));
+
+describe("Access rules shared by the read endpoints", () => {
+  const id = crypto.randomUUID();
+  const paths = [
+    "/memories",
+    `/memories/${id}`,
+    `/memories/${id}/evidence`,
+    "/sources",
+    `/sources/${id}`,
+    `/ingestions/${id}`,
+  ];
+
+  for (const path of paths) {
+    test(`GET ${path.replace(id, ":id")}`, async () => {
+      expect((await get(path, {}, { "x-test-clerk-user-id": "" })).status).toBe(
+        401,
+      );
+      const member = { "x-test-clerk-user-id": memberId };
+      expect((await get(path, {}, member)).status).toBe(403);
+      expect((await get(path, { workspace: "missing" })).status).toBe(404);
+      expect((await get(path, { workspace: "" })).status).toBe(400);
+      expect((await get(path, {}, { "x-org-id": "nope" })).status).toBe(400);
+
+      // A missing workspace never means the default one
+      const bare = await app.request(`/v1${path}`, {
+        headers: { "x-test-clerk-user-id": ownerId, "x-org-id": scope.orgId },
+      });
+      expect(bare.status).toBe(400);
+
+      if (path.includes(id)) {
+        expect((await get(path)).status).toBe(404);
+        expect((await get(path.replace(id, "nope"))).status).toBe(400);
+      }
+    });
+  }
+
+  test("lets a viewer read", async () => {
+    await db.insert(schema.workspacePermissions).values({
+      ...otherScope,
+      userId: memberId,
+      role: "viewer",
+    });
+    const viewer = { "x-test-clerk-user-id": memberId };
+    const res = await get("/memories", { workspace: "other" }, viewer);
+    expect(res.status).toBe(200);
+  });
+
+  test("404s for rows of another workspace", async () => {
+    const source = await addSource({}, otherScope);
+    const claim = await addClaim(source.id, {}, otherScope);
+    const ingestion = await addIngestion(source.id, {}, otherScope);
+    for (const path of [
+      `/memories/${claim.id}`,
+      `/memories/${claim.id}/evidence`,
+      `/sources/${source.id}`,
+      `/ingestions/${ingestion.id}`,
+    ]) {
+      expect((await get(path)).status).toBe(404);
+      expect((await get(path, { workspace: "other" })).status).toBe(200);
+    }
+  });
+});
+
+describe("GET /v1/memories/:id", () => {
+  test("returns the memory without its embedding", async () => {
+    const source = await addSource();
+    const claim = await addClaim(source.id, {
+      embedding: new Array<number>(768).fill(0.1),
+      categories: ["work"],
+    });
+    const { status, json } = await get(`/memories/${claim.id}`);
+    expect(status).toBe(200);
+    expect(json.data).toEqual({
+      id: claim.id,
+      sourceId: source.id,
+      sourceTitle: "Notes",
+      content: "A fact",
+      kind: "fact",
+      status: "active",
+      retractionReason: null,
+      confidence: 1,
+      categories: ["work"],
+      metadata: {},
+      occurredAt: null,
+      forgetAfter: null,
+      recordedAt: claim.recordedAt.toISOString(),
+      updatedAt: claim.updatedAt.toISOString(),
+    });
+  });
+
+  test("returns retired memories, but never pending ones", async () => {
+    const { id: sourceId } = await addSource();
+    for (const status of ["superseded", "retracted", "expired"] as const) {
+      const claim = await addClaim(sourceId, {
+        status,
+        retractionReason: status === "retracted" ? "Wrong" : null,
+      });
+      const { json } = await get(`/memories/${claim.id}`);
+      expect(json.data.status).toBe(status);
+      expect(json.data.retractionReason).toBe(
+        status === "retracted" ? "Wrong" : null,
+      );
+    }
+    const pending = await addClaim(sourceId, { status: "pending_review" });
+    expect((await get(`/memories/${pending.id}`)).status).toBe(404);
+    expect((await get(`/memories/${pending.id}/evidence`)).status).toBe(404);
+  });
+
+  test("reports an active memory past forgetAfter as expired", async () => {
+    const { id: sourceId } = await addSource();
+    const past = await addClaim(sourceId, {
+      forgetAfter: new Date(Date.now() - HOUR),
+    });
+    const future = await addClaim(sourceId, {
+      forgetAfter: new Date(Date.now() + HOUR),
+    });
+    expect((await get(`/memories/${past.id}`)).json.data.status).toBe(
+      "expired",
+    );
+    expect((await get(`/memories/${future.id}`)).json.data.status).toBe(
+      "active",
+    );
+  });
+});
+
+describe("GET /v1/memories/:id/evidence", () => {
+  test("returns quotes in reading order, with the source of each chunk", async () => {
+    const older = await addSource({ title: "Older" });
+    const source = await addSource({ title: "Newer" });
+    const claim = await addClaim(source.id);
+    const oldChunk = await addChunk(older.id, 0, "Ada lives in Rome.");
+    const first = await addChunk(source.id, 0, "Hello. Ada moved.");
+    const second = await addChunk(source.id, 1, "To Oslo.");
+    const quote = (chunk: typeof first, excerpt: string) => ({
+      claimId: claim.id,
+      chunkId: chunk.id,
+      excerpt,
+      startOffset: chunk.rawText.indexOf(excerpt),
+      endOffset: chunk.rawText.indexOf(excerpt) + excerpt.length,
+    });
+    const bboxes = [{ page: 1, l: 0, t: 0, r: 5, b: 5 }];
+    await db.insert(schema.evidence).values([
+      quote(second, "To Oslo."),
+      { ...quote(first, "Ada moved."), bboxes },
+      quote(oldChunk, "Ada"),
+      {
+        claimId: claim.id,
+        chunkId: second.id,
+        excerpt: "Oslo",
+        startOffset: null,
+        endOffset: null,
+      },
+    ]);
+
+    const { status, json } = await get(`/memories/${claim.id}/evidence`);
+    expect(status).toBe(200);
+    const { evidence } = json.data;
+    expect(evidence).toHaveLength(4);
+    const own = evidence.filter((e: Json) => e.sourceId === source.id);
+    expect(own.map((e: Json) => e.excerpt)).toEqual([
+      "Ada moved.",
+      "To Oslo.",
+      "Oslo",
+    ]);
+    expect(own[0]).toMatchObject({ sourceTitle: "Newer", bboxes });
+    expect(first.rawText.slice(own[0].startOffset, own[0].endOffset)).toBe(
+      "Ada moved.",
+    );
+    expect(own[2]).toMatchObject({
+      startOffset: null,
+      endOffset: null,
+      bboxes: null,
+    });
+    // Kept from a memory of another source that this one replaced
+    expect(evidence.find((e: Json) => e.sourceId === older.id)).toMatchObject({
+      sourceTitle: "Older",
+      excerpt: "Ada",
+    });
+  });
+
+  test("returns an empty list for a memory without quotes", async () => {
+    const claim = await addClaim((await addSource()).id);
+    const { status, json } = await get(`/memories/${claim.id}/evidence`);
+    expect(status).toBe(200);
+    expect(json.data).toEqual({ evidence: [] });
+  });
+});
+
+describe("GET /v1/memories", () => {
+  test("filters by status, and lists due memories as expired", async () => {
+    const { id: sourceId } = await addSource();
+    const ids: Record<string, string> = {};
+    for (const status of [
+      "active",
+      "superseded",
+      "retracted",
+      "expired",
+      "pending_review",
+    ] as const) {
+      ids[status] = (await addClaim(sourceId, { status })).id;
+    }
+    ids.due = (
+      await addClaim(sourceId, { forgetAfter: new Date(Date.now() - HOUR) })
+    ).id;
+    const list = async (query: Record<string, string>) => {
+      const { json } = await get("/memories", { sourceId, ...query });
+      return json.data.memories.map((m: Json) => m.id).sort();
+    };
+    expect(await list({})).toEqual([ids.active]);
+    expect(await list({ status: "superseded" })).toEqual([ids.superseded]);
+    expect(await list({ status: "retracted" })).toEqual([ids.retracted]);
+    expect(await list({ status: "expired" })).toEqual(
+      [ids.expired, ids.due].sort(),
+    );
+  });
+
+  test("filters by kind, source and metadata", async () => {
+    const { id: sourceId } = await addSource();
+    const goal = await addClaim(sourceId, {
+      kind: "goal",
+      metadata: { team: "a", tags: ["x", "y"] },
+    });
+    await addClaim(sourceId, { metadata: { team: "b" } });
+    await addClaim((await addSource()).id, { kind: "goal" });
+    const list = async (query: Record<string, string>) =>
+      (await get("/memories", { sourceId, ...query })).json.data.memories.map(
+        (m: Json) => m.id,
+      );
+    expect(await list({})).toHaveLength(2);
+    expect(await list({ kind: "goal" })).toEqual([goal.id]);
+    expect(await list({ metadata: '{"team":"a"}' })).toEqual([goal.id]);
+    expect(await list({ metadata: '{"tags":["x","y"]}' })).toEqual([goal.id]);
+    // Whole values must match, as in search
+    expect(await list({ metadata: '{"tags":["x"]}' })).toEqual([]);
+    expect(await list({ sourceId: crypto.randomUUID() })).toEqual([]);
+  });
+
+  test("uses the same item shape as the single memory", async () => {
+    const { id: sourceId } = await addSource();
+    const claim = await addClaim(sourceId);
+    const { json } = await get("/memories", { sourceId });
+    const one = await get(`/memories/${claim.id}`);
+    expect(json.data).toEqual({ memories: [one.json.data], nextCursor: null });
+  });
+
+  test("pages without gaps or repeats while memories are added", async () => {
+    const { id: sourceId } = await addSource();
+    // Same millisecond, and partly the same microsecond
+    const expected: string[] = [];
+    for (const micros of ["000001", "000002", "000002", "000002", "000900"]) {
+      const { id } = await addClaim(sourceId);
+      await db
+        .update(schema.memoryClaims)
+        .set({
+          recordedAt: sql`${`2026-01-01T00:00:00.${micros}Z`}::timestamptz`,
+        })
+        .where(eq(schema.memoryClaims.id, id));
+      expected.push(id);
+    }
+    const pages = await readPages(
+      "/memories",
+      "memories",
+      { sourceId, limit: "2" },
+      () => addClaim(sourceId),
+    );
+    expect(pages.map((page) => page.length)).toEqual([2, 2, 1]);
+    const [oldest, ...rest] = expected;
+    const newest = rest.pop();
+    expect(pages.flat()).toEqual([
+      newest as string,
+      ...rest.sort().reverse(),
+      oldest,
+    ]);
+  });
+
+  test("rejects invalid queries", async () => {
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value)).toString("base64url");
+    const id = crypto.randomUUID();
+    for (const query of [
+      { status: "pending_review" },
+      { kind: "opinion" },
+      { sourceId: "nope" },
+      { limit: "0" },
+      { limit: "101" },
+      { limit: "" },
+      { limit: "1.5" },
+      { metadata: "nope" },
+      { metadata: "[]" },
+      { metadata: '{"a":"\\u0000"}' },
+      { statsu: "active" },
+      { cursor: "nope" },
+      { cursor: encode(["2026-02-31T00:00:00.000000Z", id]) },
+      { cursor: encode(["0000-01-01T00:00:00.000000Z", id]) },
+      { cursor: encode(["2026-01-01T00:00:00.000000Z", "nope"]) },
+    ] as Record<string, string>[]) {
+      const { status, json } = await get("/memories", query);
+      expect([query, status]).toEqual([query, 400]);
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+    }
+  });
+});
+
+describe("GET /v1/sources", () => {
+  test("returns one source with its summary, counts and latest ingestion", async () => {
+    const source = await addSource({
+      customId: "chat-1",
+      summary: "About Ada",
+      metadata: { team: "a" },
+    });
+    await addIngestion(source.id, {
+      status: "completed",
+      createdAt: new Date(Date.now() - HOUR),
+    });
+    const latest = await addIngestion(source.id, { status: "chunking" });
+    await addChunk(source.id, 0, "Ada");
+    await addClaim(source.id);
+    await addClaim(source.id);
+    await addClaim(source.id, { status: "superseded" });
+    await addClaim(source.id, { forgetAfter: new Date(Date.now() - HOUR) });
+
+    const { status, json } = await get(`/sources/${source.id}`);
+    expect(status).toBe(200);
+    expect(json.data).toEqual({
+      id: source.id,
+      customId: "chat-1",
+      title: "Notes",
+      summary: "About Ada",
+      metadata: { team: "a" },
+      taskType: "memory",
+      lastIngestedAt: null,
+      createdAt: source.createdAt.toISOString(),
+      updatedAt: source.updatedAt.toISOString(),
+      activeMemoryCount: 2,
+      chunkCount: 1,
+      latestIngestion: {
+        id: latest.id,
+        status: "chunking",
+        dreamingStatus: "pending",
+      },
+    });
+
+    const list = await get("/sources", { customId: "chat-1" });
+    const { summary: _, ...item } = json.data;
+    expect(list.json.data).toEqual({ sources: [item], nextCursor: null });
+  });
+
+  test("handles a source with nothing in it", async () => {
+    const source = await addSource({ title: null });
+    const { json } = await get(`/sources/${source.id}`);
+    expect(json.data).toMatchObject({
+      title: null,
+      summary: null,
+      activeMemoryCount: 0,
+      chunkCount: 0,
+      latestIngestion: null,
+    });
+  });
+
+  test("filters and pages, last updated first", async () => {
+    const metadata = { batch: crypto.randomUUID() };
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { id } = await addSource({
+        metadata,
+        taskType: i === 0 ? "only_rag" : "memory",
+        updatedAt: new Date(Date.UTC(2026, 0, 1 + i)),
+      });
+      ids.push(id);
+    }
+    const query = { metadata: JSON.stringify(metadata) };
+    const pages = await readPages("/sources", "sources", {
+      ...query,
+      limit: "2",
+    });
+    expect(pages.map((page) => page.length)).toEqual([2, 2, 1]);
+    expect(pages.flat()).toEqual([...ids].reverse());
+    const rag = await get("/sources", { ...query, taskType: "only_rag" });
+    expect(rag.json.data.sources.map((s: Json) => s.id)).toEqual([ids[0]]);
+    expect((await get("/sources", { customid: "x" })).status).toBe(400);
+  });
+});
+
+describe("GET /v1/ingestions/:id", () => {
+  const read = async (
+    values: Partial<typeof schema.ingestions.$inferInsert>,
+  ) => {
+    const { id } = await addIngestion((await addSource()).id, values);
+    const { status, json } = await get(`/ingestions/${id}`);
+    expect(status).toBe(200);
+    return json.data;
+  };
+
+  test("reports progress without raw text, storage keys or telemetry", async () => {
+    const data = await read({
+      status: "indexing",
+      totalChunks: 4,
+      processedChunks: 1,
+    });
+    expect(data).toMatchObject({
+      status: "indexing",
+      dreamingStatus: "pending",
+      totalChunks: 4,
+      processedChunks: 1,
+      failedChunks: 0,
+      completedAt: null,
+      error: null,
+    });
+    expect(Object.keys(data).sort()).toEqual([
+      "completedAt",
+      "createdAt",
+      "dreamingStatus",
+      "error",
+      "failedChunks",
+      "fileName",
+      "id",
+      "operation",
+      "processedChunks",
+      "repeatedIngestionIds",
+      "sourceId",
+      "sourceType",
+      "status",
+      "taskType",
+      "totalChunks",
+    ]);
+  });
+
+  test("describes failures without the stored error", async () => {
+    const errorMessage = "connect ECONNREFUSED postgres://user:pass@db/prod";
+    const failed = await read({ status: "failed", errorMessage });
+    expect(failed.error.stage).toBe("indexing");
+    const undreamed = await read({
+      status: "completed",
+      dreamingStatus: "failed",
+      errorMessage,
+    });
+    expect(undreamed.error.stage).toBe("dreaming");
+    expect(JSON.stringify([failed, undreamed])).not.toContain("postgres://");
+  });
+
+  test("reports completed, only_rag and repeated ingestions", async () => {
+    const done = await read({
+      status: "completed",
+      dreamingStatus: "completed",
+    });
+    expect(done).toMatchObject({ error: null, repeatedIngestionIds: null });
+    const rag = await read({
+      status: "completed",
+      dreamingStatus: "skipped",
+      taskType: "only_rag",
+    });
+    expect(rag).toMatchObject({ taskType: "only_rag", error: null });
+    const repeatedIngestionIds = [crypto.randomUUID()];
+    const repeat = await read({
+      status: "completed",
+      operation: "append",
+      dreamingStatus: "skipped",
+      repeatedIngestionIds,
+    });
+    expect(repeat).toMatchObject({ operation: "append", repeatedIngestionIds });
+  });
+});

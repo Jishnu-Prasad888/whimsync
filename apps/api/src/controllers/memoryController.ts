@@ -1,27 +1,12 @@
 import { successResponse } from "../lib/apiResponse";
-import { UnauthorizedError } from "../lib/errors";
+import { requireScope } from "../lib/requestScope";
 import type { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import type { IdParamSchema, ListMemoriesSchema } from "../schemas/read";
 import type { SearchSchema } from "../schemas/search";
 import { memoryIngestService } from "../services/memoryIngestService";
+import { memoryReadService } from "../services/memoryReadService";
 import { memorySearchService } from "../services/memorySearchService";
-import type { AppVariables, ValidatedContext } from "../types";
-
-/** Reads the identity, org and workspace attached by the guard chain. */
-function requireScope(c: {
-  get<K extends keyof AppVariables>(key: K): AppVariables[K];
-}) {
-  const user = c.get("user");
-  const orgId = c.get("orgId");
-  const workspace = c.get("workspace");
-
-  if (!user || !orgId || !workspace) {
-    throw new UnauthorizedError(
-      "Unauthorized: Missing identity, org or workspace context",
-    );
-  }
-
-  return { userId: user.id, orgId, workspaceId: workspace.id };
-}
+import type { ValidatedContext } from "../types";
 
 export class MemoryController {
   /**
@@ -96,6 +81,27 @@ export class MemoryController {
     });
 
     return successResponse(c, "Search completed", data);
+  }
+
+  /** Lists memories, newest first (`GET /v1/memories`). */
+  async list(c: ValidatedContext<"query", typeof ListMemoriesSchema>) {
+    const { workspace: _, ...query } = c.req.valid("query");
+    const data = await memoryReadService.list(requireScope(c), query);
+    return successResponse(c, "Memories retrieved", data);
+  }
+
+  /** Opens one memory (`GET /v1/memories/:id`). */
+  async getById(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    const data = await memoryReadService.getById(requireScope(c), id);
+    return successResponse(c, "Memory retrieved", data);
+  }
+
+  /** The quotes behind a memory (`GET /v1/memories/:id/evidence`). */
+  async getEvidence(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    const evidence = await memoryReadService.getEvidence(requireScope(c), id);
+    return successResponse(c, "Evidence retrieved", { evidence });
   }
 }
 

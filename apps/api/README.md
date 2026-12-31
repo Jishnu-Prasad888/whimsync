@@ -64,6 +64,27 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - If the query cannot be embedded, only keywords are searched and `degraded` is `true`. If it has no keywords either, the response is `503 SERVICE_UNAVAILABLE`.
   - Returns `404 NOT_FOUND` for an unknown workspace, or when any id in `sourceIds` is not in it.
 
+### Reading memories, sources and ingestions
+All of these need read access and `?workspace=<slug>`. As with search, there is no fallback to the default workspace. An id from another workspace is a `404 NOT_FOUND`.
+
+- `GET /v1/memories/:id`: Returns one memory: `id`, `sourceId`, `sourceTitle`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt` and `updatedAt`.
+  - Replaced (`superseded`), `retracted` and `expired` memories can still be opened. An active memory past its `forgetAfter` is reported as `expired`. A memory still under review is a `404`.
+- `GET /v1/memories/:id/evidence`: Returns `{ evidence }`, the exact quotes behind a memory. The list is empty when there are none.
+  - `startOffset` and `endOffset` are positions in the text of the chunk `chunkId`, not in the document. They can be `null`, and so can `bboxes`.
+  - `sourceId` is the source quoted from. It can differ from the memory's own source, because a memory that replaces another can keep its quotes.
+- `GET /v1/memories`: Lists memories, newest first, as `{ memories, nextCursor }`.
+  - Filters: `status` (`"active"` by default, `"superseded"`, `"retracted"` or `"expired"`), `kind`, `sourceId` and `metadata`.
+- `GET /v1/sources/:id`: Returns one source, with `summary`, `activeMemoryCount`, `chunkCount` (searchable chunks) and `latestIngestion`.
+  - `summary` is written while memories are extracted, so it is `null` before that and for `only_rag` sources.
+- `GET /v1/sources`: Lists sources, last updated first, as `{ sources, nextCursor }`. Items leave out `summary`.
+  - Filters: `customId`, `taskType` and `metadata`.
+- `GET /v1/ingestions/:id`: Shows whether an ingestion has finished or failed.
+  - `status` says when the content is searchable: `completed` or `failed` is final. `dreamingStatus` says when its memories are ready: `completed`, `skipped` or `failed`. It does not advance if `status` is `failed`.
+  - `error` is `null`, or `{ stage: "indexing" | "dreaming", message }`. The underlying error is only in the server logs and the database.
+  - `repeatedIngestionIds` is set when an append only repeated content the source already had.
+
+**Lists** take `limit` (1-100, default 20) and `cursor`. Pass `nextCursor` back with the same filters to get the next page. It is `null` on the last one. A source updated between pages moves to the front, so it can be missed until the list is read again. `metadata` is a URL-encoded JSON object, matched as in search. Unknown parameters are a `400`.
+
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.
 - `POST /v1/orgs`: Creates a new team organization (`{ "name": string }`).

@@ -86,6 +86,12 @@ export const memoryRelationEnum = pgEnum("memory_relation", [
   "DERIVES",
 ]);
 
+// Why a memory proposed by the model was not saved
+export const droppedClaimReasonEnum = pgEnum("dropped_claim_reason", [
+  "unsupported",
+  "duplicate",
+]);
+
 export const memoryChangeTypeEnum = pgEnum("memory_change_type", [
   "created",
   "replaced",

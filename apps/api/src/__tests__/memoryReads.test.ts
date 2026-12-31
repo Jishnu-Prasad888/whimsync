@@ -164,6 +164,7 @@ describe("Access rules shared by the read endpoints", () => {
     `/sources/${id}/chunks`,
     `/sources/${id}/impact`,
     `/ingestions/${id}`,
+    `/ingestions/${id}/explain`,
   ];
 
   for (const path of paths) {
@@ -213,6 +214,7 @@ describe("Access rules shared by the read endpoints", () => {
       `/sources/${source.id}/chunks`,
       `/sources/${source.id}/impact`,
       `/ingestions/${ingestion.id}`,
+      `/ingestions/${ingestion.id}/explain`,
     ]) {
       expect((await get(path)).status).toBe(404);
       expect((await get(path, { workspace: "other" })).status).toBe(200);

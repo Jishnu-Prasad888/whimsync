@@ -116,6 +116,7 @@ async function commitUnit(
     entityRelationships: result.entityRelationships,
     mutations: result.mutations,
     evidence,
+    droppedClaims: outcome.dropped,
   };
   try {
     await evaluateAndApplyMutations(payload);

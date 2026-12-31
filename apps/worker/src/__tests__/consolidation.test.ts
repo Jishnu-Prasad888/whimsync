@@ -472,6 +472,66 @@ describe("Consolidation run (`runConsolidation`)", () => {
     expect((await getIngestion(ingestionId)).dreamingStatus).toBe("failed");
   });
 
+  test("saves why proposed memories were dropped, with the slice they came from", async () => {
+    const { ingestionId, chunkIds } = await seedPendingChunks(scope, [
+      DECISION,
+      EXAM,
+    ]);
+    const [base] = decisionResult().claims;
+    const quoting = (excerpt: string, chunkIndex: number) => [
+      { chunkIndex, excerpt },
+    ];
+    const kept = {
+      ...base,
+      content: "The exam is soon.",
+      evidence: quoting("exam tomorrow", 1),
+    };
+    await runConsolidation(
+      { ...scope, mode: "instant", ingestionId },
+      {
+        finalAttempt: false,
+        config: CONFIG,
+        deps: {
+          jev: fakeJev,
+          extract: async () => ({
+            claims: [
+              kept,
+              { ...kept, tempId: "c2" },
+              {
+                ...base,
+                tempId: "c3",
+                content: "Made up",
+                evidence: quoting("never said this", 0),
+              },
+              { ...base, tempId: "c4", content: "No quote", evidence: [] },
+            ],
+            memoryRelationships: [],
+            entityRelationships: [],
+            mutations: [],
+          }),
+        },
+      },
+    );
+    const rows = await db
+      .select({
+        content: schema.droppedClaims.content,
+        reason: schema.droppedClaims.reason,
+        chunkId: schema.ingestionChunks.chunkId,
+      })
+      .from(schema.droppedClaims)
+      .leftJoin(
+        schema.ingestionChunks,
+        eq(schema.ingestionChunks.id, schema.droppedClaims.ingestionChunkId),
+      )
+      .where(eq(schema.droppedClaims.ingestionId, ingestionId))
+      .orderBy(schema.droppedClaims.content);
+    expect(rows).toEqual([
+      { content: "Made up", reason: "unsupported", chunkId: chunkIds[0] },
+      { content: "No quote", reason: "unsupported", chunkId: null },
+      { content: kept.content, reason: "duplicate", chunkId: chunkIds[1] },
+    ]);
+  });
+
   test("a failed mutation commit discards the unit's pending claims before the retry", async () => {
     const { chunkIds } = await seedPendingChunks(scope, [DECISION]);
     const claim = {

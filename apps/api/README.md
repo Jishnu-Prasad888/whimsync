@@ -122,6 +122,13 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `status` says when the content is searchable: `completed` or `failed` is final. `dreamingStatus` says when its memories are ready: `completed`, `skipped` or `failed`. It does not advance if `status` is `failed`.
   - `error` is `null`, or `{ stage: "indexing" | "dreaming", message }`. The underlying error is only in the server logs and the database.
   - `repeatedIngestionIds` is set when an append only repeated content the source already had.
+- `GET /v1/ingestions/:id/explain`: Shows what became of each piece of text the ingestion added, as `{ ingestion, totals, pieces, unplacedDroppedMemories, nextCursor }`. It takes `limit` (1-100, default 20) and `cursor`.
+  - Each piece has `chunkId`, `chunkIndex`, `text`, `startOffset` and `endOffset` (positions in the chunk), `outcome`, `reason`, `score`, `memories` and `droppedMemories`.
+  - `outcome` is `processed`, `filtered` (judged not worth remembering), `skipped` (search only), `failed` or `waiting`. `reason` says it in a sentence.
+  - `score` comes from the filter. It is `null` if the piece was not scored, because the filter was off, failed or has not run.
+  - `memories` are those that quote the piece, whatever their status now. `droppedMemories` were proposed but not saved, because their quote is not in the text (`unsupported`) or they repeat another one (`duplicate`). They are recorded only for text processed since this feature was deployed.
+  - `unplacedDroppedMemories` holds at most 20 dropped memories that could not be traced to one piece.
+  - An ingestion that only repeated existing content has no pieces. Its `repeatedIngestionIds` name the ingestions that have them.
 
 **Lists** take `limit` (1-100, default 20) and `cursor`. Pass `nextCursor` back with the same filters to get the next page. It is `null` on the last one. A source updated between pages moves to the front, so it can be missed until the list is read again. `metadata` is a URL-encoded JSON object, matched as in search. Unknown parameters are a `400`.
 

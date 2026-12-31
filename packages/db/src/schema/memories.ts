@@ -21,6 +21,7 @@ import {
   chunkStatusEnum,
   claimKindEnum,
   claimStatusEnum,
+  droppedClaimReasonEnum,
   memoryChangeTypeEnum,
   memoryRelationEnum,
   taskTypeEnum,
@@ -296,6 +297,51 @@ export const memoryRelationships = pgTable(
       "memory_rel_tx_interval_check",
       sql`${table.txExpiredAt} IS NULL OR ${table.txExpiredAt} >= ${table.txCreatedAt}`,
     ),
+  ],
+);
+
+/**
+ * Memories the model proposed that were not saved, kept only to explain an
+ * ingestion. Never search them: nothing in the source supports them.
+ */
+export const droppedClaims = pgTable(
+  "dropped_claims",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sourceId: uuid("source_id").notNull(),
+    ingestionId: uuid("ingestion_id").notNull(),
+    // Null when the model did not name a slice it was given
+    ingestionChunkId: uuid("ingestion_chunk_id").references(
+      () => ingestionChunks.id,
+      { onDelete: "cascade" },
+    ),
+    content: text("content").notNull(),
+    kind: claimKindEnum("kind").notNull(),
+    reason: droppedClaimReasonEnum("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("dropped_claims_ingestion_idx").on(table.ingestionId),
+    index("dropped_claims_slice_idx").on(table.ingestionChunkId),
+    foreignKey({
+      name: "fk_dropped_claims_ingestion",
+      columns: [table.ingestionId, table.sourceId],
+      foreignColumns: [ingestions.id, ingestions.sourceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "fk_dropped_claims_source",
+      columns: [table.sourceId, table.workspaceId],
+      foreignColumns: [sources.id, sources.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "fk_dropped_claims_workspace",
+      columns: [table.workspaceId, table.orgId],
+      foreignColumns: [workspaces.id, workspaces.orgId],
+    }).onDelete("cascade"),
   ],
 );
 

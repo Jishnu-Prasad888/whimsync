@@ -73,6 +73,11 @@ Enum chunk_dream_status {
   failed
 }
 
+Enum dropped_claim_reason {
+  unsupported
+  duplicate
+}
+
 Enum memory_change_type {
   created
   replaced
@@ -429,6 +434,26 @@ Table memory_relationships {
     - invalid_at IS NULL OR valid_at IS NULL OR invalid_at >= valid_at
     - tx_expired_at IS NULL OR tx_expired_at >= tx_created_at
   '''
+}
+
+Table dropped_claims {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  source_id uuid [not null]
+  ingestion_id uuid [not null]
+  ingestion_chunk_id uuid [note: 'Null when the model did not name a slice it was given']
+  content text [not null]
+  kind claim_kind [not null]
+  reason dropped_claim_reason [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    ingestion_id [type: btree, name: 'dropped_claims_ingestion_idx']
+    ingestion_chunk_id [type: btree, name: 'dropped_claims_slice_idx']
+  }
+
+  Note: 'Memories the model proposed that were not saved, kept only to explain an ingestion. Never searched. Deleted with their ingestion.'
 }
 
 Table memory_changes {

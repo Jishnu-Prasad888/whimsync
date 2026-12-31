@@ -356,8 +356,19 @@ export async function evaluateAndApplyMutations(
       });
     }
 
-    // 6. Mark the unit's chunks consolidated
+    // 6. Mark the unit's chunks consolidated, and keep what was not saved
     await markSpansConsolidated(tx, payload.spanIds);
+
+    if (payload.droppedClaims?.length) {
+      await tx.insert(schema.droppedClaims).values(
+        payload.droppedClaims.map(({ spanId, ...dropped }) => ({
+          ...scope,
+          ...dropped,
+          sourceId: payload.sourceId,
+          ingestionChunkId: spanId,
+        })),
+      );
+    }
 
     // 7. Log what changed. Last, because it locks the workspace's log.
     await recordMemoryChanges(tx, [

@@ -64,6 +64,13 @@ export const ListConflictsSchema = z.strictObject({
   sourceId: z.uuid().optional(),
 });
 
+export const ExplainIngestionSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  limit: IntegerParamSchema(1, 100).default(20),
+  // Reads on after this `chunkIndex`
+  cursor: IntegerParamSchema(0, 2_147_483_647).optional(),
+});
+
 export const ListChunksSchema = z
   .strictObject({
     workspace: WorkspaceSlugSchema,

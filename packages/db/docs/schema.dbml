@@ -366,6 +366,7 @@ Table memory_claims {
   categories text[]
   metadata jsonb [not null, default: `'{}'::jsonb`, note: 'Propagated from sources.metadata for join-free retrieval filtering']
   embedding vector(768) [note: '768-dim Gemini embedding stored inline (auto-TOASTed in Postgres; replaces polymorphic vectors table)']
+  is_user_correction boolean [not null, default: false, note: 'Written by a user to correct another claim, so no source text supports it']
 
   occurred_at timestamptz [note: 'Real-world occurrence timestamp']
   forget_after timestamptz [note: 'Temporary claims stop being retrievable after this time (retrieval filters forget_after IS NULL OR forget_after > now())']

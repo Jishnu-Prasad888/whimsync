@@ -1,20 +1,12 @@
-import { generateTextEmbedding } from "@whimsync/ai";
 import { and, db, eq, inArray, schema } from "@whimsync/db";
 import {
-  type EmbedQuery,
   type SearchParams,
   type SearchResponse,
   SearchUnavailableError,
   searchMemories,
 } from "@whimsync/retrieval";
+import { embedWithTimeout } from "../lib/embedding";
 import { NotFoundError, ServiceUnavailableError } from "../lib/errors";
-
-const EMBEDDING_TIMEOUT_MS = 5000;
-
-const embedWithTimeout: EmbedQuery = (query) =>
-  generateTextEmbedding(query, {
-    abortSignal: AbortSignal.timeout(EMBEDDING_TIMEOUT_MS),
-  });
 
 export class MemorySearchService {
   /** Hybrid search over one workspace. 404s when any id in `sourceIds` is not in it. */

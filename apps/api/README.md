@@ -67,7 +67,7 @@ All authenticated endpoints require an authenticated identity and an explicit or
 ### Reading memories, sources and ingestions
 Unless noted, these need read access. All need `?workspace=<slug>`. As with search, there is no fallback to the default workspace. An id from another workspace is a `404 NOT_FOUND`.
 
-- `GET /v1/memories/:id`: Returns one memory: `id`, `sourceId`, `sourceTitle`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt` and `updatedAt`.
+- `GET /v1/memories/:id`: Returns one memory: `id`, `sourceId`, `sourceTitle`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `isUserCorrection`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt` and `updatedAt`.
   - Replaced (`superseded`), `retracted` and `expired` memories can still be opened. An active memory past its `forgetAfter` is reported as `expired`. A memory still under review is a `404`.
 - `GET /v1/memories/:id/evidence`: Returns `{ evidence }`, the exact quotes behind a memory. The list is empty when there are none.
   - `startOffset` and `endOffset` are positions in the text of the chunk `chunkId`, not in the document. They can be `null`, and so can `bboxes`.
@@ -78,6 +78,11 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `versions` are memories, oldest first. `replacements` links them: `{ memoryId, replacedMemoryId, reason, replacedAt }`. One memory can replace several.
   - A retracted memory has no replacement. Its `retractionReason` says why.
   - Deleting a source, or ingesting with `mode: "replace"`, removes its versions for good. `truncated` is `true` if there are more than 200.
+- `PATCH /v1/memories/:id`: Corrects a memory and returns the new version. **Its `id` differs from the one in the URL.** The old version becomes `superseded`. Needs write access.
+  - Body: `{ "workspace": string, "content"?, "kind"?, "occurredAt"?, "forgetAfter"?, "reason"? }`, with at least one change. `content` is up to 2,000 characters and `reason` up to 500. Omitted fields keep their value, and `null` clears a time. Times are ISO 8601 with a time zone, and `forgetAfter` must be in the future.
+  - The new version has `isUserCorrection: true`. It starts without quotes or relationships, because those belong to the old version, which keeps its quotes.
+  - Content ingested later can replace a correction, as it can any memory. Both versions then stay in the history. Ingesting with `mode: "replace"` deletes the source's corrections with its other memories.
+  - A memory that is no longer active is a `409 CONFLICT`, so only one of two corrections at once succeeds. If the new content cannot be embedded, the response is `503 SERVICE_UNAVAILABLE` and nothing changes.
 - `POST /v1/memories/:id/forget`: Retracts a memory and returns it. Needs write access.
   - Body: `{ "workspace": string, "reason"?: string }`, with `reason` up to 500 characters.
   - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.

@@ -39,6 +39,7 @@ const memoryColumns = {
   retractionReason: claims.retractionReason,
   confidence: claims.confidence,
   categories: claims.categories,
+  isUserCorrection: claims.isUserCorrection,
   metadata: claims.metadata,
   occurredAt: claims.occurredAt,
   forgetAfter: claims.forgetAfter,

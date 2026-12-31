@@ -5,6 +5,7 @@ import {
   MAX_FILES_PER_REQUEST,
   MAX_TOTAL_BYTES,
 } from "@whimsync/core/queue";
+import { schema } from "@whimsync/db";
 import { z } from "zod";
 import {
   getExtension,
@@ -18,6 +19,9 @@ import {
   storableString,
 } from "./text";
 import { WorkspaceSlugSchema } from "./workspace";
+
+/** Longest corrected memory. It is one fact, and is embedded whole. */
+const MAX_MEMORY_CONTENT_CHARS = 2000;
 
 /**
  * Target source of an ingestion. Give `sourceId` or `customId` to append to (or
@@ -72,6 +76,42 @@ export const ForgetMemorySchema = z.strictObject({
   workspace: WorkspaceSlugSchema,
   reason: storableString(500).optional(),
 });
+
+/** An ISO 8601 time with a time zone, within what Postgres reads back. */
+const TimestampSchema = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value))
+  .refine(
+    (date) => date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999,
+    "Year must be between 1 and 9999",
+  );
+
+/** Omitted fields keep the value of the memory being corrected. */
+export const CorrectMemorySchema = z
+  .strictObject({
+    workspace: WorkspaceSlugSchema,
+    content: storableString(MAX_MEMORY_CONTENT_CHARS).optional(),
+    kind: z.enum(schema.claimKindEnum.enumValues).optional(),
+    // `null` clears the time
+    occurredAt: TimestampSchema.nullable().optional(),
+    forgetAfter: TimestampSchema.refine(
+      (date) => date.getTime() > Date.now(),
+      "Must be in the future",
+    )
+      .nullable()
+      .optional(),
+    reason: storableString(500).optional(),
+  })
+  .refine(
+    ({ workspace: _, reason: __, ...changes }) =>
+      Object.values(changes).some((value) => value !== undefined),
+    "Provide at least one of content, kind, occurredAt or forgetAfter",
+  );
+
+export type MemoryCorrection = Omit<
+  z.infer<typeof CorrectMemorySchema>,
+  "workspace"
+>;
 
 const SingleFileSchema = z
   .instanceof(File, { message: "Must be a valid file" })

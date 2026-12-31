@@ -104,7 +104,7 @@ async function readWorkspaceField(
     }
   }
 
-  if (c.req.method !== "POST" && c.req.method !== "PUT") {
+  if (!["POST", "PUT", "PATCH"].includes(c.req.method)) {
     return undefined;
   }
 

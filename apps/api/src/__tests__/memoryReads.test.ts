@@ -1,4 +1,14 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
+import * as embeddingService from "@whimsync/ai/embeddingService";
 import { db, eq, inArray, schema, sql } from "@whimsync/db";
 import { app } from "../index";
 import { orgService } from "../services/orgService";
@@ -227,6 +237,7 @@ describe("GET /v1/memories/:id", () => {
       retractionReason: null,
       confidence: 1,
       categories: ["work"],
+      isUserCorrection: false,
       metadata: {},
       occurredAt: null,
       forgetAfter: null,
@@ -769,6 +780,223 @@ describe("POST /v1/memories/:id/forget", () => {
     expect((await forget(claim.id, { raeson: "x" })).status).toBe(400);
     const { json } = await get(`/memories/${claim.id}`, other);
     expect(json.data.status).toBe("active");
+  });
+});
+
+describe("PATCH /v1/memories/:id", () => {
+  let embed: Mock<typeof embeddingService.generateTextEmbedding>;
+  const embedding = (value: number) =>
+    // Not parallel for different values, so cosine distance tells them apart
+    Array.from({ length: 768 }, (_, i) => (i === 0 ? value : 0.1));
+
+  beforeAll(() => {
+    embed = spyOn(embeddingService, "generateTextEmbedding");
+  });
+  beforeEach(() => {
+    embed.mockReset();
+    embed.mockResolvedValue(embedding(0.5));
+  });
+  afterAll(() => {
+    embed.mockRestore();
+  });
+
+  const correct = async (
+    id: string,
+    body: Record<string, unknown>,
+    userId = ownerId,
+    urlQuery = "",
+  ) => {
+    const res = await app.request(`/v1/memories/${id}${urlQuery}`, {
+      method: "PATCH",
+      headers: {
+        "x-test-clerk-user-id": userId,
+        "x-org-id": scope.orgId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ workspace: slug, ...body }),
+    });
+    return { status: res.status, json: (await res.json()) as Json };
+  };
+  const statusOf = async (id: string) =>
+    (await get(`/memories/${id}`)).json.data.status;
+
+  test("adds a new version without the old quotes and edges", async () => {
+    const { id: sourceId } = await addSource({ metadata: { team: "a" } });
+    const old = await addClaim(sourceId, {
+      content: "Quokkas live in Peru",
+      categories: ["animals"],
+      occurredAt: new Date("2026-01-01T00:00:00Z"),
+      embedding: embedding(0.1),
+    });
+    const rival = await addClaim(sourceId, { content: "Unrelated" });
+    const chunk = await addChunk(sourceId, 0, "Quokkas live in Peru");
+    await db.insert(schema.evidence).values({
+      claimId: old.id,
+      chunkId: chunk.id,
+      excerpt: "Quokkas live in Peru",
+    });
+    await db.insert(schema.memoryRelationships).values({
+      ...scope,
+      sourceClaimId: old.id,
+      targetClaimId: rival.id,
+      relation: "CONTRADICTS",
+    });
+
+    const { status, json } = await correct(old.id, {
+      content: "Quokkas live in Australia",
+      reason: "Wrong country",
+    });
+    expect(status).toBe(200);
+    expect(json.data.id).not.toBe(old.id);
+    expect(json.data).toMatchObject({
+      sourceId,
+      content: "Quokkas live in Australia",
+      kind: "fact",
+      status: "active",
+      isUserCorrection: true,
+      categories: ["animals"],
+      metadata: { team: "a" },
+      occurredAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(await statusOf(old.id)).toBe("superseded");
+
+    const quotes = await get(`/memories/${json.data.id}/evidence`);
+    expect(quotes.json.data.evidence).toEqual([]);
+    const oldQuotes = await get(`/memories/${old.id}/evidence`);
+    expect(oldQuotes.json.data.evidence).toHaveLength(1);
+    const edges = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(eq(schema.memoryRelationships.targetClaimId, rival.id));
+    expect(edges[0].txExpiredAt).not.toBeNull();
+
+    const history = await get(`/memories/${old.id}/history`);
+    expect(history.json.data.versions.map((v: Json) => v.id)).toEqual([
+      old.id,
+      json.data.id,
+    ]);
+    expect(history.json.data.replacements).toMatchObject([
+      {
+        memoryId: json.data.id,
+        replacedMemoryId: old.id,
+        reason: "Wrong country",
+      },
+    ]);
+
+    const search = await app.request("/v1/memories/search", {
+      method: "POST",
+      headers: {
+        "x-test-clerk-user-id": ownerId,
+        "x-org-id": scope.orgId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ workspace: slug, query: "quokkas" }),
+    });
+    const found = ((await search.json()) as Json).data.results;
+    // Neither the old version nor the chunk that states it
+    expect(
+      found
+        .filter((r: Json) => r.content.includes("Quokkas"))
+        .map((r: Json) => r.id),
+    ).toEqual([json.data.id]);
+  });
+
+  test("changes only the given fields, and embeds only new content", async () => {
+    const { id: sourceId } = await addSource();
+    const forgetAfter = new Date(Date.now() + HOUR);
+    const old = await addClaim(sourceId, {
+      occurredAt: new Date("2026-01-01T00:00:00Z"),
+      forgetAfter,
+      embedding: embedding(0.3),
+    });
+    const { json } = await correct(old.id, {
+      kind: "goal",
+      occurredAt: null,
+    });
+    expect(json.data).toMatchObject({
+      content: "A fact",
+      kind: "goal",
+      occurredAt: null,
+      forgetAfter: forgetAfter.toISOString(),
+    });
+    expect(embed).not.toHaveBeenCalled();
+    const stored = await db
+      .select({ embedding: schema.memoryClaims.embedding })
+      .from(schema.memoryClaims)
+      .where(eq(schema.memoryClaims.id, json.data.id));
+    expect(stored[0].embedding?.[0]).toBeCloseTo(0.3);
+  });
+
+  test("lets one of two corrections at once through", async () => {
+    const old = await addClaim((await addSource()).id);
+    const results = await Promise.all([
+      correct(old.id, { content: "One" }),
+      correct(old.id, { content: "Two" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const { json } = await get(`/memories/${old.id}/history`);
+    expect(json.data.versions).toHaveLength(2);
+  });
+
+  test("409s for memories that are no longer active", async () => {
+    const { id: sourceId } = await addSource();
+    for (const values of [
+      { status: "superseded" },
+      { status: "retracted" },
+      { status: "expired" },
+      { forgetAfter: new Date(Date.now() - HOUR) },
+    ] as const) {
+      const claim = await addClaim(sourceId, values);
+      const { status } = await correct(claim.id, { content: "New" });
+      expect(status).toBe(409);
+    }
+    expect(embed).not.toHaveBeenCalled();
+  });
+
+  test("503s and changes nothing when embedding fails", async () => {
+    const claim = await addClaim((await addSource()).id);
+    embed.mockRejectedValue(new Error("secret upstream detail"));
+    const { status, json } = await correct(claim.id, { content: "New" });
+    expect(status).toBe(503);
+    expect(JSON.stringify(json)).not.toContain("secret");
+    expect(await statusOf(claim.id)).toBe("active");
+  });
+
+  test("checks access, scope and the body", async () => {
+    const source = await addSource({}, otherScope);
+    const claim = await addClaim(source.id, {}, otherScope);
+    const mine = await addClaim((await addSource()).id);
+    const pending = await addClaim(mine.sourceId, {
+      status: "pending_review",
+    });
+    const content = "New";
+    const other = { workspace: "other", content };
+    expect((await correct(claim.id, other, memberId)).status).toBe(403);
+    expect((await correct(claim.id, { content })).status).toBe(404);
+    // The body decides, whatever the URL says
+    expect(
+      (await correct(claim.id, { content }, ownerId, "?workspace=other"))
+        .status,
+    ).toBe(404);
+    expect((await correct(pending.id, { content })).status).toBe(404);
+    for (const body of [
+      { workspace: undefined, content },
+      {},
+      { reason: "Only a reason" },
+      { content: " " },
+      { content: "x".repeat(2001) },
+      { content: "A fact" }, // Nothing changes
+      { kind: "rumour" },
+      { occurredAt: "yesterday" },
+      { occurredAt: "0000-01-01T00:00:00Z" },
+      { occurredAt: "9999-12-31T23:59:59-10:00" },
+      { forgetAfter: "2020-01-01T00:00:00Z" },
+      { forgetAfter: null }, // Already empty
+      { content, conten: "typo" },
+    ]) {
+      expect((await correct(mine.id, body)).status).toBe(400);
+    }
+    expect(await statusOf(mine.id)).toBe("active");
   });
 });
 

@@ -172,6 +172,8 @@ export const memoryClaims = pgTable(
       .notNull()
       .default({}),
     embedding: vector("embedding", { dimensions: EMBEDDING_DIMENSIONS }),
+    // Written by a user to correct another claim, so no source text supports it
+    isUserCorrection: boolean("is_user_correction").notNull().default(false),
 
     // Real-world occurrence time, when the source text states one
     occurredAt: timestamp("occurred_at", { withTimezone: true }),

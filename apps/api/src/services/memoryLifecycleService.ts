@@ -1,9 +1,53 @@
 import { and, db, eq, ne, retireEdges, schema, sql } from "@whimsync/db";
-import { ConflictError, NotFoundError } from "../lib/errors";
+import { embedWithTimeout } from "../lib/embedding";
+import {
+  ConflictError,
+  NotFoundError,
+  ServiceUnavailableError,
+  ValidationError,
+} from "../lib/errors";
+import type { MemoryCorrection } from "../schemas/memory";
 import type { WorkspaceScope } from "../types";
 import { memoryReadService } from "./memoryReadService";
 
 const claims = schema.memoryClaims;
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Locks a memory, so a consolidation cannot replace it at the same time. */
+async function lockMemory(tx: Transaction, scope: WorkspaceScope, id: string) {
+  const [row] = await tx
+    .select({
+      claim: claims,
+      expired: sql<boolean>`coalesce(${claims.forgetAfter} <= now(), false)`,
+    })
+    .from(claims)
+    .where(
+      and(
+        eq(claims.id, id),
+        eq(claims.workspaceId, scope.workspaceId),
+        ne(claims.status, "pending_review"),
+      ),
+    )
+    .for("no key update");
+  if (!row) throw new NotFoundError("Memory");
+  const { claim, expired } = row;
+  return {
+    claim,
+    status: claim.status === "active" && expired ? "expired" : claim.status,
+  };
+}
+
+function requireActive(status: string, action: string) {
+  if (status !== "active") {
+    throw new ConflictError(
+      `Only an active memory can be ${action}. This one is ${status}.`,
+    );
+  }
+}
+
+const sameTime = (a: Date | null, b: Date | null) =>
+  a?.getTime() === b?.getTime();
 
 export class MemoryLifecycleService {
   /**
@@ -12,29 +56,9 @@ export class MemoryLifecycleService {
    */
   async forget(scope: WorkspaceScope, id: string, reason?: string) {
     await db.transaction(async (tx) => {
-      // Locked, so a consolidation cannot replace it at the same time
-      const [claim] = await tx
-        .select({
-          status: claims.status,
-          expired: sql<boolean>`coalesce(${claims.forgetAfter} <= now(), false)`,
-        })
-        .from(claims)
-        .where(
-          and(
-            eq(claims.id, id),
-            eq(claims.workspaceId, scope.workspaceId),
-            ne(claims.status, "pending_review"),
-          ),
-        )
-        .for("no key update");
-      if (!claim) throw new NotFoundError("Memory");
-      if (claim.status === "retracted") return;
-      if (claim.status !== "active" || claim.expired) {
-        const status = claim.status === "active" ? "expired" : claim.status;
-        throw new ConflictError(
-          `Only an active memory can be forgotten. This one is ${status}.`,
-        );
-      }
+      const { status } = await lockMemory(tx, scope, id);
+      if (status === "retracted") return;
+      requireActive(status, "forgotten");
       await tx
         .update(claims)
         .set({
@@ -46,6 +70,95 @@ export class MemoryLifecycleService {
       await retireEdges(tx, scope.workspaceId, [id]);
     });
     return memoryReadService.getById(scope, id);
+  }
+
+  /**
+   * Replaces a memory with a corrected one and returns the new one. It starts
+   * without quotes or relationships: those describe the old content.
+   */
+  async correct(
+    scope: WorkspaceScope,
+    id: string,
+    { reason, ...changes }: MemoryCorrection,
+  ) {
+    // Checked again once locked. Here it saves an embedding call.
+    const current = await memoryReadService.getById(scope, id);
+    requireActive(current.status, "corrected");
+    const embedding =
+      changes.content !== undefined && changes.content !== current.content
+        ? await embedWithTimeout(changes.content).catch((error) => {
+            console.error("[MemoryLifecycle] Embedding failed", error);
+            throw new ServiceUnavailableError(
+              "The correction could not be embedded. Try again later.",
+            );
+          })
+        : undefined;
+
+    const correctedId = await db.transaction(async (tx) => {
+      // The source first, as elsewhere. Sharing it keeps an append from
+      // changing the metadata copied below.
+      const [source] = await tx
+        .select({ metadata: schema.sources.metadata })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, current.sourceId))
+        .for("share");
+      if (!source) throw new NotFoundError("Memory");
+      const { claim, status } = await lockMemory(tx, scope, id);
+      requireActive(status, "corrected");
+
+      const next = {
+        content: changes.content ?? claim.content,
+        kind: changes.kind ?? claim.kind,
+        // `null` clears a time, so only `undefined` keeps it
+        occurredAt:
+          changes.occurredAt === undefined
+            ? claim.occurredAt
+            : changes.occurredAt,
+        forgetAfter:
+          changes.forgetAfter === undefined
+            ? claim.forgetAfter
+            : changes.forgetAfter,
+      };
+      if (
+        next.content === claim.content &&
+        next.kind === claim.kind &&
+        sameTime(next.occurredAt, claim.occurredAt) &&
+        sameTime(next.forgetAfter, claim.forgetAfter)
+      ) {
+        throw new ValidationError("The correction changes nothing");
+      }
+
+      const [corrected] = await tx
+        .insert(claims)
+        .values({
+          ...next,
+          orgId: claim.orgId,
+          workspaceId: claim.workspaceId,
+          sourceId: claim.sourceId,
+          status: "active",
+          isUserCorrection: true,
+          categories: claim.categories,
+          metadata: source.metadata,
+          embedding: embedding ?? claim.embedding,
+        })
+        .returning({ id: claims.id });
+      await tx
+        .update(claims)
+        .set({ status: "superseded", updatedAt: sql`now()` })
+        .where(eq(claims.id, id));
+      await retireEdges(tx, scope.workspaceId, [id]);
+      await tx.insert(schema.memoryRelationships).values({
+        orgId: claim.orgId,
+        workspaceId: claim.workspaceId,
+        sourceClaimId: corrected.id,
+        targetClaimId: id,
+        relation: "UPDATES",
+        reason: reason ?? null,
+        validAt: sql`now()`,
+      });
+      return corrected.id;
+    });
+    return memoryReadService.getById(scope, correctedId);
   }
 }
 

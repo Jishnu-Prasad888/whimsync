@@ -1,6 +1,7 @@
 import { successResponse } from "../lib/apiResponse";
 import { requireScope } from "../lib/requestScope";
 import type {
+  CorrectMemorySchema,
   CreateMemorySchema,
   ForgetMemorySchema,
   UploadMemorySchema,
@@ -114,6 +115,17 @@ export class MemoryController {
     const { id } = c.req.valid("param");
     const data = await memoryReadService.getHistory(requireScope(c), id);
     return successResponse(c, "Memory history retrieved", data);
+  }
+
+  /** Replaces a memory with a corrected one (`PATCH /v1/memories/:id`). */
+  async correct(c: ValidatedIdContext<"json", typeof CorrectMemorySchema>) {
+    const { workspace: _, ...correction } = c.req.valid("json");
+    const data = await memoryLifecycleService.correct(
+      requireScope(c),
+      c.req.valid("param").id,
+      correction,
+    );
+    return successResponse(c, "Memory corrected", data);
   }
 
   /** Retracts a memory (`POST /v1/memories/:id/forget`). */

@@ -13,6 +13,7 @@ import {
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import {
+  CorrectMemorySchema,
   CreateMemorySchema,
   ForgetMemorySchema,
   UploadMemorySchema,
@@ -68,6 +69,15 @@ router.get(
   validate("query", WorkspaceQuerySchema),
   workspaceAuthGuard("read"),
   (c) => memoryController.getById(c),
+);
+
+router.patch(
+  "/:id",
+  bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
+  validate("param", IdParamSchema),
+  validate("json", CorrectMemorySchema),
+  workspaceAuthGuard("write", { bodyOnly: true }),
+  (c) => memoryController.correct(c),
 );
 
 router.get(

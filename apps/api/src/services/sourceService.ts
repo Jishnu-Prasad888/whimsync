@@ -5,7 +5,10 @@ import {
   db,
   desc,
   eq,
+  gt,
+  gte,
   inArray,
+  lt,
   or,
   type SQL,
   schema,
@@ -15,7 +18,7 @@ import { metadataConditions, retrievableClaims } from "@whimsync/retrieval";
 import type { z } from "zod";
 import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
 import { NotFoundError } from "../lib/errors";
-import type { ListSourcesSchema } from "../schemas/read";
+import type { ListChunksSchema, ListSourcesSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
 import { releaseIngestionArtifacts } from "./storageCleanup";
 
@@ -31,6 +34,7 @@ const {
 } = schema;
 
 type ListQuery = Omit<z.infer<typeof ListSourcesSchema>, "workspace">;
+type ChunksQuery = Omit<z.infer<typeof ListChunksSchema>, "workspace">;
 
 const sourceColumns = {
   id: sources.id,
@@ -238,6 +242,85 @@ export class SourceService {
     });
 
     await releaseIngestionArtifacts(released);
+  }
+
+  /** The source's text in reading order, from a cursor or around one chunk. */
+  async listChunks(scope: WorkspaceScope, id: string, query: ChunksQuery) {
+    const inSource = and(
+      eq(chunks.sourceId, id),
+      eq(chunks.workspaceId, scope.workspaceId),
+    );
+    const read = (position: SQL | undefined, order: SQL, limit: number) =>
+      db
+        .select({
+          id: chunks.id,
+          chunkIndex: chunks.chunkIndex,
+          text: chunks.rawText,
+          headingPath: chunks.headingPath,
+          startOffset: chunks.chunkStartOffset,
+          endOffset: chunks.chunkEndOffset,
+          offsetsApproximate: chunks.offsetsApproximate,
+        })
+        .from(chunks)
+        .where(and(inSource, position))
+        .orderBy(order)
+        .limit(limit);
+    // One extra row tells whether there is more to read
+    const page = <Row extends { chunkIndex: number }>(
+      rows: Row[],
+      limit: number,
+    ) => {
+      const items = rows.slice(0, limit);
+      const more = rows.length > limit;
+      return {
+        chunks: items,
+        nextCursor: more ? String(items.at(-1)?.chunkIndex) : null,
+      };
+    };
+
+    const [source] = await db
+      .select({ id: sources.id })
+      .from(sources)
+      .where(
+        and(eq(sources.id, id), eq(sources.workspaceId, scope.workspaceId)),
+      );
+    if (!source) throw new NotFoundError("Source");
+
+    if (!query.around) {
+      const position =
+        query.cursor === undefined
+          ? undefined
+          : gt(chunks.chunkIndex, query.cursor);
+      const rows = await read(
+        position,
+        asc(chunks.chunkIndex),
+        query.limit + 1,
+      );
+      return page(rows, query.limit);
+    }
+
+    const [center] = await db
+      .select({ index: chunks.chunkIndex })
+      .from(chunks)
+      .where(and(inSource, eq(chunks.id, query.around)));
+    if (!center) throw new NotFoundError("Chunk");
+    const { before = 2, after = 2 } = query;
+    const [earlier, rest] = await Promise.all([
+      before > 0
+        ? read(
+            lt(chunks.chunkIndex, center.index),
+            desc(chunks.chunkIndex),
+            before,
+          )
+        : [],
+      read(
+        gte(chunks.chunkIndex, center.index),
+        asc(chunks.chunkIndex),
+        after + 2,
+      ),
+    ]);
+    const window = page(rest, after + 1);
+    return { ...window, chunks: [...earlier.reverse(), ...window.chunks] };
   }
 }
 

@@ -27,14 +27,17 @@ const JsonObjectParamSchema = z.string().transform((raw, ctx) => {
   }
 });
 
-const PageFields = {
-  workspace: WorkspaceSlugSchema,
-  limit: z
+/** A whole number sent as a query parameter. */
+const IntegerParamSchema = (min: number, max: number) =>
+  z
     .string()
     .regex(/^\d+$/)
     .transform(Number)
-    .pipe(z.number().min(1).max(100))
-    .default(20),
+    .pipe(z.number().min(min).max(max));
+
+const PageFields = {
+  workspace: WorkspaceSlugSchema,
+  limit: IntegerParamSchema(1, 100).default(20),
   cursor: CursorParamSchema.optional(),
 };
 
@@ -48,6 +51,24 @@ export const ListMemoriesSchema = z.strictObject({
   sourceId: z.uuid().optional(),
   metadata: JsonObjectParamSchema.optional(),
 });
+
+export const ListChunksSchema = z
+  .strictObject({
+    workspace: WorkspaceSlugSchema,
+    limit: IntegerParamSchema(1, 100).default(20),
+    // Reads on after this `chunkIndex`
+    cursor: IntegerParamSchema(0, 2_147_483_647).optional(),
+    around: z.uuid().optional(),
+    before: IntegerParamSchema(0, 20).optional(),
+    after: IntegerParamSchema(0, 20).optional(),
+  })
+  .refine((q) => !(q.around && q.cursor !== undefined), {
+    message: "Provide either around or cursor, not both",
+  })
+  .refine(
+    (q) => q.around || (q.before === undefined && q.after === undefined),
+    { message: "before and after need around" },
+  );
 
 export const ListSourcesSchema = z.strictObject({
   ...PageFields,

@@ -9,6 +9,7 @@ import {
 import { clerkAuth } from "../middleware/clerkAuth";
 import {
   IdParamSchema,
+  ListChunksSchema,
   ListSourcesSchema,
   WorkspaceQuerySchema,
 } from "../schemas/read";
@@ -32,6 +33,14 @@ router.get(
   validate("query", WorkspaceQuerySchema),
   workspaceAuthGuard("read"),
   (c) => sourceController.getById(c),
+);
+
+router.get(
+  "/:id/chunks",
+  validate("param", IdParamSchema),
+  validate("query", ListChunksSchema),
+  workspaceAuthGuard("read"),
+  (c) => sourceController.listChunks(c),
 );
 
 router.delete(

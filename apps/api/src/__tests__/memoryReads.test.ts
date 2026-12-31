@@ -151,6 +151,7 @@ describe("Access rules shared by the read endpoints", () => {
     `/memories/${id}/history`,
     "/sources",
     `/sources/${id}`,
+    `/sources/${id}/chunks`,
     `/ingestions/${id}`,
   ];
 
@@ -198,6 +199,7 @@ describe("Access rules shared by the read endpoints", () => {
       `/memories/${claim.id}/evidence`,
       `/memories/${claim.id}/history`,
       `/sources/${source.id}`,
+      `/sources/${source.id}/chunks`,
       `/ingestions/${ingestion.id}`,
     ]) {
       expect((await get(path)).status).toBe(404);
@@ -881,6 +883,94 @@ describe("GET /v1/memories/:id/history", () => {
     expect(json.data.truncated).toBe(true);
     expect(json.data.versions).toHaveLength(200);
     expect(json.data.replacements).toHaveLength(199);
+  });
+});
+
+describe("GET /v1/sources/:id/chunks", () => {
+  const indexes = (json: Json) =>
+    json.data.chunks.map((c: Json) => c.chunkIndex);
+
+  test("pages through the text in order", async () => {
+    const source = await addSource();
+    // Inserted out of order, with a gap
+    for (const i of [3, 0, 5, 1, 2]) await addChunk(source.id, i, `text ${i}`);
+    const path = `/sources/${source.id}/chunks`;
+    const first = await get(path, { limit: "3" });
+    expect(first.status).toBe(200);
+    expect(indexes(first.json)).toEqual([0, 1, 2]);
+    expect(first.json.data.chunks[0]).toEqual({
+      id: expect.any(String),
+      chunkIndex: 0,
+      text: "text 0",
+      headingPath: null,
+      startOffset: 0,
+      endOffset: 6,
+      offsetsApproximate: false,
+    });
+    const cursor = first.json.data.nextCursor;
+    const last = await get(path, { limit: "3", cursor });
+    expect(indexes(last.json)).toEqual([3, 5]);
+    expect(last.json.data.nextCursor).toBeNull();
+  });
+
+  test("reads around a quote, whose offsets match the text", async () => {
+    const source = await addSource();
+    const rows = [];
+    for (let i = 0; i < 7; i++) {
+      rows.push(await addChunk(source.id, i, `👋 Ada said ${i}.`));
+    }
+    const quoted = rows[3];
+    const claim = await addClaim(source.id);
+    const startOffset = quoted.rawText.indexOf("said 3");
+    await db.insert(schema.evidence).values({
+      claimId: claim.id,
+      chunkId: quoted.id,
+      excerpt: "said 3",
+      startOffset,
+      endOffset: startOffset + 6,
+    });
+    const [quote] = (await get(`/memories/${claim.id}/evidence`)).json.data
+      .evidence;
+
+    const path = `/sources/${quote.sourceId}/chunks`;
+    const around = quote.chunkId;
+    const { json } = await get(path, { around, before: "1", after: "2" });
+    expect(indexes(json)).toEqual([2, 3, 4, 5]);
+    const text = json.data.chunks[1].text;
+    expect(text.slice(quote.startOffset, quote.endOffset)).toBe(quote.excerpt);
+    // The cursor reads on after the window
+    const { nextCursor: cursor } = json.data;
+    expect(indexes((await get(path, { cursor })).json)).toEqual([6]);
+
+    expect(indexes((await get(path, { around })).json)).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+    const only = await get(path, { around, before: "0", after: "0" });
+    expect(indexes(only.json)).toEqual([3]);
+    const start = await get(path, { around: rows[0].id, after: "20" });
+    expect(indexes(start.json)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(start.json.data.nextCursor).toBeNull();
+  });
+
+  test("rejects other sources' chunks and invalid queries", async () => {
+    const source = await addSource();
+    const path = `/sources/${source.id}/chunks`;
+    expect((await get(path)).json.data).toEqual({
+      chunks: [],
+      nextCursor: null,
+    });
+    const foreign = await addChunk((await addSource()).id, 0, "x");
+    expect((await get(path, { around: foreign.id })).status).toBe(404);
+    for (const query of [
+      { around: "nope" },
+      { around: foreign.id, cursor: "1" },
+      { before: "1" },
+      { around: foreign.id, after: "21" },
+      { cursor: "-1" },
+      { cursor: "99999999999" },
+    ] as Record<string, string>[]) {
+      expect([query, (await get(path, query)).status]).toEqual([query, 400]);
+    }
   });
 });
 

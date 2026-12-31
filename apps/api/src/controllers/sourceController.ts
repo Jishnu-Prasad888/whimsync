@@ -1,8 +1,12 @@
 import { successResponse } from "../lib/apiResponse";
 import { requireScope } from "../lib/requestScope";
-import type { IdParamSchema, ListSourcesSchema } from "../schemas/read";
+import type {
+  IdParamSchema,
+  ListChunksSchema,
+  ListSourcesSchema,
+} from "../schemas/read";
 import { sourceService } from "../services/sourceService";
-import type { ValidatedContext } from "../types";
+import type { ValidatedContext, ValidatedIdContext } from "../types";
 
 export class SourceController {
   /** Lists sources, last updated first (`GET /v1/sources`). */
@@ -24,6 +28,14 @@ export class SourceController {
     const { id } = c.req.valid("param");
     await sourceService.delete(requireScope(c), id);
     return successResponse(c, "Source deleted", { id });
+  }
+
+  /** Reads the source's text (`GET /v1/sources/:id/chunks`). */
+  async listChunks(c: ValidatedIdContext<"query", typeof ListChunksSchema>) {
+    const { workspace: _, ...query } = c.req.valid("query");
+    const { id } = c.req.valid("param");
+    const data = await sourceService.listChunks(requireScope(c), id, query);
+    return successResponse(c, "Chunks retrieved", data);
   }
 }
 

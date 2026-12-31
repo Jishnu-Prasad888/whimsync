@@ -2,7 +2,7 @@ import { schema } from "@whimsync/db";
 import { z } from "zod";
 import { ChangesSinceSchema } from "../lib/changeCursor";
 import { CursorParamSchema } from "../lib/cursor";
-import { StorableJsonObjectSchema, storableString } from "./text";
+import { hasNoNul, StorableJsonObjectSchema, storableString } from "./text";
 import { WorkspaceSlugSchema } from "./workspace";
 
 export const IdParamSchema = z.object({ id: z.uuid() });
@@ -57,6 +57,21 @@ export const ListChangesSchema = z.strictObject({
   workspace: WorkspaceSlugSchema,
   since: ChangesSinceSchema.optional(),
   limit: IntegerParamSchema(1, 500).default(100),
+});
+
+export const ListEntitiesSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  limit: IntegerParamSchema(1, 100).default(20),
+  type: storableString(100).optional(),
+  name: storableString(200).optional(),
+  // The normalized name of the last entity, base64url-encoded
+  cursor: z
+    .string()
+    .regex(/^[\w-]+$/)
+    .max(10_000)
+    .transform((raw) => Buffer.from(raw, "base64url").toString("utf8"))
+    .refine(hasNoNul, "Invalid cursor")
+    .optional(),
 });
 
 export const ProfileSchema = z.strictObject({

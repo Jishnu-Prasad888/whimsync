@@ -1,0 +1,25 @@
+import { Hono } from "hono";
+import { entityController } from "../controllers/entityController";
+import { validate } from "../lib/validate";
+import {
+  authGuard,
+  orgGuard,
+  workspaceAuthGuard,
+} from "../middleware/authMiddleware";
+import { clerkAuth } from "../middleware/clerkAuth";
+import { ListEntitiesSchema } from "../schemas/read";
+import type { AppVariables } from "../types";
+
+const router = new Hono<{ Variables: AppVariables }>();
+
+router.use("*", clerkAuth, authGuard(), orgGuard());
+
+// Validated first: without a `workspace` the guard would check the default one
+router.get(
+  "/",
+  validate("query", ListEntitiesSchema),
+  workspaceAuthGuard("read"),
+  (c) => entityController.list(c),
+);
+
+export const entityRoutes = router;

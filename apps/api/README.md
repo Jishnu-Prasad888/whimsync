@@ -99,6 +99,10 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.
   - Forgetting it again changes nothing. A `superseded` or `expired` memory is a `409 CONFLICT`.
   - The source text is kept, so search can still return a chunk that states the fact alongside other current memories. Ingesting the fact again creates a new memory.
+- `GET /v1/entities`: Lists the people, projects, tools and other things named in current memories, by name, as `{ entities, nextCursor }`.
+  - Each has `id`, `name`, `type`, `aliases`, `firstSeenAt`, `lastSeenAt` and `memoryCount`. Entities with no current memories are left out.
+  - Filters: `type` (exact) and `name` (part of the name or an alias, ignoring case).
+  - For now every `type` is `concept` and `aliases` is empty, so different names for one thing are separate entities (#59).
 - `GET /v1/profile`: Returns what the workspace knows as Markdown for a prompt: `{ text, memories, totalMemories, generatedAt }`.
   - `maxLength` is the most characters `text` may have (100-50,000, default 4,000).
   - It lists current memories under Preferences, Decisions, Goals and Facts. The sections take turns adding their newest memory until nothing more fits, from the newest 200 of each. No model is used.

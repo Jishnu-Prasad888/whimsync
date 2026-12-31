@@ -6,6 +6,7 @@ import { MAX_UPLOAD_BODY_BYTES } from "./config/constants";
 import { allowedOrigins } from "./config/cors";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { conflictRoutes } from "./routes/conflictRoutes";
+import { entityRoutes } from "./routes/entityRoutes";
 import { ingestionRoutes } from "./routes/ingestionRoutes";
 import { memoryRoutes } from "./routes/memoryRoutes";
 import { orgRoutes } from "./routes/orgRoutes";
@@ -35,6 +36,7 @@ app.route("/v1/sources", sourceRoutes);
 app.route("/v1/ingestions", ingestionRoutes);
 app.route("/v1/conflicts", conflictRoutes);
 app.route("/v1/profile", profileRoutes);
+app.route("/v1/entities", entityRoutes);
 
 // Global Error Handler
 app.onError(errorHandler);

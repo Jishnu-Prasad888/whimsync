@@ -148,6 +148,7 @@ describe("Access rules shared by the read endpoints", () => {
     "/memories",
     `/memories/${id}`,
     `/memories/${id}/evidence`,
+    `/memories/${id}/history`,
     "/sources",
     `/sources/${id}`,
     `/ingestions/${id}`,
@@ -195,6 +196,7 @@ describe("Access rules shared by the read endpoints", () => {
     for (const path of [
       `/memories/${claim.id}`,
       `/memories/${claim.id}/evidence`,
+      `/memories/${claim.id}/history`,
       `/sources/${source.id}`,
       `/ingestions/${ingestion.id}`,
     ]) {
@@ -765,6 +767,120 @@ describe("POST /v1/memories/:id/forget", () => {
     expect((await forget(claim.id, { raeson: "x" })).status).toBe(400);
     const { json } = await get(`/memories/${claim.id}`, other);
     expect(json.data.status).toBe("active");
+  });
+});
+
+describe("GET /v1/memories/:id/history", () => {
+  const replace = (memoryId: string, replacedId: string, reason: string) =>
+    db.insert(schema.memoryRelationships).values({
+      ...scope,
+      sourceClaimId: memoryId,
+      targetClaimId: replacedId,
+      relation: "UPDATES",
+      reason,
+    });
+  const version = (sourceId: string, day: number, active = false) =>
+    addClaim(sourceId, {
+      status: active ? "active" : "superseded",
+      recordedAt: new Date(Date.UTC(2026, 0, day)),
+    });
+
+  test("returns the same chain, with a merge, from any version", async () => {
+    const { id: sourceId } = await addSource();
+    const a = await version(sourceId, 1);
+    const b = await version(sourceId, 2);
+    const merged = await version(sourceId, 3);
+    const current = await version(sourceId, 4, true);
+    const unrelated = await version(sourceId, 5, true);
+    await replace(merged.id, a.id, "Moved");
+    await replace(merged.id, b.id, "Same fact");
+    await replace(current.id, merged.id, "Moved again");
+    // Only UPDATES edges are history
+    await db.insert(schema.memoryRelationships).values({
+      ...scope,
+      sourceClaimId: current.id,
+      targetClaimId: unrelated.id,
+      relation: "CONTRADICTS",
+    });
+
+    const { status, json } = await get(`/memories/${current.id}/history`);
+    expect(status).toBe(200);
+    expect(json.data.truncated).toBe(false);
+    expect(json.data.versions.map((v: Json) => v.id)).toEqual([
+      a.id,
+      b.id,
+      merged.id,
+      current.id,
+    ]);
+    expect(
+      json.data.replacements.map((r: Json) => [
+        r.memoryId,
+        r.replacedMemoryId,
+        r.reason,
+      ]),
+    ).toEqual([
+      [merged.id, a.id, "Moved"],
+      [merged.id, b.id, "Same fact"],
+      [current.id, merged.id, "Moved again"],
+    ]);
+    for (const { id } of [a, b, merged]) {
+      const other = await get(`/memories/${id}/history`);
+      expect(other.json.data).toEqual(json.data);
+    }
+  });
+
+  test("ends on a cycle", async () => {
+    const { id: sourceId } = await addSource();
+    const a = await version(sourceId, 1);
+    const b = await version(sourceId, 2);
+    await replace(b.id, a.id, "1");
+    await replace(a.id, b.id, "2");
+    const { json } = await get(`/memories/${a.id}/history`);
+    expect(json.data.versions).toHaveLength(2);
+  });
+
+  test("handles no history, a retraction and a hidden memory", async () => {
+    const { id: sourceId } = await addSource();
+    const claim = await addClaim(sourceId, {
+      status: "retracted",
+      retractionReason: "Wrong",
+    });
+    const { json } = await get(`/memories/${claim.id}/history`);
+    expect(json.data).toMatchObject({
+      versions: [{ id: claim.id, retractionReason: "Wrong" }],
+      replacements: [],
+      truncated: false,
+    });
+    const pending = await addClaim(sourceId, { status: "pending_review" });
+    expect((await get(`/memories/${pending.id}/history`)).status).toBe(404);
+  });
+
+  test("limits very long histories", async () => {
+    const { id: sourceId } = await addSource();
+    const rows = await db
+      .insert(schema.memoryClaims)
+      .values(
+        Array.from({ length: 202 }, () => ({
+          ...scope,
+          sourceId,
+          content: "v",
+          kind: "fact" as const,
+          status: "superseded" as const,
+        })),
+      )
+      .returning({ id: schema.memoryClaims.id });
+    await db.insert(schema.memoryRelationships).values(
+      rows.slice(1).map((row, i) => ({
+        ...scope,
+        sourceClaimId: row.id,
+        targetClaimId: rows[i].id,
+        relation: "UPDATES" as const,
+      })),
+    );
+    const { json } = await get(`/memories/${rows[0].id}/history`);
+    expect(json.data.truncated).toBe(true);
+    expect(json.data.versions).toHaveLength(200);
+    expect(json.data.replacements).toHaveLength(199);
   });
 });
 

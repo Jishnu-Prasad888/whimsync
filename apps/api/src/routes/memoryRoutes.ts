@@ -78,6 +78,14 @@ router.get(
   (c) => memoryController.getEvidence(c),
 );
 
+router.get(
+  "/:id/history",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("read"),
+  (c) => memoryController.getHistory(c),
+);
+
 router.post(
   "/:id/forget",
   bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),

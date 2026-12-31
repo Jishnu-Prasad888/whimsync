@@ -3,6 +3,7 @@ import {
   asc,
   db,
   eq,
+  inArray,
   lte,
   ne,
   or,
@@ -44,6 +45,9 @@ const memoryColumns = {
   recordedAt: claims.recordedAt,
   updatedAt: claims.updatedAt,
 };
+
+/** Versions returned by one history request. */
+const MAX_HISTORY_VERSIONS = 200;
 
 /** Claims of the workspace that may be shown, whatever became of them. */
 const visibleClaim = (scope: WorkspaceScope, id: string) =>
@@ -137,6 +141,66 @@ export class MemoryReadService {
         asc(evidence.startOffset),
         asc(evidence.id),
       );
+  }
+
+  /**
+   * Every version connected to a memory by `UPDATES` edges (from the new claim
+   * to the one it replaced), whichever version was asked for. `UNION` drops
+   * repeats, which also ends cycles.
+   */
+  async getHistory(scope: WorkspaceScope, id: string) {
+    await this.getById(scope, id);
+    const edges = schema.memoryRelationships;
+    const updates = sql`e.workspace_id = ${scope.workspaceId} AND e.relation = 'UPDATES'`;
+    const found = await db.execute<{ id: string }>(sql`
+      WITH RECURSIVE versions(id) AS (
+        SELECT ${id}::uuid
+        UNION
+        SELECT next.id FROM versions v CROSS JOIN LATERAL (
+          SELECT e.target_claim_id AS id FROM ${edges} e
+          WHERE e.source_claim_id = v.id AND ${updates}
+          UNION ALL
+          SELECT e.source_claim_id AS id FROM ${edges} e
+          WHERE e.target_claim_id = v.id AND ${updates}
+        ) next
+      )
+      SELECT id FROM versions LIMIT ${MAX_HISTORY_VERSIONS + 1}`);
+    // Closest versions first, so the limit drops the farthest
+    const ids = found.slice(0, MAX_HISTORY_VERSIONS).map((row) => row.id);
+
+    const [versions, replacements] = await Promise.all([
+      db
+        .select(memoryColumns)
+        .from(claims)
+        .innerJoin(schema.sources, eq(schema.sources.id, claims.sourceId))
+        .where(
+          and(
+            inArray(claims.id, ids),
+            eq(claims.workspaceId, scope.workspaceId),
+            ne(claims.status, "pending_review"),
+          ),
+        )
+        .orderBy(asc(claims.recordedAt), asc(claims.id)),
+      db
+        .select({
+          memoryId: edges.sourceClaimId,
+          replacedMemoryId: edges.targetClaimId,
+          reason: edges.reason,
+          // Written with the change and never updated, unlike `updated_at`
+          replacedAt: edges.txCreatedAt,
+        })
+        .from(edges)
+        .where(
+          and(
+            eq(edges.workspaceId, scope.workspaceId),
+            eq(edges.relation, "UPDATES"),
+            inArray(edges.sourceClaimId, ids),
+            inArray(edges.targetClaimId, ids),
+          ),
+        )
+        .orderBy(asc(edges.txCreatedAt), asc(edges.id)),
+    ]);
+    return { versions, replacements, truncated: found.length > ids.length };
   }
 }
 

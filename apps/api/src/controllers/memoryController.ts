@@ -109,6 +109,13 @@ export class MemoryController {
     return successResponse(c, "Evidence retrieved", { evidence });
   }
 
+  /** All versions of a memory (`GET /v1/memories/:id/history`). */
+  async getHistory(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    const data = await memoryReadService.getHistory(requireScope(c), id);
+    return successResponse(c, "Memory history retrieved", data);
+  }
+
   /** Retracts a memory (`POST /v1/memories/:id/forget`). */
   async forget(c: ValidatedIdContext<"json", typeof ForgetMemorySchema>) {
     const data = await memoryLifecycleService.forget(

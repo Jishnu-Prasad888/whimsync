@@ -74,6 +74,10 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `sourceId` is the source quoted from. It can differ from the memory's own source, because a memory that replaces another can keep its quotes.
 - `GET /v1/memories`: Lists memories, newest first, as `{ memories, nextCursor }`.
   - Filters: `status` (`"active"` by default, `"superseded"`, `"retracted"` or `"expired"`), `kind`, `sourceId` and `metadata`.
+- `GET /v1/memories/:id/history`: Returns `{ versions, replacements, truncated }`: what a memory replaced, what replaced it, and why. Any version gives the same result.
+  - `versions` are memories, oldest first. `replacements` links them: `{ memoryId, replacedMemoryId, reason, replacedAt }`. One memory can replace several.
+  - A retracted memory has no replacement. Its `retractionReason` says why.
+  - Deleting a source, or ingesting with `mode: "replace"`, removes its versions for good. `truncated` is `true` if there are more than 200.
 - `POST /v1/memories/:id/forget`: Retracts a memory and returns it. Needs write access.
   - Body: `{ "workspace": string, "reason"?: string }`, with `reason` up to 500 characters.
   - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.

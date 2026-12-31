@@ -3,6 +3,8 @@ import { Client } from "minio";
 export class StorageService {
   private client: Client;
   private bucket: string;
+  // Signs URLs for clients that reach storage at another address
+  private publicClient: Client;
 
   constructor() {
     const bucket = process.env.MINIO_BUCKET;
@@ -23,6 +25,21 @@ export class StorageService {
       accessKey,
       secretKey,
     });
+
+    const publicUrl = process.env.MINIO_PUBLIC_URL;
+    if (publicUrl) {
+      const url = new URL(publicUrl);
+      const useSSL = url.protocol === "https:";
+      this.publicClient = new Client({
+        endPoint: url.hostname,
+        port: Number(url.port) || (useSSL ? 443 : 80),
+        useSSL,
+        accessKey,
+        secretKey,
+      });
+    } else {
+      this.publicClient = this.client;
+    }
   }
 
   /** Object storage prefix holding every artifact of one ingestion. */
@@ -94,6 +111,20 @@ export class StorageService {
     }
     await this.client.fPutObject(this.bucket, key, path, {
       "Content-Type": contentType,
+    });
+  }
+
+  /** A URL that downloads an object as `fileName`, for a limited time. */
+  async signedDownloadUrl(
+    key: string,
+    fileName: string,
+    seconds: number,
+  ): Promise<string> {
+    // The region is looked up through the address this service can reach
+    const region = await this.client.getBucketRegionAsync(this.bucket);
+    this.publicClient.region = region;
+    return this.publicClient.presignedGetObject(this.bucket, key, seconds, {
+      "response-content-disposition": `attachment; filename="${fileName}"`,
     });
   }
 

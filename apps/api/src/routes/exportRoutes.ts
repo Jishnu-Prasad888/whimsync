@@ -10,6 +10,7 @@ import {
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
 import { CreateExportSchema } from "../schemas/export";
+import { IdParamSchema, WorkspaceQuerySchema } from "../schemas/read";
 import type { AppVariables } from "../types";
 
 const router = new Hono<{ Variables: AppVariables }>();
@@ -23,6 +24,14 @@ router.post(
   validate("json", CreateExportSchema),
   workspaceAuthGuard("admin", { bodyOnly: true }),
   (c) => exportController.create(c),
+);
+
+router.get(
+  "/:id",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("admin"),
+  (c) => exportController.getById(c),
 );
 
 export const exportRoutes = router;

@@ -1,10 +1,17 @@
-import { EXPORT_QUEUE } from "@whimsync/core";
-import { db, eq, schema, sql } from "@whimsync/db";
-import { ConflictError, ServiceUnavailableError } from "../lib/errors";
+import { EXPORT_QUEUE, exportKey } from "@whimsync/core";
+import { and, db, eq, schema, sql } from "@whimsync/db";
+import {
+  ConflictError,
+  NotFoundError,
+  ServiceUnavailableError,
+} from "../lib/errors";
 import { exportQueue } from "../lib/queue";
 import type { WorkspaceScope } from "../types";
+import { storageService } from "./storageService";
 
 const jobs = schema.exports;
+
+const DOWNLOAD_SECONDS = 15 * 60;
 
 export class ExportService {
   /** Starts an export, unless the workspace has an unfinished one. */
@@ -43,6 +50,37 @@ export class ExportService {
       );
     }
     return row;
+  }
+
+  /** One export, with a new download URL if its file is there. */
+  async getById({ workspaceId }: WorkspaceScope, id: string) {
+    const [row] = await db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.id, id), eq(jobs.workspaceId, workspaceId)));
+    if (!row) throw new NotFoundError("Export");
+    const secondsLeft = row.expiresAt
+      ? Math.floor((row.expiresAt.getTime() - Date.now()) / 1000)
+      : 0;
+    const ready = row.status === "completed" && secondsLeft > 0;
+    return {
+      id: row.id,
+      status: row.status === "completed" && !ready ? "expired" : row.status,
+      includeInactive: row.includeInactive,
+      createdAt: row.createdAt,
+      completedAt: row.completedAt,
+      expiresAt: row.expiresAt,
+      sizeBytes: row.sizeBytes,
+      memoryCount: row.memoryCount,
+      errorMessage: row.errorMessage,
+      downloadUrl: ready
+        ? await storageService.signedDownloadUrl(
+            exportKey(row),
+            `memories-${row.id}.jsonl`,
+            Math.min(DOWNLOAD_SECONDS, secondsLeft),
+          )
+        : null,
+    };
   }
 }
 

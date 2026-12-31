@@ -195,6 +195,10 @@ Download a workspace's memories with their evidence. The same people as for webh
 - `POST /v1/exports`: Starts an export and returns `202` with `{ id, status, createdAt }`.
   - Body: `{ "workspace": string, "includeInactive"?: boolean }`. `includeInactive` (default `false`) adds replaced, retracted and expired memories.
   - `409` while another export of the workspace is running. `503` when it cannot be started.
+- `GET /v1/exports/:id?workspace=<slug>`: Returns `{ id, status, includeInactive, createdAt, completedAt, expiresAt, sizeBytes, memoryCount, errorMessage, downloadUrl }`.
+  - `status` is `queued`, `running`, `completed`, `failed` or `expired`.
+  - `downloadUrl` is `null` unless the export is `completed`. Each request makes a new one, valid for 15 minutes, that works for whoever has it.
+  - Files are kept for 7 days, and the export itself for 30.
 
 The file is JSONL: one memory per line, as they all were at one moment. Each has `id`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `isUserCorrection`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt`, `updatedAt`, `source` (`id`, `customId`, `title`), `quotes` (`excerpt`, `chunkId`, `sourceId`, `startOffset`, `endOffset`), and `replaces` and `replacedBy` (`memoryId`, `reason`, `replacedAt`). Linked memories may not be in the file themselves.
 
@@ -248,6 +252,7 @@ Create `.env` in the repository root (or copy from `.env.example`):
 | `MINIO_ACCESS_KEY` | MinIO access key | `whimsync` *(dev only)* |
 | `MINIO_SECRET_KEY` | MinIO secret key | `whimsync_dev_pass` *(dev only)* |
 | `MINIO_BUCKET` | S3 bucket name | `whimsync-cold` |
+| `MINIO_PUBLIC_URL` | Address that clients download exports from, if they cannot reach `MINIO_ENDPOINT` | unset |
 
 ---
 

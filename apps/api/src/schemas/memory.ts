@@ -89,6 +89,12 @@ export const CreateMemoriesSchema = z.strictObject({
     .max(MAX_BATCH_ITEMS),
 });
 
+export const ForgetMemoriesSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  ids: z.array(z.uuid().toLowerCase()).min(1).max(MAX_BATCH_ITEMS),
+  reason: storableString(500).optional(),
+});
+
 export const ForgetMemorySchema = z.strictObject({
   // Required, as for reads: never the default workspace unnoticed
   workspace: WorkspaceSlugSchema,

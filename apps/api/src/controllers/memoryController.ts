@@ -4,6 +4,7 @@ import type {
   CorrectMemorySchema,
   CreateMemoriesSchema,
   CreateMemorySchema,
+  ForgetMemoriesSchema,
   ForgetMemorySchema,
   UploadMemorySchema,
 } from "../schemas/memory";
@@ -63,6 +64,17 @@ export class MemoryController {
       c.req.valid("json").items,
     );
     return successResponse(c, "Batch processed", { results }, 202);
+  }
+
+  /** Retracts many memories (`POST /v1/memories/batch/forget`). */
+  async forgetMany(c: ValidatedContext<"json", typeof ForgetMemoriesSchema>) {
+    const { ids, reason } = c.req.valid("json");
+    const results = await memoryLifecycleService.forgetMany(
+      requireScope(c),
+      ids,
+      reason,
+    );
+    return successResponse(c, "Batch processed", { results });
   }
 
   /**

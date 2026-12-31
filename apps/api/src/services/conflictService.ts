@@ -15,7 +15,7 @@ import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
 import { ConflictError, NotFoundError, ValidationError } from "../lib/errors";
 import type { ListConflictsSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
-import { lockMemory, retractMemory } from "./memoryLifecycleService";
+import { lockMemory, retractMemories } from "./memoryLifecycleService";
 import {
   memoryColumns,
   memoryReadService,
@@ -181,10 +181,10 @@ export class ConflictService {
       }
 
       const [loserId] = memoryIds.filter((other) => other !== keepMemoryId);
-      await retractMemory(
+      await retractMemories(
         tx,
         scope,
-        loserId,
+        [loserId],
         reason ?? `Conflicted with memory ${keepMemoryId}, which was kept.`,
       );
       return loserId;

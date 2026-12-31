@@ -17,6 +17,7 @@ import {
   CorrectMemorySchema,
   CreateMemoriesSchema,
   CreateMemorySchema,
+  ForgetMemoriesSchema,
   ForgetMemorySchema,
   UploadMemorySchema,
 } from "../schemas/memory";
@@ -48,6 +49,14 @@ router.post(
   validate("json", CreateMemoriesSchema),
   workspaceAuthGuard("write", { bodyOnly: true }),
   (c) => memoryController.ingestTexts(c),
+);
+
+router.post(
+  "/batch/forget",
+  bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
+  validate("json", ForgetMemoriesSchema),
+  workspaceAuthGuard("write", { bodyOnly: true }),
+  (c) => memoryController.forgetMany(c),
 );
 
 router.post(

@@ -1,7 +1,9 @@
 import {
   and,
+  asc,
   db,
   eq,
+  inArray,
   ne,
   recordMemoryChanges,
   retireEdges,
@@ -51,11 +53,11 @@ export async function lockMemory(
   };
 }
 
-/** Retracts a locked, active memory. Last in its transaction: it logs. */
-export async function retractMemory(
+/** Retracts locked, active memories. Last in its transaction: it logs. */
+export async function retractMemories(
   tx: Transaction,
   scope: WorkspaceScope,
-  id: string,
+  ids: string[],
   reason: string | null,
 ) {
   await tx
@@ -65,16 +67,17 @@ export async function retractMemory(
       retractionReason: reason,
       updatedAt: sql`now()`,
     })
-    .where(eq(claims.id, id));
-  await retireEdges(tx, scope.workspaceId, [id]);
-  await recordMemoryChanges(tx, [
-    {
+    .where(inArray(claims.id, ids));
+  await retireEdges(tx, scope.workspaceId, ids);
+  await recordMemoryChanges(
+    tx,
+    ids.map((id) => ({
       orgId: scope.orgId,
       workspaceId: scope.workspaceId,
       memoryId: id,
       type: "retracted",
-    },
-  ]);
+    })),
+  );
 }
 
 function requireActive(status: string, action: string) {
@@ -98,9 +101,56 @@ export class MemoryLifecycleService {
       const { status } = await lockMemory(tx, scope, id);
       if (status === "retracted") return;
       requireActive(status, "forgotten");
-      await retractMemory(tx, scope, id, reason ?? null);
+      await retractMemories(tx, scope, [id], reason ?? null);
     });
     return memoryReadService.getById(scope, id);
+  }
+
+  /**
+   * Retracts many memories by the rules of `forget`, with one result per
+   * distinct id. Ids that cannot be forgotten do not stop the others.
+   */
+  async forgetMany(scope: WorkspaceScope, ids: string[], reason?: string) {
+    const unique = [...new Set(ids)];
+    const statuses = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select({
+          id: claims.id,
+          status: sql<
+            Exclude<typeof claims.$inferSelect.status, "pending_review">
+          >`CASE WHEN ${claims.status} = 'active' AND ${claims.forgetAfter} <= now() THEN 'expired' ELSE ${claims.status}::text END`,
+        })
+        .from(claims)
+        .where(
+          and(
+            inArray(claims.id, unique),
+            eq(claims.workspaceId, scope.workspaceId),
+            ne(claims.status, "pending_review"),
+          ),
+        )
+        // In id order, as the mutation engine does, to avoid deadlocks
+        .orderBy(asc(claims.id))
+        .for("no key update");
+      const active = rows.filter((row) => row.status === "active");
+      if (active.length > 0) {
+        await retractMemories(
+          tx,
+          scope,
+          active.map((row) => row.id),
+          reason ?? null,
+        );
+      }
+      return new Map(rows.map((row) => [row.id, row.status]));
+    });
+    return unique.map((id) => {
+      const status = statuses.get(id);
+      if (!status) return { id, result: "not_found" as const };
+      if (status === "active") return { id, result: "forgotten" as const };
+      if (status === "retracted") {
+        return { id, result: "already_forgotten" as const };
+      }
+      return { id, result: "not_active" as const, status };
+    });
   }
 
   /**

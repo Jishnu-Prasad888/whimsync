@@ -107,6 +107,9 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - Body: `{ "workspace": string, "keepMemoryId": string, "reason"?: string }`. The reason becomes the retired memory's `retractionReason`.
   - A `keepMemoryId` that is not one of the two is a `400`. A conflict that is already closed is a `409 CONFLICT`.
   - If both memories are wrong, forget each of them instead.
+- `POST /v1/memories/batch/forget`: Forgets up to 100 memories by the same rules. Needs write access.
+  - Body: `{ "workspace": string, "ids": uuid[], "reason"?: string }`.
+  - Returns `{ results }`, one `{ id, result }` per distinct id: `forgotten`, `already_forgotten`, `not_active` (with its `status`) or `not_found`. Ids that cannot be forgotten do not stop the others.
 - `GET /v1/sources/:id/chunks`: Returns `{ chunks, nextCursor }`, the source's text in order. Each has `id`, `chunkIndex`, `text`, `headingPath`, `startOffset`, `endOffset` and `offsetsApproximate`.
   - To read around a quote, pass its `chunkId` as `around`, with `before` and `after` (0-20 chunks, default 2). Otherwise pass `limit` and `cursor`.
   - The offsets of a quote are positions in the `text` of its chunk, counted in UTF-16 code units as JavaScript does. A chunk's own offsets are positions in the text or file that was ingested.

@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { asc, db, eq, schema } from "@whimsync/db";
+import { and, asc, db, eq, schema } from "@whimsync/db";
 import { chunkingQueue } from "../lib/queue";
 import {
   createWorkspaceFixture,
@@ -142,5 +142,103 @@ describe("POST /v1/memories/batch", () => {
       metadata: { a: "y".repeat(6e4) },
     });
     expect((await batch(big)).status).toBe(413);
+  });
+});
+
+describe("POST /v1/memories/batch/forget", () => {
+  const forget = (ids: string[], body: object = {}, userId?: string) =>
+    f.request("POST", "/memories/batch/forget", {
+      body: { ids, ...body },
+      userId,
+    });
+
+  test("gives one result per distinct id and logs only real changes", async () => {
+    const { id: sourceId } = await f.addSource();
+    const active = await f.addClaim(sourceId);
+    const second = await f.addClaim(sourceId);
+    const retracted = await f.addClaim(sourceId, {
+      status: "retracted",
+      retractionReason: "Earlier",
+    });
+    const superseded = await f.addClaim(sourceId, { status: "superseded" });
+    const due = await f.addClaim(sourceId, {
+      forgetAfter: new Date(Date.now() - 1000),
+    });
+    const pending = await f.addClaim(sourceId, { status: "pending_review" });
+    const foreignSource = await f.addSource({}, f.otherScope);
+    const foreign = await f.addClaim(foreignSource.id, {}, f.otherScope);
+    await f.addEdge(active.id, second.id);
+
+    const { status, json } = await forget(
+      [
+        active.id.toUpperCase(),
+        retracted.id,
+        superseded.id,
+        due.id,
+        pending.id,
+        foreign.id,
+        active.id,
+        second.id,
+      ],
+      { reason: "Cleanup" },
+    );
+    expect(status).toBe(200);
+    expect(json.data.results).toEqual([
+      { id: active.id, result: "forgotten" },
+      { id: retracted.id, result: "already_forgotten" },
+      { id: superseded.id, result: "not_active", status: "superseded" },
+      { id: due.id, result: "not_active", status: "expired" },
+      { id: pending.id, result: "not_found" },
+      { id: foreign.id, result: "not_found" },
+      { id: second.id, result: "forgotten" },
+    ]);
+    const reasonOf = async (id: string) =>
+      (await f.get(`/memories/${id}`)).json.data.retractionReason;
+    expect(await reasonOf(active.id)).toBe("Cleanup");
+    expect(await reasonOf(retracted.id)).toBe("Earlier");
+    const [untouched] = await db
+      .select()
+      .from(schema.memoryClaims)
+      .where(eq(schema.memoryClaims.id, foreign.id));
+    expect(untouched.status).toBe("active");
+    const open = await f.get("/conflicts", { sourceId });
+    expect(open.json.data.conflicts).toEqual([]);
+    const logged = await db
+      .select({ id: schema.memoryChanges.memoryId })
+      .from(schema.memoryChanges)
+      .where(
+        and(
+          eq(schema.memoryChanges.workspaceId, f.scope.workspaceId),
+          eq(schema.memoryChanges.type, "retracted"),
+        ),
+      );
+    expect(logged.map((row) => row.id).sort()).toEqual(
+      [active.id, second.id].sort(),
+    );
+  });
+
+  test("opposite orders at once do not deadlock", async () => {
+    const { id: sourceId } = await f.addSource();
+    const ids: string[] = [];
+    for (let i = 0; i < 20; i++) ids.push((await f.addClaim(sourceId)).id);
+    const responses = await Promise.all([
+      forget(ids),
+      forget([...ids].reverse()),
+    ]);
+    const results = responses.flatMap((r) => r.json.data.results);
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    expect(results.filter((r: Json) => r.result === "forgotten")).toHaveLength(
+      20,
+    );
+  });
+
+  test("checks access and the body", async () => {
+    const id = crypto.randomUUID();
+    const other = { workspace: "other" };
+    expect((await forget([id], other, f.memberId)).status).toBe(403);
+    expect((await forget([])).status).toBe(400);
+    expect((await forget(["nope"])).status).toBe(400);
+    expect((await forget(Array(101).fill(id))).status).toBe(400);
+    expect((await forget([id], { workspace: undefined })).status).toBe(400);
   });
 });

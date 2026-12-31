@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { WebhookEvent } from "@whimsync/core";
-import { db, desc, eq, schema, sql } from "@whimsync/db";
-import { ConflictError } from "../lib/errors";
+import { and, db, desc, eq, schema, sql } from "@whimsync/db";
+import { ConflictError, NotFoundError } from "../lib/errors";
 import type { WorkspaceScope } from "../types";
 
 const { memoryChanges, webhooks } = schema;
@@ -64,6 +64,15 @@ export class WebhookService {
       .where(eq(webhooks.workspaceId, workspaceId))
       .orderBy(desc(webhooks.createdAt), desc(webhooks.id));
     return rows.map(present);
+  }
+
+  /** Deletes a webhook with its secret and all its deliveries. */
+  async delete({ workspaceId }: WorkspaceScope, id: string) {
+    const deleted = await db
+      .delete(webhooks)
+      .where(and(eq(webhooks.id, id), eq(webhooks.workspaceId, workspaceId)))
+      .returning({ id: webhooks.id });
+    if (deleted.length === 0) throw new NotFoundError("Webhook");
   }
 }
 

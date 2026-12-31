@@ -39,6 +39,8 @@ const create = (body: object = {}, userId?: string) =>
     body: { url, events: ["ingestion.failed"], ...body },
     userId,
   });
+const remove = (id: string, query = `?workspace=${f.slug}`, userId?: string) =>
+  f.request("DELETE", `/webhooks/${id}${query}`, { userId });
 
 describe("Webhook registration", () => {
   test("returns the secret once, and lists webhooks without it", async () => {
@@ -106,9 +108,50 @@ describe("Webhook registration", () => {
     }
   });
 
+  test("is for workspace admins", async () => {
+    const { json } = await create();
+    const { id } = json.data;
+    const elsewhere = { workspace: "other" };
+    const setRole = (role: "viewer" | "editor" | "admin") =>
+      db
+        .update(schema.workspacePermissions)
+        .set({ role })
+        .where(eq(schema.workspacePermissions.userId, f.memberId));
+    for (const role of ["viewer", "editor"] as const) {
+      await setRole(role);
+      expect((await create(elsewhere, f.memberId)).status).toBe(403);
+      expect((await f.get("/webhooks", elsewhere, f.memberId)).status).toBe(
+        403,
+      );
+      const query = "?workspace=other";
+      expect((await remove(id, query, f.memberId)).status).toBe(403);
+    }
+    await setRole("admin");
+    expect((await create(elsewhere, f.memberId)).status).toBe(201);
+    // Not of this workspace
+    expect((await remove(id, "?workspace=other", f.memberId)).status).toBe(404);
+    const list = await f.get("/webhooks", elsewhere, f.memberId);
+    expect(list.json.data.webhooks).toHaveLength(1);
+    await setRole("viewer");
+  });
+
   test("allows ten per workspace", async () => {
     for (let i = 0; i < 10; i++) expect((await create()).status).toBe(201);
     expect((await create()).status).toBe(409);
+  });
+
+  test("deletes a webhook with its deliveries, once", async () => {
+    const { id } = (await create()).json.data;
+    await db.insert(webhookDeliveries).values({
+      ...f.scope,
+      webhookId: id,
+      type: "ingestion.failed",
+      data: {},
+    });
+    expect((await remove(id, "")).status).toBe(400);
+    expect((await remove(id)).status).toBe(200);
+    expect(await db.$count(webhookDeliveries)).toBe(0);
+    expect((await remove(id)).status).toBe(404);
   });
 });
 

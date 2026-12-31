@@ -159,6 +159,7 @@ Notify a URL when an ingestion finishes or memories change. Only org owners and 
   - Body: `{ "workspace": string, "url": string, "events": string[] }`. A workspace can have 10.
   - `url` must be `https` and lead to a public address. This is checked again at every delivery.
 - `GET /v1/webhooks?workspace=<slug>`: Returns `{ webhooks }`: `id`, `url`, `events`, `enabled`, `disabledAt`, `createdAt` and `lastDelivery` (`null`, or `{ at, succeeded, statusCode, error }`).
+- `DELETE /v1/webhooks/:id?workspace=<slug>`: Deletes a webhook, its secret and its waiting deliveries. A request already being sent can still arrive.
 
 | Event to ask for | `type` sent | `data` |
 |---|---|---|
@@ -170,7 +171,7 @@ Notify a URL when an ingestion finishes or memories change. Only org owners and 
 Each delivery is a `POST` with the JSON body `{ id, type, createdAt, workspace, data }`. It holds ids only.
 
 - Answer with a `2xx` status within 10 seconds. The answer's body is ignored, and redirects are not followed.
-- Anything else is tried again up to 7 times over about a day. If a delivery runs out of tries and no other one got through since it was created, the webhook is disabled and gets no more events. Read what it missed from `GET /v1/memories/changes`.
+- Anything else is tried again up to 7 times over about a day. If a delivery runs out of tries and no other one got through since it was created, the webhook is disabled and gets no more events. Delete it and register it again, and read what it missed from `GET /v1/memories/changes`.
 - The same event can arrive more than once, and events can arrive out of order. Ignore an `id` you have already handled (also in `X-Whimsync-Event-Id`).
 
 **Check the signature** before you trust a request. `X-Whimsync-Signature` is `t=<unix time>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<raw body>` with your secret as the key:

@@ -9,7 +9,7 @@ import {
   workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
-import { WorkspaceQuerySchema } from "../schemas/read";
+import { IdParamSchema, WorkspaceQuerySchema } from "../schemas/read";
 import { CreateWebhookSchema } from "../schemas/webhook";
 import type { AppVariables } from "../types";
 
@@ -31,6 +31,14 @@ router.get(
   validate("query", WorkspaceQuerySchema),
   workspaceAuthGuard("admin"),
   (c) => webhookController.list(c),
+);
+
+router.delete(
+  "/:id",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("admin"),
+  (c) => webhookController.delete(c),
 );
 
 export const webhookRoutes = router;

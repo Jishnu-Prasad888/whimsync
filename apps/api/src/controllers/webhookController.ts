@@ -1,6 +1,6 @@
 import { successResponse } from "../lib/apiResponse";
 import { requireScope } from "../lib/requestScope";
-import type { WorkspaceQuerySchema } from "../schemas/read";
+import type { IdParamSchema, WorkspaceQuerySchema } from "../schemas/read";
 import type { CreateWebhookSchema } from "../schemas/webhook";
 import { webhookService } from "../services/webhookService";
 import type { ValidatedContext } from "../types";
@@ -17,6 +17,13 @@ export class WebhookController {
   async list(c: ValidatedContext<"query", typeof WorkspaceQuerySchema>) {
     const webhooks = await webhookService.list(requireScope(c));
     return successResponse(c, "Webhooks retrieved", { webhooks });
+  }
+
+  /** Deletes a webhook (`DELETE /v1/webhooks/:id`). */
+  async delete(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    await webhookService.delete(requireScope(c), id);
+    return successResponse(c, "Webhook deleted", { id });
   }
 }
 

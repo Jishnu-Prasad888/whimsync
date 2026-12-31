@@ -5,6 +5,7 @@ import type {
   ListChunksSchema,
   ListSourcesSchema,
 } from "../schemas/read";
+import { sourceImpactService } from "../services/sourceImpactService";
 import { sourceService } from "../services/sourceService";
 import type { ValidatedContext, ValidatedIdContext } from "../types";
 
@@ -28,6 +29,13 @@ export class SourceController {
     const { id } = c.req.valid("param");
     await sourceService.delete(requireScope(c), id);
     return successResponse(c, "Source deleted", { id });
+  }
+
+  /** What deleting the source would remove (`GET /v1/sources/:id/impact`). */
+  async getImpact(c: ValidatedContext<"param", typeof IdParamSchema>) {
+    const { id } = c.req.valid("param");
+    const data = await sourceImpactService.get(requireScope(c), id);
+    return successResponse(c, "Impact retrieved", data);
   }
 
   /** Reads the source's text (`GET /v1/sources/:id/chunks`). */

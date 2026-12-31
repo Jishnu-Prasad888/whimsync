@@ -46,6 +46,29 @@ const foundFirst = sql`NOT EXISTS (
     AND r.tx_expired_at IS NULL
     AND (r.tx_created_at, r.id) < (${edges.txCreatedAt}, ${edges.id}))`;
 
+/** Edges that are open conflicts, optionally those touching one source. */
+export function openConflicts(scope: WorkspaceScope, sourceId?: string) {
+  const { orgId, workspaceId } = scope;
+  const fromSource = sourceId
+    ? currentClaims(workspaceId, eq(claims.sourceId, sourceId))
+    : undefined;
+  return and(
+    // `org_id` leads the (scope, relation) index
+    eq(edges.orgId, orgId),
+    eq(edges.workspaceId, workspaceId),
+    eq(edges.relation, "CONTRADICTS"),
+    isNull(edges.txExpiredAt),
+    inArray(edges.sourceClaimId, currentClaims(workspaceId)),
+    inArray(edges.targetClaimId, currentClaims(workspaceId)),
+    fromSource &&
+      or(
+        inArray(edges.sourceClaimId, fromSource),
+        inArray(edges.targetClaimId, fromSource),
+      ),
+    foundFirst,
+  );
+}
+
 /** Memories by id, each with its quotes. */
 async function memoriesWithQuotes(workspaceId: string, ids: string[]) {
   if (ids.length === 0) return new Map();
@@ -74,9 +97,6 @@ export class ConflictService {
   /** Open conflicts between two current memories, newest first. */
   async list(scope: WorkspaceScope, query: ListQuery) {
     const { workspaceId } = scope;
-    const fromSource = query.sourceId
-      ? currentClaims(workspaceId, eq(claims.sourceId, query.sourceId))
-      : undefined;
     const rows = await db
       .select({
         id: edges.id,
@@ -90,19 +110,7 @@ export class ConflictService {
       .from(edges)
       .where(
         and(
-          // `org_id` leads the (scope, relation) index
-          eq(edges.orgId, scope.orgId),
-          eq(edges.workspaceId, workspaceId),
-          eq(edges.relation, "CONTRADICTS"),
-          isNull(edges.txExpiredAt),
-          inArray(edges.sourceClaimId, currentClaims(workspaceId)),
-          inArray(edges.targetClaimId, currentClaims(workspaceId)),
-          fromSource &&
-            or(
-              inArray(edges.sourceClaimId, fromSource),
-              inArray(edges.targetClaimId, fromSource),
-            ),
-          foundFirst,
+          openConflicts(scope, query.sourceId),
           afterCursor(edges.txCreatedAt, edges.id, query.cursor),
         ),
       )

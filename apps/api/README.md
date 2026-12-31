@@ -109,6 +109,11 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `summary` is written while memories are extracted, so it is `null` before that and for `only_rag` sources.
 - `GET /v1/sources`: Lists sources, last updated first, as `{ sources, nextCursor }`. Items leave out `summary`.
   - Filters: `customId`, `taskType` and `metadata`.
+- `GET /v1/sources/:id/impact`: Shows what deleting the source would remove. It changes nothing.
+  - `memories` counts the source's memories by status. `chunks` and `ingestions` are totals.
+  - The rest are `{ count, examples }`, with at most 20 examples each: `files.deleted`, `files.kept` (used by another ingestion), `quotesLostElsewhere` (memories of other sources that quote this one), `conflicts`, `historyLinks`, `notRestored` (memories of other sources that this one replaced, which stay replaced) and `entities`.
+  - `quotesLostElsewhere.withoutQuotesLeft` counts the memories that would have no quotes at all.
+  - Anything ingested between the report and the deletion is not in it.
 - `DELETE /v1/sources/:id`: Deletes a source with its ingestions, chunks, memories, quotes and files. Needs write access and returns `{ id }`. It cannot be undone.
   - Files that another ingestion still uses are kept. Entities with no relationships left are deleted too.
   - Memories of other sources stay. One that this source had replaced is not restored, and one that quoted it loses those quotes.

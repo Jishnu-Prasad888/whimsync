@@ -43,6 +43,14 @@ router.get(
   (c) => sourceController.listChunks(c),
 );
 
+router.get(
+  "/:id/impact",
+  validate("param", IdParamSchema),
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("read"),
+  (c) => sourceController.getImpact(c),
+);
+
 router.delete(
   "/:id",
   validate("param", IdParamSchema),

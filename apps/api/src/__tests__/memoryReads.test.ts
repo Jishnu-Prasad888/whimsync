@@ -162,6 +162,7 @@ describe("Access rules shared by the read endpoints", () => {
     "/sources",
     `/sources/${id}`,
     `/sources/${id}/chunks`,
+    `/sources/${id}/impact`,
     `/ingestions/${id}`,
   ];
 
@@ -210,6 +211,7 @@ describe("Access rules shared by the read endpoints", () => {
       `/memories/${claim.id}/history`,
       `/sources/${source.id}`,
       `/sources/${source.id}/chunks`,
+      `/sources/${source.id}/impact`,
       `/ingestions/${ingestion.id}`,
     ]) {
       expect((await get(path)).status).toBe(404);

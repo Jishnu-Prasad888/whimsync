@@ -69,6 +69,24 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - If the query cannot be embedded, only keywords are searched and `degraded` is `true`. If it has no keywords either, the response is `503 SERVICE_UNAVAILABLE`.
   - Returns `404 NOT_FOUND` for an unknown workspace, or when any id in `sourceIds` is not in it.
 
+### Verify (`/v1/verify`)
+- `POST /v1/verify`: Checks whether a statement is backed by a workspace's memories and source text. Needs read access.
+  - Body: `{ "statement": string, "workspace": string, "sourceIds"?: uuid[] }`. `statement` is at most 2,000 characters. `sourceIds` works as in search.
+  - Returns `200` with `{ verdict, explanation, quotes, currentMemories }`.
+
+| `verdict` | Meaning |
+|---|---|
+| `supported` | Current memories or source text state all of it |
+| `contradicted` | They say otherwise about at least part of it, or disagree with each other |
+| `outdated` | It matches a memory that has since been replaced, retracted or expired |
+| `unknown` | Nothing found settles it |
+
+  - A statement gets one verdict, so send separate facts separately.
+  - `quotes` has `{ text, memoryId, chunkId, startOffset, endOffset, sourceId, sourceTitle }`. Every verdict but `unknown` has at least one, and each is checked word for word against the stored text. `chunkId` and the offsets are `null` when the words are the memory's own. `memoryId` is `null` for source text.
+  - `currentMemories` is only filled for `outdated`: what replaced the quoted memories, if anything.
+  - `explanation` is written by a model. Rely on the quotes.
+  - `503 SERVICE_UNAVAILABLE` if the check fails or takes over 15 seconds. That is never reported as `unknown`.
+
 ### Reading memories, sources and ingestions
 Unless noted, these need read access. All need `?workspace=<slug>`. As with search, there is no fallback to the default workspace. An id from another workspace is a `404 NOT_FOUND`.
 
@@ -244,6 +262,7 @@ Create `.env` in the repository root (or copy from `.env.example`):
 | `CLERK_PUBLISHABLE_KEY` | Clerk publishable key | Required |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://whimsync:whimsync_dev_pass@localhost:5432/whimsync` *(dev only)* |
 | `GEMINI_API_KEY` | Embeds search queries. The API does not start without it | Required |
+| `LLM_MODEL` | Gemini model that `POST /v1/verify` asks. Without it that endpoint answers `503` | `gemini-3.5-flash-lite` |
 | `EMBEDDING_MODEL` | Embedding model, the same as the worker's | Required (`gemini-embedding-2`) |
 | `REDIS_URL` | Redis connection string for BullMQ | `redis://localhost:6379` *(dev only)* |
 | `MINIO_ENDPOINT` | MinIO host | `localhost` |

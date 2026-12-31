@@ -68,6 +68,12 @@ Every authenticated route must apply the proper guard chain:
 
 ---
 
+## 5a. Verify (`verify/judge.ts`)
+- No database access: `whimsync-evals` calls `judgeStatement` directly. After changing the prompt or reply format, run `bun run verify -- --runs 3` there. Wrong `supported` verdicts must stay at 0.
+- A failure is a `503`, never an `unknown` verdict. Quotes are only returned if they are word for word in the stored text.
+
+---
+
 ## 6. Ingestion Routing Rules (`services/memoryIngestService.ts`)
 - **Sources First:** Every request resolves its target `source` (`sourceId`, `customId`, or a new source) and inserts an `ingestions` row in one transaction. Enqueue jobs only after that transaction commits.
 - **Plain Text <= `FAST_PATH_CHAR_LIMIT`** (defined in `apps/api/src/config/constants.ts` as `CHUNK_SIZE` from `@whimsync/core`, currently 1200 chars): Insert one `chunks` row (`chunkIndex = 0`, `dream_status = skipped` until indexed, ingestion status `indexing`) and enqueue a `preChunked` job to `CHUNKING_QUEUE`, which embeds it and schedules dreaming. `taskType` (`memory` | `only_rag`) and `dreaming` (`dynamic` | `instant`) are persisted on every ingestion.

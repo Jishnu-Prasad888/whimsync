@@ -1,5 +1,6 @@
 import { and, db, eq, inArray, schema } from "@whimsync/db";
 import {
+  type EmbedQuery,
   type SearchParams,
   type SearchResponse,
   SearchUnavailableError,
@@ -10,7 +11,10 @@ import { NotFoundError, ServiceUnavailableError } from "../lib/errors";
 
 export class MemorySearchService {
   /** Hybrid search over one workspace. 404s when any id in `sourceIds` is not in it. */
-  async search(params: SearchParams): Promise<SearchResponse> {
+  async search(
+    params: SearchParams,
+    embedQuery: EmbedQuery = embedWithTimeout,
+  ): Promise<SearchResponse> {
     const sourceIds = params.filters?.sourceIds
       ? [...new Set(params.filters.sourceIds)]
       : undefined;
@@ -37,7 +41,7 @@ export class MemorySearchService {
       : params;
 
     try {
-      return await searchMemories(normalizedParams, embedWithTimeout);
+      return await searchMemories(normalizedParams, embedQuery);
     } catch (error) {
       if (error instanceof SearchUnavailableError) {
         throw new ServiceUnavailableError("Search is temporarily unavailable");

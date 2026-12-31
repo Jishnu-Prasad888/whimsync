@@ -113,6 +113,12 @@ export type MemoryCorrection = Omit<
   "workspace"
 >;
 
+export const ResolveConflictSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  keepMemoryId: z.uuid(),
+  reason: storableString(500).optional(),
+});
+
 const SingleFileSchema = z
   .instanceof(File, { message: "Must be a valid file" })
   .refine((file) => file.size > 0, { message: "File is empty", abort: true })

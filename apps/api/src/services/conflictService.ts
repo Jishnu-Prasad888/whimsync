@@ -12,9 +12,15 @@ import {
 import { retrievableClaims } from "@whimsync/retrieval";
 import type { z } from "zod";
 import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
+import { ConflictError, NotFoundError, ValidationError } from "../lib/errors";
 import type { ListConflictsSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
-import { memoryColumns, quotesOf } from "./memoryReadService";
+import { lockMemory, retractMemory } from "./memoryLifecycleService";
+import {
+  memoryColumns,
+  memoryReadService,
+  quotesOf,
+} from "./memoryReadService";
 
 const claims = schema.memoryClaims;
 const edges = schema.memoryRelationships;
@@ -115,6 +121,71 @@ export class ConflictService {
       }),
       nextCursor,
     };
+  }
+
+  /**
+   * Keeps one memory of an open conflict and retracts the other, which closes
+   * the conflict in both directions.
+   */
+  async resolve(
+    scope: WorkspaceScope,
+    id: string,
+    keepMemoryId: string,
+    reason?: string,
+  ) {
+    const retiredId = await db.transaction(async (tx) => {
+      const readEdge = async () => {
+        const [edge] = await tx
+          .select({
+            memoryIds: sql<
+              [string, string]
+            >`jsonb_build_array(${edges.sourceClaimId}, ${edges.targetClaimId})`,
+            open: sql<boolean>`${edges.txExpiredAt} IS NULL`,
+          })
+          .from(edges)
+          .where(
+            and(
+              eq(edges.id, id),
+              eq(edges.workspaceId, scope.workspaceId),
+              eq(edges.relation, "CONTRADICTS"),
+            ),
+          );
+        if (!edge) throw new NotFoundError("Conflict");
+        return edge;
+      };
+
+      const { memoryIds } = await readEdge();
+      if (!memoryIds.includes(keepMemoryId)) {
+        throw new ValidationError(
+          "keepMemoryId must be one of the conflict's two memories",
+        );
+      }
+      // In id order, as the mutation engine does, to avoid deadlocks
+      const statuses: string[] = [];
+      for (const memoryId of [...memoryIds].sort()) {
+        statuses.push((await lockMemory(tx, scope, memoryId)).status);
+      }
+      // An edge only closes while one of its memories is locked, so from here
+      // on it stays as it is
+      const { open } = await readEdge();
+      if (!open || statuses.some((status) => status !== "active")) {
+        throw new ConflictError("This conflict is already closed.");
+      }
+
+      const [loserId] = memoryIds.filter((other) => other !== keepMemoryId);
+      await retractMemory(
+        tx,
+        scope,
+        loserId,
+        reason ?? `Conflicted with memory ${keepMemoryId}, which was kept.`,
+      );
+      return loserId;
+    });
+    const [kept, retired] = await Promise.all([
+      memoryReadService.getById(scope, keepMemoryId),
+      memoryReadService.getById(scope, retiredId),
+    ]);
+    return { id, kept, retired };
   }
 }
 

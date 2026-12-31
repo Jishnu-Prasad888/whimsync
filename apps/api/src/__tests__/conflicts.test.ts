@@ -126,3 +126,84 @@ describe("GET /v1/conflicts", () => {
     expect((await f.get("/conflicts", { source: "x" })).status).toBe(400);
   });
 });
+
+describe("POST /v1/conflicts/:id/resolve", () => {
+  const resolve = (id: string, body: object, userId?: string) =>
+    f.request("POST", `/conflicts/${id}/resolve`, { body, userId });
+  const statusOf = async (id: string) =>
+    (await f.get(`/memories/${id}`)).json.data.status;
+
+  test("retracts the other memory and closes the conflict both ways", async () => {
+    const { sourceId, a, b, edge } = await addConflict();
+    await f.addEdge(a.id, b.id);
+    const { status, json } = await resolve(edge.id, {
+      keepMemoryId: a.id,
+      reason: "Ada confirmed it",
+    });
+    expect(status).toBe(200);
+    expect(json.data).toMatchObject({
+      id: edge.id,
+      kept: { id: a.id, status: "active" },
+      retired: {
+        id: b.id,
+        status: "retracted",
+        retractionReason: "Ada confirmed it",
+      },
+    });
+    expect(await listed({ sourceId })).toEqual([]);
+
+    // Already closed: nothing changes, whichever memory is chosen
+    for (const keepMemoryId of [a.id, b.id]) {
+      expect((await resolve(edge.id, { keepMemoryId })).status).toBe(409);
+    }
+    expect(await statusOf(a.id)).toBe("active");
+  });
+
+  test("leaves the kept memory's other conflicts open", async () => {
+    const { sourceId, a, b, edge } = await addConflict();
+    const third = await f.addClaim(sourceId);
+    const other = await f.addEdge(third.id, a.id);
+    const { json } = await resolve(edge.id, { keepMemoryId: a.id });
+    expect(json.data.retired.id).toBe(b.id);
+    expect(json.data.retired.retractionReason).toContain(a.id);
+    expect((await listed({ sourceId })).map((c) => c.id)).toEqual([other.id]);
+  });
+
+  test("lets one of two opposite answers at once through", async () => {
+    const { a, b, edge } = await addConflict();
+    const results = await Promise.all([
+      resolve(edge.id, { keepMemoryId: a.id }),
+      resolve(edge.id, { keepMemoryId: b.id }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const statuses = [await statusOf(a.id), await statusOf(b.id)];
+    expect(statuses.sort()).toEqual(["active", "retracted"]);
+  });
+
+  test("409s when a memory has stopped being current", async () => {
+    const { sourceId, a } = await addConflict();
+    const due = await f.addClaim(sourceId, {
+      forgetAfter: new Date(Date.now() - 1000),
+    });
+    const edge = await f.addEdge(due.id, a.id);
+    expect((await resolve(edge.id, { keepMemoryId: a.id })).status).toBe(409);
+  });
+
+  test("checks access, scope and the body", async () => {
+    const { sourceId, a, b, edge } = await addConflict();
+    const stranger = await f.addClaim(sourceId);
+    const keep = { keepMemoryId: a.id };
+    expect((await resolve(edge.id, { keepMemoryId: stranger.id })).status).toBe(
+      400,
+    );
+    expect((await resolve(edge.id, {})).status).toBe(400);
+    expect((await resolve(edge.id, { ...keep, x: 1 })).status).toBe(400);
+    const elsewhere = { ...keep, workspace: "other" };
+    expect((await resolve(edge.id, elsewhere)).status).toBe(404);
+    expect((await resolve(edge.id, elsewhere, f.memberId)).status).toBe(403);
+    // Only conflicts can be resolved
+    const derived = await f.addEdge(a.id, b.id, { relation: "DERIVES" });
+    expect((await resolve(derived.id, keep)).status).toBe(404);
+    expect(await statusOf(b.id)).toBe("active");
+  });
+});

@@ -12,10 +12,14 @@ import { memoryReadService } from "./memoryReadService";
 
 const claims = schema.memoryClaims;
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Locks a memory, so a consolidation cannot replace it at the same time. */
-async function lockMemory(tx: Transaction, scope: WorkspaceScope, id: string) {
+export async function lockMemory(
+  tx: Transaction,
+  scope: WorkspaceScope,
+  id: string,
+) {
   const [row] = await tx
     .select({
       claim: claims,
@@ -36,6 +40,24 @@ async function lockMemory(tx: Transaction, scope: WorkspaceScope, id: string) {
     claim,
     status: claim.status === "active" && expired ? "expired" : claim.status,
   };
+}
+
+/** Retracts a locked, active memory. */
+export async function retractMemory(
+  tx: Transaction,
+  scope: WorkspaceScope,
+  id: string,
+  reason: string | null,
+) {
+  await tx
+    .update(claims)
+    .set({
+      status: "retracted",
+      retractionReason: reason,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(claims.id, id));
+  await retireEdges(tx, scope.workspaceId, [id]);
 }
 
 function requireActive(status: string, action: string) {
@@ -59,15 +81,7 @@ export class MemoryLifecycleService {
       const { status } = await lockMemory(tx, scope, id);
       if (status === "retracted") return;
       requireActive(status, "forgotten");
-      await tx
-        .update(claims)
-        .set({
-          status: "retracted",
-          retractionReason: reason ?? null,
-          updatedAt: sql`now()`,
-        })
-        .where(eq(claims.id, id));
-      await retireEdges(tx, scope.workspaceId, [id]);
+      await retractMemory(tx, scope, id, reason ?? null);
     });
     return memoryReadService.getById(scope, id);
   }

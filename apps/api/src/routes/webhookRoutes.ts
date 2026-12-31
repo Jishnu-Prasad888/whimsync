@@ -9,6 +9,7 @@ import {
   workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
+import { WorkspaceQuerySchema } from "../schemas/read";
 import { CreateWebhookSchema } from "../schemas/webhook";
 import type { AppVariables } from "../types";
 
@@ -23,6 +24,13 @@ router.post(
   validate("json", CreateWebhookSchema),
   workspaceAuthGuard("admin", { bodyOnly: true }),
   (c) => webhookController.create(c),
+);
+
+router.get(
+  "/",
+  validate("query", WorkspaceQuerySchema),
+  workspaceAuthGuard("admin"),
+  (c) => webhookController.list(c),
 );
 
 export const webhookRoutes = router;

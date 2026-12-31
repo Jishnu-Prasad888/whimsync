@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { WebhookEvent } from "@whimsync/core";
-import { db, eq, schema, sql } from "@whimsync/db";
+import { db, desc, eq, schema, sql } from "@whimsync/db";
 import { ConflictError } from "../lib/errors";
 import type { WorkspaceScope } from "../types";
 
@@ -55,6 +55,15 @@ export class WebhookService {
       })
       .returning();
     return { ...present(row), secret: row.secret };
+  }
+
+  async list({ workspaceId }: WorkspaceScope) {
+    const rows = await db
+      .select()
+      .from(webhooks)
+      .where(eq(webhooks.workspaceId, workspaceId))
+      .orderBy(desc(webhooks.createdAt), desc(webhooks.id));
+    return rows.map(present);
   }
 }
 

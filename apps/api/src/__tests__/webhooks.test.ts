@@ -55,6 +55,24 @@ describe("Webhook registration", () => {
     });
     const { secret, ...shown } = json.data;
     expect(secret).toMatch(/^whsec_[\w-]{43}$/);
+
+    const list = await f.get("/webhooks");
+    expect(list.json.data.webhooks).toEqual([shown]);
+    expect(JSON.stringify(list.json)).not.toContain(secret);
+
+    await db.update(webhooks).set({
+      disabledAt: sql`now()`,
+      lastDeliveryAt: sql`now()`,
+      lastStatusCode: 500,
+      lastError: "The receiver answered 500",
+    });
+    const [failed] = (await f.get("/webhooks")).json.data.webhooks;
+    expect(failed.enabled).toBe(false);
+    expect(failed.lastDelivery).toMatchObject({
+      succeeded: false,
+      statusCode: 500,
+      error: "The receiver answered 500",
+    });
   });
 
   test("takes only public https URLs and known events", async () => {

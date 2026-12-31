@@ -158,6 +158,7 @@ Notify a URL when an ingestion finishes or memories change. Only org owners and 
 - `POST /v1/webhooks`: Registers a webhook and returns it with its `secret`. The secret is shown only this once.
   - Body: `{ "workspace": string, "url": string, "events": string[] }`. A workspace can have 10.
   - `url` must be `https` and lead to a public address. This is checked again at every delivery.
+- `GET /v1/webhooks?workspace=<slug>`: Returns `{ webhooks }`: `id`, `url`, `events`, `enabled`, `disabledAt`, `createdAt` and `lastDelivery` (`null`, or `{ at, succeeded, statusCode, error }`).
 
 | Event to ask for | `type` sent | `data` |
 |---|---|---|

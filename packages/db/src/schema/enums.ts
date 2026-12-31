@@ -84,6 +84,7 @@ export const memoryRelationEnum = pgEnum("memory_relation", [
   "UPDATES",
   "CONTRADICTS",
   "DERIVES",
+  "EXTENDS",
 ]);
 
 // Why a memory proposed by the model was not saved

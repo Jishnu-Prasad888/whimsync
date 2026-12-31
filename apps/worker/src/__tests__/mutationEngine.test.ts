@@ -103,6 +103,73 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     await cleanupWorkerScopes([scope, otherScope]);
   });
 
+  test("past-due active candidates require opt-in at selection and atomic commit", async () => {
+    const job = await seedChunk(scope, "Correction to the orchid observation.");
+    const target = await insertClaim(scope, "orchid observation", "active");
+    const foreign = await insertClaim(
+      otherScope,
+      "orchid observation",
+      "active",
+    );
+    const pending = await insertClaim(
+      scope,
+      "orchid observation",
+      "pending_review",
+    );
+    await db
+      .update(schema.memoryClaims)
+      .set({ forgetAfter: new Date(0) })
+      .where(inArray(schema.memoryClaims.id, [target, foreign]));
+    const get = (
+      candidatePolicy: "history" | "history_metadata" | "standard",
+    ) =>
+      fetchCandidateClaims({
+        workspaceId: scope.workspaceId,
+        sourceId: scope.sourceId,
+        queryText: "orchid observation",
+        queryEmbedding: Array(768).fill(0.1),
+        retrieval: {
+          strategy: "hybrid_recent",
+          topK: 25,
+          recentK: 5,
+          rrfK: 60,
+          candidatePolicy,
+        },
+      });
+    expect((await get("standard")).some((x) => x.id === target)).toBe(false);
+    const candidates = await get("history_metadata");
+    expect(candidates.find((x) => x.id === target)?.forgetAfter).toEqual(
+      new Date(0),
+    );
+    expect(candidates.some((x) => x.id === foreign || x.id === pending)).toBe(
+      false,
+    );
+    expect(
+      (await get("history")).find((x) => x.id === target),
+    ).not.toHaveProperty("forgetAfter");
+    const payload = buildPayload(job, {
+      candidateClaims: candidates,
+      mutations: [
+        {
+          action: "retract",
+          targetClaimId: target,
+          replacementTempId: null,
+          retainedEvidence: [],
+          reason: "explicit withdrawal",
+        },
+      ],
+    });
+    await expect(evaluateAndApplyMutations(payload)).rejects.toThrow(
+      "Stale mutation",
+    );
+    await evaluateAndApplyMutations({ ...payload, allowPastDue: true });
+    const [row] = await db
+      .select()
+      .from(schema.memoryClaims)
+      .where(eq(schema.memoryClaims.id, target));
+    expect(row.status).toBe("retracted");
+    expect((await get("history")).some((x) => x.id === target)).toBe(false);
+  });
   test("a mixed citation carries only verified surviving spans through two updates", async () => {
     const text = "🧪 Pilot uses PostgreSQL and responds in 200ms.";
     const original = await seedChunk(scope, text);
@@ -412,6 +479,55 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     expect(evidenceRows.map((row) => row.claimId)).toEqual([pendingId]);
   });
 
+  test("EXTENDS links a new observation only to a supplied prior", async () => {
+    const job = await seedChunk(scope, "The prototype passed testing.");
+    const previous = await insertClaim(
+      scope,
+      "A prototype was built.",
+      "active",
+    );
+    const next = await insertClaim(
+      scope,
+      "The prototype passed testing.",
+      "pending_review",
+    );
+    const other = await insertClaim(
+      scope,
+      "Another proposal was drafted.",
+      "pending_review",
+    );
+    await evaluateAndApplyMutations(
+      buildPayload(job, {
+        candidateClaims: [
+          {
+            id: previous,
+            content: "A prototype was built.",
+            kind: "fact",
+            recordedAt: new Date(),
+          },
+        ],
+        extractedClaims: [
+          extracted(next, "next", "The prototype passed testing."),
+          extracted(other, "other", "Another proposal was drafted."),
+        ],
+        memoryRelationships: [previous, "other"].map((targetIdOrTempId) => ({
+          sourceTempId: "next",
+          targetIdOrTempId,
+          relation: "EXTENDS" as const,
+          reason: "Testing followed construction.",
+        })),
+      }),
+    );
+    const links = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(eq(schema.memoryRelationships.sourceClaimId, next));
+    expect(links).toHaveLength(1);
+    expect(links[0]).toMatchObject({
+      targetClaimId: previous,
+      relation: "EXTENDS",
+    });
+  });
   test("skips duplicate active edges instead of aborting the transaction", async () => {
     const job = await seedChunk(scope, "Bun extends JavaScript tooling.");
     const a = await insertClaim(scope, "Bun is a runtime.", "active");

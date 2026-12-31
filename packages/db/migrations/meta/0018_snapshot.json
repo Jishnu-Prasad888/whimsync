@@ -1,6 +1,6 @@
 {
-  "id": "c0884371-0688-44b1-9cdb-e8e551b5da1e",
-  "prevId": "48d9031c-90f1-40ba-9d32-80051d1bcb4a",
+  "id": "bc5c8dcc-c9c5-42f8-b1c0-2ed3229cc0f3",
+  "prevId": "078b1efe-e06c-47e0-a2bb-bf3d49df8bfb",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -53,15 +53,15 @@
           "columns": [
             {
               "expression": "lower(\"email\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -172,9 +172,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "entities_aliases_gin_idx": {
           "name": "entities_aliases_gin_idx",
@@ -187,9 +187,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "entities_embedding_hnsw_idx": {
           "name": "entities_embedding_hnsw_idx",
@@ -203,46 +203,46 @@
             }
           ],
           "isUnique": false,
-          "where": "\"entities\".\"embedding\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "hnsw",
-          "with": {}
+          "where": "\"entities\".\"embedding\" IS NOT NULL",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_entities_workspace": {
           "name": "fk_entities_workspace",
           "tableFrom": "entities",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "entities_id_ws_key": {
           "name": "entities_id_ws_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "workspace_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "entities_ws_norm_name_key": {
           "name": "entities_ws_norm_name_key",
-          "nullsNotDistinct": false,
           "columns": [
             "workspace_id",
             "normalized_name"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -371,9 +371,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "entity_rel_ws_object_idx": {
           "name": "entity_rel_ws_object_idx",
@@ -392,9 +392,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "entity_rel_source_claim_idx": {
           "name": "entity_rel_source_claim_idx",
@@ -407,9 +407,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "entity_rel_scope_idx": {
           "name": "entity_rel_scope_idx",
@@ -428,71 +428,71 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_entity_rel_workspace": {
           "name": "fk_entity_rel_workspace",
           "tableFrom": "entity_relationships",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_entity_rel_subject": {
           "name": "fk_entity_rel_subject",
           "tableFrom": "entity_relationships",
-          "tableTo": "entities",
           "columnsFrom": [
             "subject_entity_id",
             "workspace_id"
           ],
+          "tableTo": "entities",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_entity_rel_object": {
           "name": "fk_entity_rel_object",
           "tableFrom": "entity_relationships",
-          "tableTo": "entities",
           "columnsFrom": [
             "object_entity_id",
             "workspace_id"
           ],
+          "tableTo": "entities",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_entity_rel_source_claim": {
           "name": "fk_entity_rel_source_claim",
           "tableFrom": "entity_relationships",
-          "tableTo": "memory_claims",
           "columnsFrom": [
             "source_claim_id",
             "workspace_id"
           ],
+          "tableTo": "memory_claims",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -520,6 +520,157 @@
           "value": "\"entity_relationships\".\"tx_expired_at\" IS NULL OR \"entity_relationships\".\"tx_expired_at\" >= \"entity_relationships\".\"tx_created_at\""
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.exports": {
+      "name": "exports",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "export_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "include_inactive": {
+          "name": "include_inactive",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "size_bytes": {
+          "name": "size_bytes",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "memory_count": {
+          "name": "memory_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "error_message": {
+          "name": "error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "exports_unfinished_unique": {
+          "name": "exports_unfinished_unique",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"exports\".\"status\" IN ('queued', 'running')",
+          "concurrently": false
+        },
+        "exports_created_idx": {
+          "name": "exports_created_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "exports_created_by_user_id_users_id_fk": {
+          "name": "exports_created_by_user_id_users_id_fk",
+          "tableFrom": "exports",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "fk_exports_workspace": {
+          "name": "fk_exports_workspace",
+          "tableFrom": "exports",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "tableTo": "workspaces",
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.chunks": {
@@ -642,9 +793,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "chunks_scope_status_idx": {
           "name": "chunks_scope_status_idx",
@@ -669,9 +820,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "chunks_embedding_hnsw_idx": {
           "name": "chunks_embedding_hnsw_idx",
@@ -685,61 +836,61 @@
             }
           ],
           "isUnique": false,
-          "where": "\"chunks\".\"embedding\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "hnsw",
-          "with": {}
+          "where": "\"chunks\".\"embedding\" IS NOT NULL",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_chunks_source": {
           "name": "fk_chunks_source",
           "tableFrom": "chunks",
-          "tableTo": "sources",
           "columnsFrom": [
             "source_id",
             "workspace_id"
           ],
+          "tableTo": "sources",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_chunks_workspace": {
           "name": "fk_chunks_workspace",
           "tableFrom": "chunks",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "chunks_source_chunk_key": {
           "name": "chunks_source_chunk_key",
-          "nullsNotDistinct": false,
           "columns": [
             "source_id",
             "chunk_index"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "chunks_id_source_key": {
           "name": "chunks_id_source_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "source_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -832,9 +983,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "dropped_claims_slice_idx": {
           "name": "dropped_claims_slice_idx",
@@ -847,69 +998,69 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "dropped_claims_ingestion_chunk_id_ingestion_chunks_id_fk": {
           "name": "dropped_claims_ingestion_chunk_id_ingestion_chunks_id_fk",
           "tableFrom": "dropped_claims",
-          "tableTo": "ingestion_chunks",
           "columnsFrom": [
             "ingestion_chunk_id"
           ],
+          "tableTo": "ingestion_chunks",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_dropped_claims_ingestion": {
           "name": "fk_dropped_claims_ingestion",
           "tableFrom": "dropped_claims",
-          "tableTo": "ingestions",
           "columnsFrom": [
             "ingestion_id",
             "source_id"
           ],
+          "tableTo": "ingestions",
           "columnsTo": [
             "id",
             "source_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_dropped_claims_source": {
           "name": "fk_dropped_claims_source",
           "tableFrom": "dropped_claims",
-          "tableTo": "sources",
           "columnsFrom": [
             "source_id",
             "workspace_id"
           ],
+          "tableTo": "sources",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_dropped_claims_workspace": {
           "name": "fk_dropped_claims_workspace",
           "tableFrom": "dropped_claims",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -992,9 +1143,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "evidence_chunk_id_idx": {
           "name": "evidence_chunk_id_idx",
@@ -1007,37 +1158,37 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "evidence_claim_id_memory_claims_id_fk": {
           "name": "evidence_claim_id_memory_claims_id_fk",
           "tableFrom": "evidence",
-          "tableTo": "memory_claims",
           "columnsFrom": [
             "claim_id"
           ],
+          "tableTo": "memory_claims",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "evidence_chunk_id_chunks_id_fk": {
           "name": "evidence_chunk_id_chunks_id_fk",
           "tableFrom": "evidence",
-          "tableTo": "chunks",
           "columnsFrom": [
             "chunk_id"
           ],
+          "tableTo": "chunks",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1149,9 +1300,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ingestion_chunks_source_dream_status_idx": {
           "name": "ingestion_chunks_source_dream_status_idx",
@@ -1170,52 +1321,52 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_ingestion_chunks_ingestion": {
           "name": "fk_ingestion_chunks_ingestion",
           "tableFrom": "ingestion_chunks",
-          "tableTo": "ingestions",
           "columnsFrom": [
             "ingestion_id",
             "source_id"
           ],
+          "tableTo": "ingestions",
           "columnsTo": [
             "id",
             "source_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_ingestion_chunks_chunk": {
           "name": "fk_ingestion_chunks_chunk",
           "tableFrom": "ingestion_chunks",
-          "tableTo": "chunks",
           "columnsFrom": [
             "chunk_id",
             "source_id"
           ],
+          "tableTo": "chunks",
           "columnsTo": [
             "id",
             "source_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "ingestion_chunks_ingestion_chunk_key": {
           "name": "ingestion_chunks_ingestion_chunk_key",
-          "nullsNotDistinct": false,
           "columns": [
             "ingestion_id",
             "chunk_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1237,15 +1388,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "memory_changes_position_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "org_id": {
@@ -1305,9 +1456,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_changes_changed_at_idx": {
           "name": "memory_changes_changed_at_idx",
@@ -1320,26 +1471,26 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_memory_changes_workspace": {
           "name": "fk_memory_changes_workspace",
           "tableFrom": "memory_changes",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1494,9 +1645,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_claims_due_idx": {
           "name": "memory_claims_due_idx",
@@ -1515,10 +1666,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"memory_claims\".\"status\" = 'active' AND \"memory_claims\".\"forget_after\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"memory_claims\".\"status\" = 'active' AND \"memory_claims\".\"forget_after\" IS NOT NULL",
+          "concurrently": false
         },
         "memory_claims_source_idx": {
           "name": "memory_claims_source_idx",
@@ -1531,9 +1682,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_claims_metadata_gin_idx": {
           "name": "memory_claims_metadata_gin_idx",
@@ -1547,24 +1698,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "memory_claims_content_fts_idx": {
           "name": "memory_claims_content_fts_idx",
           "columns": [
             {
               "expression": "to_tsvector('english', \"content\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "memory_claims_embedding_hnsw_idx": {
           "name": "memory_claims_embedding_hnsw_idx",
@@ -1578,53 +1729,53 @@
             }
           ],
           "isUnique": false,
-          "where": "\"memory_claims\".\"status\" = 'active' AND \"memory_claims\".\"embedding\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "hnsw",
-          "with": {}
+          "where": "\"memory_claims\".\"status\" = 'active' AND \"memory_claims\".\"embedding\" IS NOT NULL",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_claims_source": {
           "name": "fk_claims_source",
           "tableFrom": "memory_claims",
-          "tableTo": "sources",
           "columnsFrom": [
             "source_id",
             "workspace_id"
           ],
+          "tableTo": "sources",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_claims_workspace": {
           "name": "fk_claims_workspace",
           "tableFrom": "memory_claims",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "memory_claims_id_ws_key": {
           "name": "memory_claims_id_ws_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "workspace_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1729,9 +1880,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_rel_target_idx": {
           "name": "memory_rel_target_idx",
@@ -1744,9 +1895,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_rel_scope_relation_idx": {
           "name": "memory_rel_scope_relation_idx",
@@ -1771,9 +1922,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "memory_rel_active_pair_idx": {
           "name": "memory_rel_active_pair_idx",
@@ -1798,57 +1949,57 @@
             }
           ],
           "isUnique": true,
-          "where": "\"memory_relationships\".\"tx_expired_at\" IS NULL",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"memory_relationships\".\"tx_expired_at\" IS NULL",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "fk_memory_rel_workspace": {
           "name": "fk_memory_rel_workspace",
           "tableFrom": "memory_relationships",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_memory_rel_source": {
           "name": "fk_memory_rel_source",
           "tableFrom": "memory_relationships",
-          "tableTo": "memory_claims",
           "columnsFrom": [
             "source_claim_id",
             "workspace_id"
           ],
+          "tableTo": "memory_claims",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_memory_rel_target": {
           "name": "fk_memory_rel_target",
           "tableFrom": "memory_relationships",
-          "tableTo": "memory_claims",
           "columnsFrom": [
             "target_claim_id",
             "workspace_id"
           ],
+          "tableTo": "memory_claims",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1925,9 +2076,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "org_memberships_single_owner_idx": {
           "name": "org_memberships_single_owner_idx",
@@ -1940,38 +2091,38 @@
             }
           ],
           "isUnique": true,
-          "where": "\"org_memberships\".\"role\" = 'owner'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"org_memberships\".\"role\" = 'owner'",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "org_memberships_org_id_orgs_id_fk": {
           "name": "org_memberships_org_id_orgs_id_fk",
           "tableFrom": "org_memberships",
-          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
+          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "org_memberships_user_id_users_id_fk": {
           "name": "org_memberships_user_id_users_id_fk",
           "tableFrom": "org_memberships",
-          "tableTo": "users",
           "columnsFrom": [
             "user_id"
           ],
+          "tableTo": "users",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -2097,9 +2248,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "workspace_permissions_user_id_idx": {
           "name": "workspace_permissions_user_id_idx",
@@ -2112,9 +2263,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "workspace_permissions_granted_by_idx": {
           "name": "workspace_permissions_granted_by_idx",
@@ -2127,54 +2278,54 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "workspace_permissions_granted_by_users_id_fk": {
           "name": "workspace_permissions_granted_by_users_id_fk",
           "tableFrom": "workspace_permissions",
-          "tableTo": "users",
           "columnsFrom": [
             "granted_by"
           ],
+          "tableTo": "users",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         },
         "fk_workspace_perms_workspace": {
           "name": "fk_workspace_perms_workspace",
           "tableFrom": "workspace_permissions",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_workspace_perms_member": {
           "name": "fk_workspace_perms_member",
           "tableFrom": "workspace_permissions",
-          "tableTo": "org_memberships",
           "columnsFrom": [
             "org_id",
             "user_id"
           ],
+          "tableTo": "org_memberships",
           "columnsTo": [
             "org_id",
             "user_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -2260,44 +2411,44 @@
             }
           ],
           "isUnique": true,
-          "where": "\"workspaces\".\"is_default\" = true",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"workspaces\".\"is_default\" = true",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "workspaces_org_id_orgs_id_fk": {
           "name": "workspaces_org_id_orgs_id_fk",
           "tableFrom": "workspaces",
-          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
+          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "workspaces_org_id_slug_key": {
           "name": "workspaces_org_id_slug_key",
-          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "slug"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "workspaces_id_org_id_key": {
           "name": "workspaces_id_org_id_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "org_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -2532,9 +2683,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ingestions_scope_status_created_idx": {
           "name": "ingestions_scope_status_created_idx",
@@ -2565,9 +2716,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ingestions_ws_file_hash_cache_idx": {
           "name": "ingestions_ws_file_hash_cache_idx",
@@ -2586,9 +2737,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ingestions_created_by_idx": {
           "name": "ingestions_created_by_idx",
@@ -2601,9 +2752,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ingestions_source_file_hash_untiered_idx": {
           "name": "ingestions_source_file_hash_untiered_idx",
@@ -2622,10 +2773,10 @@
             }
           ],
           "isUnique": true,
-          "where": "\"ingestions\".\"file_hash\" IS NOT NULL AND \"ingestions\".\"parsing_tier\" IS NULL AND \"ingestions\".\"status\" <> 'failed'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"ingestions\".\"file_hash\" IS NOT NULL AND \"ingestions\".\"parsing_tier\" IS NULL AND \"ingestions\".\"status\" <> 'failed'",
+          "concurrently": false
         },
         "ingestions_source_file_hash_tier_idx": {
           "name": "ingestions_source_file_hash_tier_idx",
@@ -2650,66 +2801,66 @@
             }
           ],
           "isUnique": true,
-          "where": "\"ingestions\".\"file_hash\" IS NOT NULL AND \"ingestions\".\"parsing_tier\" IS NOT NULL AND \"ingestions\".\"status\" <> 'failed'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"ingestions\".\"file_hash\" IS NOT NULL AND \"ingestions\".\"parsing_tier\" IS NOT NULL AND \"ingestions\".\"status\" <> 'failed'",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "ingestions_created_by_user_id_users_id_fk": {
           "name": "ingestions_created_by_user_id_users_id_fk",
           "tableFrom": "ingestions",
-          "tableTo": "users",
           "columnsFrom": [
             "created_by_user_id"
           ],
+          "tableTo": "users",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         },
         "fk_ingestion_source": {
           "name": "fk_ingestion_source",
           "tableFrom": "ingestions",
-          "tableTo": "sources",
           "columnsFrom": [
             "source_id",
             "workspace_id"
           ],
+          "tableTo": "sources",
           "columnsTo": [
             "id",
             "workspace_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "fk_ingestion_workspace": {
           "name": "fk_ingestion_workspace",
           "tableFrom": "ingestions",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "ingestions_id_source_key": {
           "name": "ingestions_id_source_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "source_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -2844,9 +2995,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "sources_created_by_idx": {
           "name": "sources_created_by_idx",
@@ -2859,9 +3010,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "sources_metadata_gin_idx": {
           "name": "sources_metadata_gin_idx",
@@ -2875,9 +3026,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "sources_ws_custom_id_idx": {
           "name": "sources_ws_custom_id_idx",
@@ -2896,53 +3047,371 @@
             }
           ],
           "isUnique": true,
-          "where": "\"sources\".\"custom_id\" IS NOT NULL",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"sources\".\"custom_id\" IS NOT NULL",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "sources_created_by_user_id_users_id_fk": {
           "name": "sources_created_by_user_id_users_id_fk",
           "tableFrom": "sources",
-          "tableTo": "users",
           "columnsFrom": [
             "created_by_user_id"
           ],
+          "tableTo": "users",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         },
         "fk_sources_workspace": {
           "name": "fk_sources_workspace",
           "tableFrom": "sources",
-          "tableTo": "workspaces",
           "columnsFrom": [
             "workspace_id",
             "org_id"
           ],
+          "tableTo": "workspaces",
           "columnsTo": [
             "id",
             "org_id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "sources_id_ws_key": {
           "name": "sources_id_ws_key",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "workspace_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.webhook_deliveries": {
+      "name": "webhook_deliveries",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "webhook_id": {
+          "name": "webhook_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "data": {
+          "name": "data",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "webhook_delivery_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "webhook_deliveries_webhook_idx": {
+          "name": "webhook_deliveries_webhook_idx",
+          "columns": [
+            {
+              "expression": "webhook_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "webhook_deliveries_pending_idx": {
+          "name": "webhook_deliveries_pending_idx",
+          "columns": [
+            {
+              "expression": "webhook_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"webhook_deliveries\".\"status\" = 'pending'",
+          "concurrently": false
+        },
+        "webhook_deliveries_completed_idx": {
+          "name": "webhook_deliveries_completed_idx",
+          "columns": [
+            {
+              "expression": "completed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "webhook_deliveries_webhook_id_webhooks_id_fk": {
+          "name": "webhook_deliveries_webhook_id_webhooks_id_fk",
+          "tableFrom": "webhook_deliveries",
+          "columnsFrom": [
+            "webhook_id"
+          ],
+          "tableTo": "webhooks",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "fk_webhook_deliveries_workspace": {
+          "name": "fk_webhook_deliveries_workspace",
+          "tableFrom": "webhook_deliveries",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "tableTo": "workspaces",
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.webhooks": {
+      "name": "webhooks",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "org_id": {
+          "name": "org_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "events": {
+          "name": "events",
+          "type": "webhook_event[]",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "secret": {
+          "name": "secret",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "memory_position": {
+          "name": "memory_position",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "disabled_at": {
+          "name": "disabled_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_delivery_at": {
+          "name": "last_delivery_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_status_code": {
+          "name": "last_status_code",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_success_at": {
+          "name": "last_success_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "webhooks_workspace_idx": {
+          "name": "webhooks_workspace_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "webhooks_created_by_user_id_users_id_fk": {
+          "name": "webhooks_created_by_user_id_users_id_fk",
+          "tableFrom": "webhooks",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "fk_webhooks_workspace": {
+          "name": "fk_webhooks_workspace",
+          "tableFrom": "webhooks",
+          "columnsFrom": [
+            "workspace_id",
+            "org_id"
+          ],
+          "tableTo": "workspaces",
+          "columnsTo": [
+            "id",
+            "org_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -3019,6 +3488,16 @@
         "duplicate"
       ]
     },
+    "public.export_status": {
+      "name": "export_status",
+      "schema": "public",
+      "values": [
+        "queued",
+        "running",
+        "completed",
+        "failed"
+      ]
+    },
     "public.ingestion_operation": {
       "name": "ingestion_operation",
       "schema": "public",
@@ -3057,7 +3536,8 @@
       "values": [
         "UPDATES",
         "CONTRADICTS",
-        "DERIVES"
+        "DERIVES",
+        "EXTENDS"
       ]
     },
     "public.org_role": {
@@ -3094,6 +3574,30 @@
         "only_rag"
       ]
     },
+    "public.webhook_delivery_status": {
+      "name": "webhook_delivery_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "delivered",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "public.webhook_event": {
+      "name": "webhook_event",
+      "schema": "public",
+      "values": [
+        "ingestion.searchable",
+        "ingestion.memories_ready",
+        "ingestion.failed",
+        "memory.created",
+        "memory.replaced",
+        "memory.retracted",
+        "memory.expired",
+        "memory.deleted"
+      ]
+    },
     "public.workspace_role": {
       "name": "workspace_role",
       "schema": "public",
@@ -3105,10 +3609,10 @@
     }
   },
   "schemas": {},
+  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

@@ -1,5 +1,5 @@
 {
-  "id": "c903131c-2b70-4ff3-9a28-4d4db627237d",
+  "id": "4a9c814f-e512-421f-bf46-00af6c4cb251",
   "prevId": "b6edcdba-6598-4734-8499-35f6eb4d7891",
   "version": "7",
   "dialect": "postgresql",
@@ -1141,13 +1141,6 @@
           "type": "vector(768)",
           "primaryKey": false,
           "notNull": false
-        },
-        "is_user_correction": {
-          "name": "is_user_correction",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "occurred_at": {
           "name": "occurred_at",
@@ -2750,7 +2743,8 @@
       "values": [
         "UPDATES",
         "CONTRADICTS",
-        "DERIVES"
+        "DERIVES",
+        "EXTENDS"
       ]
     },
     "public.org_role": {

@@ -1,1 +1,0 @@
-ALTER TABLE "memory_claims" ADD COLUMN "is_user_correction" boolean DEFAULT false NOT NULL;

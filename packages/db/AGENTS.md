@@ -42,7 +42,7 @@ When modeling relationship edges (`memory_relationships`, `entity_relationships`
 ---
 
 ## 3b. Webhook Events
-- The trigger `ingestion_webhook_events` (migration `0020`) queues webhook deliveries when an ingestion's `status` or `dreaming_status` changes. It is not in the Drizzle schema, so change it with a new custom migration (`drizzle-kit generate --custom`).
+- The trigger `ingestion_webhook_events` (migration `0018`) queues webhook deliveries when an ingestion's `status` or `dreaming_status` changes. It is not in the Drizzle schema, so change it with a new custom migration (`drizzle-kit generate --custom`).
 - `webhook_event` mirrors `WEBHOOK_EVENTS` in `packages/core/src/webhooks`.
 
 ---

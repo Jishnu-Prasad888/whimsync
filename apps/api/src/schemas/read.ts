@@ -59,6 +59,11 @@ export const ListChangesSchema = z.strictObject({
   limit: IntegerParamSchema(1, 500).default(100),
 });
 
+export const ProfileSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  maxLength: IntegerParamSchema(100, 50_000).default(4000),
+});
+
 export const ListConflictsSchema = z.strictObject({
   ...PageFields,
   sourceId: z.uuid().optional(),

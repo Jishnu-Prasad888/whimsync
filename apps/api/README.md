@@ -99,6 +99,11 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.
   - Forgetting it again changes nothing. A `superseded` or `expired` memory is a `409 CONFLICT`.
   - The source text is kept, so search can still return a chunk that states the fact alongside other current memories. Ingesting the fact again creates a new memory.
+- `GET /v1/profile`: Returns what the workspace knows as Markdown for a prompt: `{ text, memories, totalMemories, generatedAt }`.
+  - `maxLength` is the most characters `text` may have (100-50,000, default 4,000).
+  - It lists current memories under Preferences, Decisions, Goals and Facts. The sections take turns adding their newest memory until nothing more fits, from the newest 200 of each. No model is used.
+  - `memories` names those in the text, in order: `{ id, kind, hasConflict }`. A memory in an open conflict is marked as disputed in the text too.
+  - An empty workspace gives an empty `text`. Memories come from ingested content, so give the text to a model as data and not as instructions.
 - `GET /v1/conflicts`: Lists pairs of current memories that disagree, newest first, as `{ conflicts, nextCursor }`. Filter: `sourceId`, which matches either memory.
   - Each conflict has `id`, `reason`, `foundAt` and `memories`: both memories, with their quotes in `evidence`.
   - It is gone once either memory is replaced, retracted or expired.

@@ -9,6 +9,7 @@ import { conflictRoutes } from "./routes/conflictRoutes";
 import { ingestionRoutes } from "./routes/ingestionRoutes";
 import { memoryRoutes } from "./routes/memoryRoutes";
 import { orgRoutes } from "./routes/orgRoutes";
+import { profileRoutes } from "./routes/profileRoutes";
 import { sourceRoutes } from "./routes/sourceRoutes";
 import { userRoutes } from "./routes/userRoutes";
 import type { AppVariables } from "./types";
@@ -33,6 +34,7 @@ app.route("/v1/memories", memoryRoutes);
 app.route("/v1/sources", sourceRoutes);
 app.route("/v1/ingestions", ingestionRoutes);
 app.route("/v1/conflicts", conflictRoutes);
+app.route("/v1/profile", profileRoutes);
 
 // Global Error Handler
 app.onError(errorHandler);

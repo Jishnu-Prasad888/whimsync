@@ -7,12 +7,14 @@ import {
   type IngestionJobScope,
 } from "@whimsync/core";
 import { type Database, db, lockNextChunkIndex, schema } from "@whimsync/db";
-import { and, asc, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { FAST_PATH_CHAR_LIMIT } from "../config/constants";
 import {
+  AppError,
   ConflictError,
   NotFoundError,
   ServiceUnavailableError,
+  ValidationError,
 } from "../lib/errors";
 import { getExtension } from "../lib/fileValidation";
 import { chunkingQueue, documentParsingQueue } from "../lib/queue";
@@ -89,6 +91,14 @@ export interface IngestTextResult {
   chunkId?: string;
 }
 
+/** Outcome of one text of a batch. The ids are null when it was not stored. */
+export interface BatchItemResult {
+  sourceId: string | null;
+  ingestionId: string | null;
+  status: "accepted" | "failed";
+  error: { code: string; message: string } | null;
+}
+
 /** `DELETE /v1/sources/:id` committed between finding the source and using it. */
 class SourceDeletedError extends ConflictError {
   constructor() {
@@ -104,6 +114,125 @@ export class MemoryIngestService {
    * - longer text, and every append: sent to the chunker
    */
   async ingestText(input: IngestTextInput): Promise<IngestTextResult> {
+    const { enqueued, ...result } = await this.storeText(input);
+    if (!enqueued) {
+      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
+    }
+    return result;
+  }
+
+  /**
+   * Ingests texts in order, with one result each. Targets that cannot work are
+   * rejected before anything is stored. Later failures are reported per item,
+   * and the request fails (503) only when no item was accepted.
+   */
+  async ingestTexts(
+    scope: Pick<SourceTarget, "orgId" | "workspaceId" | "userId">,
+    items: Omit<IngestTextInput, keyof typeof scope>[],
+  ): Promise<BatchItemResult[]> {
+    await this.checkBatchTargets(scope.workspaceId, items);
+    const results: BatchItemResult[] = [];
+    const failed = (error: BatchItemResult["error"]): BatchItemResult => ({
+      sourceId: null,
+      ingestionId: null,
+      status: "failed",
+      error,
+    });
+    const queueDown = {
+      code: "SERVICE_UNAVAILABLE",
+      message: ENQUEUE_FAILED_MESSAGE,
+    };
+    let queueFailed = false;
+    for (const item of items) {
+      // Each try waits for the queue's timeout, so one failure is enough. The
+      // rest is not stored.
+      if (queueFailed) {
+        results.push(failed(queueDown));
+        continue;
+      }
+      try {
+        const { sourceId, ingestionId, enqueued } = await this.storeText({
+          ...item,
+          ...scope,
+        });
+        queueFailed = !enqueued;
+        results.push({
+          sourceId,
+          ingestionId,
+          status: enqueued ? "accepted" : "failed",
+          error: enqueued ? null : queueDown,
+        });
+      } catch (err) {
+        // The items before this one are already accepted, so report it
+        if (!(err instanceof AppError)) {
+          console.error("[MemoryIngest] Batch item failed:", err);
+        }
+        results.push(
+          failed(
+            err instanceof AppError
+              ? { code: err.code, message: err.message }
+              : {
+                  code: "INTERNAL_ERROR",
+                  message: "An unexpected error occurred.",
+                },
+          ),
+        );
+      }
+    }
+    if (queueFailed && results.every((result) => result.status === "failed")) {
+      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
+    }
+    return results;
+  }
+
+  /**
+   * Every `sourceId` must exist, and `replace` cannot share its source with
+   * another item: it would delete what the request itself just added.
+   */
+  private async checkBatchTargets(
+    workspaceId: string,
+    items: Pick<IngestTextInput, "sourceId" | "customId" | "mode">[],
+  ): Promise<void> {
+    const ids = [...new Set(items.flatMap((item) => item.sourceId ?? []))];
+    const customIds = new Map<string, string | null>();
+    if (ids.length > 0) {
+      const rows = await db
+        .select({ id: schema.sources.id, customId: schema.sources.customId })
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.workspaceId, workspaceId),
+            inArray(schema.sources.id, ids),
+          ),
+        );
+      for (const row of rows) customIds.set(row.id, row.customId);
+    }
+    const uses = new Map<string, { count: number; replace: boolean }>();
+    for (const [index, item] of items.entries()) {
+      if (item.sourceId && !customIds.has(item.sourceId)) {
+        throw new NotFoundError(`Source '${item.sourceId}' of item ${index}`);
+      }
+      // A source can be named by either ID
+      const customId =
+        item.customId ?? (item.sourceId && customIds.get(item.sourceId));
+      const target = customId ? `custom:${customId}` : item.sourceId;
+      if (!target) continue;
+      const use = uses.get(target) ?? { count: 0, replace: false };
+      use.count++;
+      use.replace ||= item.mode === "replace";
+      uses.set(target, use);
+      if (use.replace && use.count > 1) {
+        throw new ValidationError(
+          `Item ${index} shares its source with another item, and one of them has mode "replace"`,
+        );
+      }
+    }
+  }
+
+  /** Stores one text and queues it. `enqueued` is false if the queue is down. */
+  private async storeText(
+    input: IngestTextInput,
+  ): Promise<IngestTextResult & { enqueued: boolean }> {
     const { scope, chunkId, released } = await this.withSource(
       input,
       async (tx, resolved) => {
@@ -184,14 +313,11 @@ export class MemoryIngestService {
     const enqueued = await this.enqueueOrFail(scope.ingestionId, () =>
       chunkingQueue.add(CHUNKING_QUEUE, jobPayload),
     );
-    if (!enqueued) {
-      throw new ServiceUnavailableError(ENQUEUE_FAILED_MESSAGE);
-    }
-
     return {
       sourceId: scope.sourceId,
       ingestionId: scope.ingestionId,
       chunkId,
+      enqueued,
     };
   }
 

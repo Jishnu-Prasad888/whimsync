@@ -2,6 +2,7 @@ import { successResponse } from "../lib/apiResponse";
 import { requireScope } from "../lib/requestScope";
 import type {
   CorrectMemorySchema,
+  CreateMemoriesSchema,
   CreateMemorySchema,
   ForgetMemorySchema,
   UploadMemorySchema,
@@ -53,6 +54,15 @@ export class MemoryController {
       },
       202,
     );
+  }
+
+  /** Many texts, with one result each (`POST /v1/memories/batch`). */
+  async ingestTexts(c: ValidatedContext<"json", typeof CreateMemoriesSchema>) {
+    const results = await memoryIngestService.ingestTexts(
+      requireScope(c),
+      c.req.valid("json").items,
+    );
+    return successResponse(c, "Batch processed", { results }, 202);
   }
 
   /**

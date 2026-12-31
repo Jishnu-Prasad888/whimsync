@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
+  MAX_BATCH_BODY_BYTES,
   MAX_JSON_BODY_BYTES,
   MAX_UPLOAD_BODY_BYTES,
 } from "../config/constants";
@@ -14,6 +15,7 @@ import {
 import { clerkAuth } from "../middleware/clerkAuth";
 import {
   CorrectMemorySchema,
+  CreateMemoriesSchema,
   CreateMemorySchema,
   ForgetMemorySchema,
   UploadMemorySchema,
@@ -38,6 +40,14 @@ router.post(
   workspaceAuthGuard("write"),
   validate("json", CreateMemorySchema),
   (c) => memoryController.ingestText(c),
+);
+
+router.post(
+  "/batch",
+  bodyLimit({ maxSize: MAX_BATCH_BODY_BYTES }),
+  validate("json", CreateMemoriesSchema),
+  workspaceAuthGuard("write", { bodyOnly: true }),
+  (c) => memoryController.ingestTexts(c),
 );
 
 router.post(

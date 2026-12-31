@@ -44,6 +44,11 @@ All authenticated endpoints require an authenticated identity and an explicit or
   - `metadata` is merged into the source's metadata and copied onto its claims, existing ones included (`replace` resets it instead).
   - Returns `202 Accepted` with `{ sourceId, ingestionId, chunkId?, status: "accepted" }`.
   - Returns `503 SERVICE_UNAVAILABLE` if the job queue is unreachable (the ingestion is marked `failed`), and `413 PAYLOAD_TOO_LARGE` for bodies over 1 MB.
+- `POST /v1/memories/batch`: Ingests up to 100 texts, in order.
+  - Body: `{ "workspace": string, "items": [...] }`. `workspace` is required. Each item takes the fields of `POST /v1/memories` except `workspace`. The body can be up to 5 MB.
+  - One invalid item, or a `sourceId` that does not exist, rejects the whole request, and nothing is stored. So does `mode: "replace"` on a source that another item also uses.
+  - Returns `202 Accepted` with `{ results }`, one per item in the same order: `{ sourceId, ingestionId, status, error }`. `status` is `"accepted"` or `"failed"`, and `error` is `null` or `{ code, message }`.
+  - If the job queue goes down midway, that item and those after it are `failed` and can be sent again. The request fails with `503 SERVICE_UNAVAILABLE` only when no item was accepted.
 - `POST /v1/memories/upload`: Accepts `multipart/form-data` with one or more files in the `file` field.
   - Form fields: `file` (files), `workspace`, `sourceId`, `customId`, `mode`, `title`, `metadata` (JSON string), `tier` (`"balanced" | "max"`, default `"balanced"`).
   - Without `sourceId`/`customId` each file becomes its own source; with one, every file is an ingestion of that source.

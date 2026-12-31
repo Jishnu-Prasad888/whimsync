@@ -7,6 +7,7 @@ import {
 } from "@whimsync/core/queue";
 import { schema } from "@whimsync/db";
 import { z } from "zod";
+import { MAX_BATCH_ITEMS } from "../config/constants";
 import {
   getExtension,
   isTextLike,
@@ -29,8 +30,6 @@ const MAX_MEMORY_CONTENT_CHARS = 2000;
  * `customId` that does not exist yet creates a source with that ID.
  */
 const SourceTargetFields = {
-  // Omitted means the org's default workspace
-  workspace: WorkspaceSlugSchema.optional(),
   sourceId: z.uuid().optional(),
   customId: storableString(255).optional(),
   mode: z.enum(["append", "replace"]).default("append"),
@@ -53,23 +52,42 @@ const exclusiveSourceTarget = {
   message: { message: "Provide either sourceId or customId, not both" },
 };
 
+const TextIngestionFields = {
+  text: z
+    .string()
+    .refine((text) => text.trim().length > 0, "Memory text cannot be empty")
+    .max(
+      50000,
+      "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
+    )
+    .refine(hasNoNul, NUL_MESSAGE),
+  ...SourceTargetFields,
+  ...IngestionModeFields,
+  metadata: StorableJsonObjectSchema.optional(),
+};
+
 export const CreateMemorySchema = z
   .object({
-    text: z
-      .string()
-      .refine((text) => text.trim().length > 0, "Memory text cannot be empty")
-      .max(
-        50000,
-        "Text is too long (max 50,000 chars). Please use the /upload endpoint for large documents.",
-      )
-      .refine(hasNoNul, NUL_MESSAGE),
-    ...SourceTargetFields,
-    ...IngestionModeFields,
-    metadata: StorableJsonObjectSchema.optional(),
+    // Omitted means the org's default workspace
+    workspace: WorkspaceSlugSchema.optional(),
+    ...TextIngestionFields,
   })
   .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message);
 
 export type CreateMemoryInput = z.infer<typeof CreateMemorySchema>;
+
+export const CreateMemoriesSchema = z.strictObject({
+  workspace: WorkspaceSlugSchema,
+  items: z
+    .array(
+      // Strict, so a `workspace` in an item is an error and not ignored
+      z
+        .strictObject(TextIngestionFields)
+        .refine(exclusiveSourceTarget.check, exclusiveSourceTarget.message),
+    )
+    .min(1)
+    .max(MAX_BATCH_ITEMS),
+});
 
 export const ForgetMemorySchema = z.strictObject({
   // Required, as for reads: never the default workspace unnoticed
@@ -172,6 +190,7 @@ export const UploadMemorySchema = z
           message: `Combined upload size exceeds ${MAX_TOTAL_BYTES / (1024 * 1024)}MB`,
         },
       ),
+    workspace: WorkspaceSlugSchema.optional(),
     ...SourceTargetFields,
     ...IngestionModeFields,
     // Multipart fields are strings: metadata is a JSON-encoded object

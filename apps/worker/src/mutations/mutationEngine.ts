@@ -119,7 +119,9 @@ export async function evaluateAndApplyMutations(
           .filter(
             (row) =>
               row.status === "active" &&
-              (!row.forgetAfter || row.forgetAfter > now),
+              (payload.allowPastDue ||
+                !row.forgetAfter ||
+                row.forgetAfter > now),
           )
           .map((row) => row.id),
       );
@@ -144,10 +146,12 @@ export async function evaluateAndApplyMutations(
             eq(schema.memoryClaims.id, mutation.targetClaimId),
             eq(schema.memoryClaims.workspaceId, payload.workspaceId),
             eq(schema.memoryClaims.status, "active"),
-            or(
-              isNull(schema.memoryClaims.forgetAfter),
-              gt(schema.memoryClaims.forgetAfter, sql`now()`),
-            ),
+            payload.allowPastDue
+              ? undefined
+              : or(
+                  isNull(schema.memoryClaims.forgetAfter),
+                  gt(schema.memoryClaims.forgetAfter, sql`now()`),
+                ),
           ),
         )
         .returning({ id: schema.memoryClaims.id });
@@ -239,6 +243,8 @@ export async function evaluateAndApplyMutations(
     // 4. memory_relationships edges between claims (duplicates of active edges are skipped)
     const relsToInsert = [];
     for (const rel of payload.memoryRelationships) {
+      if (rel.relation === "EXTENDS" && !candidateIds.has(rel.targetIdOrTempId))
+        continue;
       const sourceUUID = tempIdToUUID.get(rel.sourceTempId);
       const targetUUID = tempIdToUUID.get(rel.targetIdOrTempId);
       if (!targetUUID || !sourceUUID)

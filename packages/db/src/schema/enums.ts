@@ -84,6 +84,7 @@ export const memoryRelationEnum = pgEnum("memory_relation", [
   "UPDATES",
   "CONTRADICTS",
   "DERIVES",
+  "EXTENDS",
 ]);
 
 export type OrgRole = (typeof orgRoleEnum.enumValues)[number];

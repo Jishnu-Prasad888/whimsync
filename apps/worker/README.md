@@ -57,6 +57,11 @@ Asynchronous BullMQ worker engine running on Bun, orchestrating content chunking
 - **Delivery (`webhooks/webhookDelivery.ts`):** Claims due rows with `SKIP LOCKED`, at most 5 per webhook at once, and sends them. Failures are retried for about a day, and a webhook that keeps failing is disabled. Ended deliveries are kept for 30 days.
 - **Safety (`webhooks/sendWebhook.ts`):** HTTPS only. The host is resolved once, every address must be public, and the connection is pinned to a checked address. Redirects are not followed.
 
+### 5. Exports (`exportConsumer.ts`)
+- **Queue:** `exports`, one job per `exports` row, and an hourly cleanup job.
+- **Workflow (`exports/memoryExport.ts`):** Reads the memories page by page in one `REPEATABLE READ` transaction into a temporary file, then uploads it to `exports/{orgId}/{workspaceId}/{exportId}.jsonl`. The worker needs disk space for the largest export.
+- **Cleanup:** Deletes files that expired or whose row is gone, such as those of a deleted workspace. Fails exports that are unfinished after 6 hours, and deletes rows after 30 days.
+
 ---
 
 ## 3. Environment Variables

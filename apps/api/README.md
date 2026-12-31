@@ -189,6 +189,15 @@ function isFromWhimsync(secret: string, header: string, rawBody: string) {
 }
 ```
 
+### Exports (`/v1/exports`)
+Download a workspace's memories with their evidence. The same people as for webhooks can use them.
+
+- `POST /v1/exports`: Starts an export and returns `202` with `{ id, status, createdAt }`.
+  - Body: `{ "workspace": string, "includeInactive"?: boolean }`. `includeInactive` (default `false`) adds replaced, retracted and expired memories.
+  - `409` while another export of the workspace is running. `503` when it cannot be started.
+
+The file is JSONL: one memory per line, as they all were at one moment. Each has `id`, `content`, `kind`, `status`, `retractionReason`, `confidence`, `categories`, `isUserCorrection`, `metadata`, `occurredAt`, `forgetAfter`, `recordedAt`, `updatedAt`, `source` (`id`, `customId`, `title`), `quotes` (`excerpt`, `chunkId`, `sourceId`, `startOffset`, `endOffset`), and `replaces` and `replacedBy` (`memoryId`, `reason`, `replacedAt`). Linked memories may not be in the file themselves.
+
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.
 - `POST /v1/orgs`: Creates a new team organization (`{ "name": string }`).

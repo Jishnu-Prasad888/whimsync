@@ -7,6 +7,7 @@ import { allowedOrigins } from "./config/cors";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { conflictRoutes } from "./routes/conflictRoutes";
 import { entityRoutes } from "./routes/entityRoutes";
+import { exportRoutes } from "./routes/exportRoutes";
 import { ingestionRoutes } from "./routes/ingestionRoutes";
 import { memoryRoutes } from "./routes/memoryRoutes";
 import { orgRoutes } from "./routes/orgRoutes";
@@ -39,6 +40,7 @@ app.route("/v1/conflicts", conflictRoutes);
 app.route("/v1/profile", profileRoutes);
 app.route("/v1/entities", entityRoutes);
 app.route("/v1/webhooks", webhookRoutes);
+app.route("/v1/exports", exportRoutes);
 
 // Global Error Handler
 app.onError(errorHandler);

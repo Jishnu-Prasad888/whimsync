@@ -119,6 +119,13 @@ export const webhookDeliveryStatusEnum = pgEnum("webhook_delivery_status", [
   "cancelled",
 ]);
 
+export const exportStatusEnum = pgEnum("export_status", [
+  "queued",
+  "running",
+  "completed",
+  "failed",
+]);
+
 export type OrgRole = (typeof orgRoleEnum.enumValues)[number];
 export type WorkspaceRole = (typeof workspaceRoleEnum.enumValues)[number];
 export type IngestionStatus = (typeof ingestionStatusEnum.enumValues)[number];

@@ -632,6 +632,39 @@ Table webhook_deliveries {
   Note: 'Ingestion events are written by the trigger ingestion_webhook_events on ingestions, memory events by the worker from memory_changes.'
 }
 
+// ==========================================
+// 6. Exports
+// ==========================================
+
+Enum export_status {
+  queued
+  running
+  completed
+  failed
+}
+
+Table exports {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  created_by_user_id text [note: 'ON DELETE SET NULL']
+  status export_status [not null, default: 'queued']
+  include_inactive boolean [not null, default: false, note: 'Also replaced, retracted and expired memories']
+  size_bytes bigint
+  memory_count integer
+  error_message text [note: 'Shown to users']
+  created_at timestamptz [not null, default: `now()`]
+  completed_at timestamptz
+  expires_at timestamptz [note: 'When the file is deleted']
+
+  Indexes {
+    workspace_id [unique, name: 'exports_unfinished_unique', note: "Partial: status IN ('queued', 'running')"]
+    created_at [type: btree, name: 'exports_created_idx']
+  }
+
+  Note: 'The file is in object storage: exports/{org_id}/{workspace_id}/{id}.jsonl'
+}
+
 TableGroup "Auth & Multi-Tenancy" [color: #3B82F6] {
   users
   orgs

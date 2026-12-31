@@ -79,6 +79,24 @@ export class StorageService {
     }
   }
 
+  /** Uploads a local file, in parts if it is large. */
+  async uploadFromPath(
+    key: string,
+    path: string,
+    contentType: string,
+  ): Promise<void> {
+    // The client would resume an upload that a crash left behind, whose parts
+    // are of another file
+    for (;;) {
+      const left = await this.client.findUploadId(this.bucket, key);
+      if (!left) break;
+      await this.client.abortMultipartUpload(this.bucket, key, left);
+    }
+    await this.client.fPutObject(this.bucket, key, path, {
+      "Content-Type": contentType,
+    });
+  }
+
   /** Lists every object key under `prefix` (recursively). */
   async listKeys(prefix: string): Promise<string[]> {
     const keys: string[] = [];

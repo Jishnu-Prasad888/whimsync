@@ -22,7 +22,7 @@ bun run lint                                              # Lint with Biome
 
 ## 2. Process Lifecycle & Graceful Shutdown
 - **Runtime:** TypeScript running natively on Bun.
-- **Graceful Shutdown:** All worker instances (`chunkerWorker`, `consolidationWorker`, `storageSweepWorker`) and database connections must be cleanly closed inside `gracefulShutdown()` in `src/index.ts`. Never exit without closing BullMQ workers.
+- **Graceful Shutdown:** All worker instances (`chunkerWorker`, `consolidationWorker`, `storageSweepWorker`, `webhookWorker`, `exportWorker`) and database connections must be cleanly closed inside `gracefulShutdown()` in `src/index.ts`. Never exit without closing BullMQ workers.
 
 ---
 

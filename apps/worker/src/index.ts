@@ -5,6 +5,11 @@ import {
   consolidationWorker,
 } from "./consumers/consolidationConsumer";
 import {
+  closeExportWorker,
+  exportWorker,
+  scheduleExportCleanup,
+} from "./consumers/exportConsumer";
+import {
   closeStorageSweepWorker,
   scheduleStorageSweep,
   storageSweepWorker,
@@ -26,6 +31,8 @@ console.log(
   storageSweepWorker.name,
   "| Webhook Worker:",
   webhookWorker.name,
+  "| Export Worker:",
+  exportWorker.name,
 );
 
 scheduleStorageSweep().catch((err) => {
@@ -36,6 +43,10 @@ scheduleWebhooks().catch((err) => {
   console.error("[Worker] Failed to schedule webhooks:", err);
 });
 
+scheduleExportCleanup().catch((err) => {
+  console.error("[Worker] Failed to schedule the export cleanup:", err);
+});
+
 async function gracefulShutdown(signal: string) {
   console.log(`\n[Worker] Received ${signal}. Starting graceful shutdown...`);
   try {
@@ -43,6 +54,7 @@ async function gracefulShutdown(signal: string) {
     await closeConsolidationWorker();
     await closeStorageSweepWorker();
     await closeWebhookWorker();
+    await closeExportWorker();
     await db.$client.end();
     console.log("[Worker] Graceful shutdown completed successfully.");
     process.exit(0);

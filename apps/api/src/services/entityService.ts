@@ -1,11 +1,27 @@
-import { and, asc, db, eq, gt, or, type SQL, schema, sql } from "@whimsync/db";
+import {
+  aliasedTable,
+  and,
+  asc,
+  db,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  or,
+  type SQL,
+  schema,
+  sql,
+} from "@whimsync/db";
 import type { z } from "zod";
-import type { ListEntitiesSchema } from "../schemas/read";
+import { afterCursor, cursorTime, newestFirst, toPage } from "../lib/cursor";
+import { NotFoundError } from "../lib/errors";
+import type { GetEntitySchema, ListEntitiesSchema } from "../schemas/read";
 import type { WorkspaceScope } from "../types";
 
 const { entities, entityRelationships, memoryClaims } = schema;
 
 type ListQuery = Omit<z.infer<typeof ListEntitiesSchema>, "workspace">;
+type GetQuery = Omit<z.infer<typeof GetEntitySchema>, "workspace">;
 
 const entityColumns = {
   id: entities.id,
@@ -78,6 +94,77 @@ export class EntityService {
           ? Buffer.from(last.normalizedName).toString("base64url")
           : null,
     };
+  }
+
+  /**
+   * One entity with a page of its current memories, and the relationships
+   * those memories state about it.
+   */
+  async getById({ workspaceId }: WorkspaceScope, id: string, query: GetQuery) {
+    const [entity] = await db
+      .select({ ...entityColumns, memoryCount: memoryCount(workspaceId) })
+      .from(entities)
+      .where(and(eq(entities.id, id), eq(entities.workspaceId, workspaceId)));
+    if (!entity) throw new NotFoundError("Entity");
+
+    const rows = await db
+      .select({
+        id: memoryClaims.id,
+        sourceId: memoryClaims.sourceId,
+        sourceTitle: schema.sources.title,
+        content: memoryClaims.content,
+        kind: memoryClaims.kind,
+        occurredAt: memoryClaims.occurredAt,
+        recordedAt: memoryClaims.recordedAt,
+        cursorAt: cursorTime(memoryClaims.recordedAt),
+      })
+      .from(memoryClaims)
+      .innerJoin(schema.sources, eq(schema.sources.id, memoryClaims.sourceId))
+      .where(
+        and(
+          eq(memoryClaims.workspaceId, workspaceId),
+          sql`${memoryClaims.id} IN (${memoriesNaming(workspaceId, sql`${id}`)})`,
+          afterCursor(memoryClaims.recordedAt, memoryClaims.id, query.cursor),
+        ),
+      )
+      .orderBy(...newestFirst(memoryClaims.recordedAt, memoryClaims.id))
+      .limit(query.limit + 1);
+    const { items: memories, nextCursor } = toPage(rows, query.limit);
+
+    const subject = aliasedTable(entities, "subject");
+    const object = aliasedTable(entities, "object");
+    const r = entityRelationships;
+    const relationships = await db
+      .select({
+        id: r.id,
+        memoryId: r.sourceClaimId,
+        subject: { entityId: subject.id, name: subject.canonicalName },
+        predicate: r.predicate,
+        object: {
+          // Null while objects are stored as plain text
+          entityId: r.objectEntityId,
+          name: sql<string>`coalesce(${object.canonicalName}, ${r.objectLiteral})`,
+        },
+        context: r.context,
+        reason: r.reason,
+        validAt: r.validAt,
+      })
+      .from(r)
+      .innerJoin(subject, eq(subject.id, r.subjectEntityId))
+      .leftJoin(object, eq(object.id, r.objectEntityId))
+      .where(
+        and(
+          eq(r.workspaceId, workspaceId),
+          isNull(r.txExpiredAt),
+          or(eq(r.subjectEntityId, id), eq(r.objectEntityId, id)),
+          inArray(
+            r.sourceClaimId,
+            memories.map((memory) => memory.id),
+          ),
+        ),
+      )
+      .orderBy(asc(r.txCreatedAt), asc(r.id));
+    return { entity, memories, relationships, nextCursor };
   }
 }
 

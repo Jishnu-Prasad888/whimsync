@@ -95,6 +95,13 @@ describe("GET /v1/entities", () => {
       "name",
       "type",
     ]);
+    // Still opens by id
+    const hidden = await f.get(`/entities/${unused}`);
+    expect(hidden.json.data).toMatchObject({
+      entity: { name: "Unused", memoryCount: 0 },
+      memories: [],
+      relationships: [],
+    });
   });
 
   test("filters by type and name, taking wildcards literally", async () => {
@@ -133,5 +140,60 @@ describe("GET /v1/entities", () => {
       const { status } = await f.get("/entities", query as never);
       expect(status).toBe(400);
     }
+  });
+});
+
+describe("GET /v1/entities/:id", () => {
+  test("pages its memories, with the relationships of each page", async () => {
+    const eve = await addEntity("Eve");
+    const tool = await addEntity("Tool");
+    const claims = [];
+    for (let i = 0; i < 3; i++) {
+      const claim = await f.addClaim(sourceId, { content: `Memory ${i}` });
+      claims.unshift(claim);
+      await link(claim.id, eve, {
+        context: "work",
+        reason: "said so",
+        ...(i === 0 ? { objectEntityId: tool } : { objectLiteral: `o${i}` }),
+      });
+    }
+    // About something else, in the same memory
+    await link(claims[0].id, tool);
+
+    const first = (await f.get(`/entities/${eve}`, { limit: "2" })).json.data;
+    expect(first.entity).toMatchObject({ name: "Eve", memoryCount: 3 });
+    expect(first.memories.map((m: Json) => m.id)).toEqual([
+      claims[0].id,
+      claims[1].id,
+    ]);
+    expect(first.memories[0].cursorAt).toBeUndefined();
+    expect(first.relationships.map((r: Json) => r.object)).toEqual([
+      { entityId: null, name: "o1" },
+      { entityId: null, name: "o2" },
+    ]);
+    const { json } = await f.get(`/entities/${eve}`, {
+      limit: "2",
+      cursor: first.nextCursor,
+    });
+    expect(json.data.nextCursor).toBeNull();
+    expect(json.data.memories.map((m: Json) => m.id)).toEqual([claims[2].id]);
+    expect(json.data.relationships).toMatchObject([
+      {
+        memoryId: claims[2].id,
+        subject: { entityId: eve, name: "Eve" },
+        predicate: "uses",
+        object: { entityId: tool, name: "Tool" },
+        context: "work",
+        reason: "said so",
+      },
+    ]);
+  });
+
+  test("404s for an entity of another workspace", async () => {
+    const foreign = await addEntity("Foreign", f.otherScope);
+    expect((await f.get(`/entities/${foreign}`)).status).toBe(404);
+    const other = { workspace: "other" };
+    expect((await f.get(`/entities/${foreign}`, other)).status).toBe(200);
+    expect(await names(other)).toEqual([]);
   });
 });

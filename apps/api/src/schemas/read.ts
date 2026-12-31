@@ -74,6 +74,8 @@ export const ListEntitiesSchema = z.strictObject({
     .optional(),
 });
 
+export const GetEntitySchema = z.strictObject(PageFields);
+
 export const ProfileSchema = z.strictObject({
   workspace: WorkspaceSlugSchema,
   maxLength: IntegerParamSchema(100, 50_000).default(4000),

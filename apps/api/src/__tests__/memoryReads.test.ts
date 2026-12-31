@@ -161,6 +161,7 @@ describe("Access rules shared by the read endpoints", () => {
     `/memories/${id}/history`,
     "/sources",
     "/entities",
+    `/entities/${id}`,
     `/sources/${id}`,
     `/sources/${id}/chunks`,
     `/sources/${id}/impact`,

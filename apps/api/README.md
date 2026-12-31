@@ -103,6 +103,9 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - Each has `id`, `name`, `type`, `aliases`, `firstSeenAt`, `lastSeenAt` and `memoryCount`. Entities with no current memories are left out.
   - Filters: `type` (exact) and `name` (part of the name or an alias, ignoring case).
   - For now every `type` is `concept` and `aliases` is empty, so different names for one thing are separate entities (#59).
+- `GET /v1/entities/:id`: Returns `{ entity, memories, relationships, nextCursor }`: the entity, a page of its current memories, newest first, and what those memories state about it.
+  - A relationship has `id`, `memoryId`, `subject`, `predicate`, `object`, `context`, `reason` and `validAt`. `subject` and `object` are `{ entityId, name }`. For now `object.entityId` is always `null` (#169).
+  - An entity with no current memories can still be opened by id.
 - `GET /v1/profile`: Returns what the workspace knows as Markdown for a prompt: `{ text, memories, totalMemories, generatedAt }`.
   - `maxLength` is the most characters `text` may have (100-50,000, default 4,000).
   - It lists current memories under Preferences, Decisions, Goals and Facts. The sections take turns adding their newest memory until nothing more fits, from the newest 200 of each. No model is used.

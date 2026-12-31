@@ -7,7 +7,11 @@ import {
   workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
-import { ListEntitiesSchema } from "../schemas/read";
+import {
+  GetEntitySchema,
+  IdParamSchema,
+  ListEntitiesSchema,
+} from "../schemas/read";
 import type { AppVariables } from "../types";
 
 const router = new Hono<{ Variables: AppVariables }>();
@@ -20,6 +24,14 @@ router.get(
   validate("query", ListEntitiesSchema),
   workspaceAuthGuard("read"),
   (c) => entityController.list(c),
+);
+
+router.get(
+  "/:id",
+  validate("param", IdParamSchema),
+  validate("query", GetEntitySchema),
+  workspaceAuthGuard("read"),
+  (c) => entityController.getById(c),
 );
 
 export const entityRoutes = router;

@@ -100,6 +100,25 @@ export const memoryChangeTypeEnum = pgEnum("memory_change_type", [
   "deleted",
 ]);
 
+// Mirrors WEBHOOK_EVENTS in packages/core
+export const webhookEventEnum = pgEnum("webhook_event", [
+  "ingestion.searchable",
+  "ingestion.memories_ready",
+  "ingestion.failed",
+  "memory.created",
+  "memory.replaced",
+  "memory.retracted",
+  "memory.expired",
+  "memory.deleted",
+]);
+
+export const webhookDeliveryStatusEnum = pgEnum("webhook_delivery_status", [
+  "pending",
+  "delivered",
+  "failed",
+  "cancelled",
+]);
+
 export type OrgRole = (typeof orgRoleEnum.enumValues)[number];
 export type WorkspaceRole = (typeof workspaceRoleEnum.enumValues)[number];
 export type IngestionStatus = (typeof ingestionStatusEnum.enumValues)[number];

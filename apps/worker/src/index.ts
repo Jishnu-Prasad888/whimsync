@@ -9,6 +9,11 @@ import {
   scheduleStorageSweep,
   storageSweepWorker,
 } from "./consumers/storageSweepConsumer";
+import {
+  closeWebhookWorker,
+  scheduleWebhooks,
+  webhookWorker,
+} from "./consumers/webhookConsumer";
 
 console.log(
   "Whimsync BullMQ Worker initialized with shared DB client:",
@@ -19,10 +24,16 @@ console.log(
   chunkerWorker.name,
   "| Storage Sweep Worker:",
   storageSweepWorker.name,
+  "| Webhook Worker:",
+  webhookWorker.name,
 );
 
 scheduleStorageSweep().catch((err) => {
   console.error("[Worker] Failed to schedule the storage sweep:", err);
+});
+
+scheduleWebhooks().catch((err) => {
+  console.error("[Worker] Failed to schedule webhooks:", err);
 });
 
 async function gracefulShutdown(signal: string) {
@@ -31,6 +42,7 @@ async function gracefulShutdown(signal: string) {
     await closeChunkerWorker();
     await closeConsolidationWorker();
     await closeStorageSweepWorker();
+    await closeWebhookWorker();
     await db.$client.end();
     console.log("[Worker] Graceful shutdown completed successfully.");
     process.exit(0);

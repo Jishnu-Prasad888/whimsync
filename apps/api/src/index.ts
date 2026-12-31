@@ -13,6 +13,7 @@ import { orgRoutes } from "./routes/orgRoutes";
 import { profileRoutes } from "./routes/profileRoutes";
 import { sourceRoutes } from "./routes/sourceRoutes";
 import { userRoutes } from "./routes/userRoutes";
+import { webhookRoutes } from "./routes/webhookRoutes";
 import type { AppVariables } from "./types";
 
 const app = new Hono<{ Variables: AppVariables }>();
@@ -37,6 +38,7 @@ app.route("/v1/ingestions", ingestionRoutes);
 app.route("/v1/conflicts", conflictRoutes);
 app.route("/v1/profile", profileRoutes);
 app.route("/v1/entities", entityRoutes);
+app.route("/v1/webhooks", webhookRoutes);
 
 // Global Error Handler
 app.onError(errorHandler);

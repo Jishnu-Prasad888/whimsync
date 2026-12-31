@@ -152,6 +152,41 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
 
 **Lists** take `limit` (1-100, default 20) and `cursor`. Pass `nextCursor` back with the same filters to get the next page. It is `null` on the last one. A source updated between pages moves to the front, so it can be missed until the list is read again. `metadata` is a URL-encoded JSON object, matched as in search. Unknown parameters are a `400`.
 
+### Webhooks (`/v1/webhooks`)
+Notify a URL when an ingestion finishes or memories change. Only org owners and admins, and members with the workspace role `admin`, can manage them.
+
+- `POST /v1/webhooks`: Registers a webhook and returns it with its `secret`. The secret is shown only this once.
+  - Body: `{ "workspace": string, "url": string, "events": string[] }`. A workspace can have 10.
+  - `url` must be `https` and lead to a public address. This is checked again at every delivery.
+
+| Event to ask for | `type` sent | `data` |
+|---|---|---|
+| `ingestion.searchable` | the same | `{ ingestionId, sourceId }` |
+| `ingestion.memories_ready` (not sent for `only_rag` or repeated content) | the same | `{ ingestionId, sourceId }` |
+| `ingestion.failed` | the same | `{ ingestionId, sourceId, stage }`, `stage` being `indexing` or `dreaming` |
+| `memory.created`, `memory.replaced`, `memory.retracted`, `memory.expired`, `memory.deleted` | `memory.changes` | `{ changes }`, up to 100, in the shape of `GET /v1/memories/changes` |
+
+Each delivery is a `POST` with the JSON body `{ id, type, createdAt, workspace, data }`. It holds ids only.
+
+- Answer with a `2xx` status within 10 seconds. The answer's body is ignored, and redirects are not followed.
+- Anything else is tried again up to 7 times over about a day. If a delivery runs out of tries and no other one got through since it was created, the webhook is disabled and gets no more events. Read what it missed from `GET /v1/memories/changes`.
+- The same event can arrive more than once, and events can arrive out of order. Ignore an `id` you have already handled (also in `X-Whimsync-Event-Id`).
+
+**Check the signature** before you trust a request. `X-Whimsync-Signature` is `t=<unix time>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<raw body>` with your secret as the key:
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function isFromWhimsync(secret: string, header: string, rawBody: string) {
+  const [, time, signature] = header.match(/^t=(\d+),v1=([0-9a-f]{64})$/) ?? [];
+  if (!time || !signature) return false;
+  // Refuse old requests, which somebody may have recorded
+  if (Math.abs(Date.now() / 1000 - Number(time)) > 300) return false;
+  const expected = createHmac("sha256", secret).update(`${time}.${rawBody}`).digest();
+  return timingSafeEqual(expected, Buffer.from(signature, "hex"));
+}
+```
+
 ### Organizations (`/v1/orgs`)
 - `GET /v1/orgs`: Lists all organizations the authenticated user belongs to.
 - `POST /v1/orgs`: Creates a new team organization (`{ "name": string }`).

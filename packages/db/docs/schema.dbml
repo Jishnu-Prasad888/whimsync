@@ -567,6 +567,71 @@ Table entity_relationships {
 // Table Groups
 // ==========================================
 
+// ==========================================
+// 5. Webhooks
+// ==========================================
+
+Enum webhook_event {
+  "ingestion.searchable"
+  "ingestion.memories_ready"
+  "ingestion.failed"
+  "memory.created"
+  "memory.replaced"
+  "memory.retracted"
+  "memory.expired"
+  "memory.deleted"
+}
+
+Enum webhook_delivery_status {
+  pending
+  delivered
+  failed
+  cancelled
+}
+
+Table webhooks {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  created_by_user_id text [note: 'ON DELETE SET NULL']
+  url text [not null]
+  events webhook_event[] [not null]
+  secret text [not null, note: 'Signs requests. Returned only on creation']
+  memory_position bigint [not null, note: 'Up to where memory_changes was turned into deliveries']
+  disabled_at timestamptz [note: 'Set when deliveries kept failing']
+  last_delivery_at timestamptz
+  last_error text [note: 'Null when the last delivery succeeded']
+  last_status_code integer
+  last_success_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (workspace_id, created_at) [type: btree, name: 'webhooks_workspace_idx']
+  }
+}
+
+Table webhook_deliveries {
+  id uuid [pk, not null, default: `gen_random_uuid()`, note: 'Also the event id that receivers see']
+  org_id uuid [not null]
+  workspace_id uuid [not null]
+  webhook_id uuid [not null, note: 'ON DELETE CASCADE']
+  type text [not null]
+  data jsonb [not null]
+  status webhook_delivery_status [not null, default: 'pending']
+  attempts integer [not null, default: 0]
+  next_attempt_at timestamptz [not null, default: `now()`]
+  created_at timestamptz [not null, default: `now()`]
+  completed_at timestamptz
+
+  Indexes {
+    webhook_id [type: btree, name: 'webhook_deliveries_webhook_idx']
+    (webhook_id, created_at) [type: btree, name: 'webhook_deliveries_pending_idx', note: "Partial: status = 'pending'"]
+    completed_at [type: btree, name: 'webhook_deliveries_completed_idx']
+  }
+
+  Note: 'Ingestion events are written by the trigger ingestion_webhook_events on ingestions, memory events by the worker from memory_changes.'
+}
+
 TableGroup "Auth & Multi-Tenancy" [color: #3B82F6] {
   users
   orgs

@@ -659,6 +659,115 @@ describe("DELETE /v1/sources/:id", () => {
   });
 });
 
+describe("POST /v1/memories/:id/forget", () => {
+  const forget = async (
+    id: string,
+    body: Record<string, unknown> = {},
+    userId = ownerId,
+  ) => {
+    const res = await app.request(`/v1/memories/${id}/forget`, {
+      method: "POST",
+      headers: {
+        "x-test-clerk-user-id": userId,
+        "x-org-id": scope.orgId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ workspace: slug, ...body }),
+    });
+    return { status: res.status, json: (await res.json()) as Json };
+  };
+
+  test("retracts the memory, closes its edges and keeps quotes and history", async () => {
+    const { id: sourceId } = await addSource();
+    const claim = await addClaim(sourceId);
+    const old = await addClaim(sourceId, { status: "superseded" });
+    const rival = await addClaim(sourceId);
+    const chunk = await addChunk(sourceId, 0, "Ada");
+    await db
+      .insert(schema.evidence)
+      .values({ claimId: claim.id, chunkId: chunk.id, excerpt: "Ada" });
+    const edge = { ...scope, sourceClaimId: claim.id };
+    await db.insert(schema.memoryRelationships).values([
+      { ...edge, targetClaimId: old.id, relation: "UPDATES" },
+      { ...edge, targetClaimId: rival.id, relation: "CONTRADICTS" },
+    ]);
+
+    const { status, json } = await forget(claim.id, { reason: "Wrong" });
+    expect(status).toBe(200);
+    expect(json.data).toMatchObject({
+      id: claim.id,
+      status: "retracted",
+      retractionReason: "Wrong",
+    });
+    const edges = await db
+      .select()
+      .from(schema.memoryRelationships)
+      .where(eq(schema.memoryRelationships.sourceClaimId, claim.id));
+    const open = edges.filter((e) => e.txExpiredAt === null);
+    expect(open.map((e) => e.relation)).toEqual(["UPDATES"]);
+    const quotes = await get(`/memories/${claim.id}/evidence`);
+    expect(quotes.json.data.evidence).toHaveLength(1);
+    const list = await get("/memories", { sourceId });
+    expect(list.json.data.memories.map((m: Json) => m.id)).toEqual([rival.id]);
+
+    // Again: the first reason and time stay
+    const again = await forget(claim.id, { reason: "Other" });
+    expect(again.status).toBe(200);
+    expect(again.json.data).toEqual(json.data);
+  });
+
+  test("409s for memories that are no longer active", async () => {
+    const { id: sourceId } = await addSource();
+    for (const values of [
+      { status: "superseded" },
+      { status: "expired" },
+      { forgetAfter: new Date(Date.now() - HOUR) },
+    ] as const) {
+      const claim = await addClaim(sourceId, values);
+      const { status, json } = await forget(claim.id);
+      expect(status).toBe(409);
+      expect(json.error.code).toBe("CONFLICT");
+    }
+  });
+
+  test("waits for a change in progress instead of overwriting it", async () => {
+    const claim = await addClaim((await addSource()).id);
+    let pending: ReturnType<typeof forget> | undefined;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.memoryClaims)
+        .set({ status: "superseded" })
+        .where(eq(schema.memoryClaims.id, claim.id));
+      pending = forget(claim.id);
+      await Bun.sleep(200);
+    });
+    expect((await pending)?.status).toBe(409);
+    const { json } = await get(`/memories/${claim.id}`);
+    expect(json.data.status).toBe("superseded");
+  });
+
+  test("checks access, scope and the body", async () => {
+    const source = await addSource({}, otherScope);
+    const claim = await addClaim(source.id, {}, otherScope);
+    const pending = await addClaim((await addSource()).id, {
+      status: "pending_review",
+    });
+    const other = { workspace: "other" };
+    // A viewer of the other workspace
+    expect((await forget(claim.id, other, memberId)).status).toBe(403);
+    expect((await forget(claim.id)).status).toBe(404);
+    expect((await forget(pending.id)).status).toBe(404);
+    expect((await forget("nope")).status).toBe(400);
+    expect((await forget(claim.id, { workspace: undefined })).status).toBe(400);
+    expect((await forget(claim.id, { reason: "x".repeat(501) })).status).toBe(
+      400,
+    );
+    expect((await forget(claim.id, { raeson: "x" })).status).toBe(400);
+    const { json } = await get(`/memories/${claim.id}`, other);
+    expect(json.data.status).toBe("active");
+  });
+});
+
 describe("GET /v1/ingestions/:id", () => {
   const read = async (
     values: Partial<typeof schema.ingestions.$inferInsert>,

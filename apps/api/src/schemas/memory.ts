@@ -67,6 +67,12 @@ export const CreateMemorySchema = z
 
 export type CreateMemoryInput = z.infer<typeof CreateMemorySchema>;
 
+export const ForgetMemorySchema = z.strictObject({
+  // Required, as for reads: never the default workspace unnoticed
+  workspace: WorkspaceSlugSchema,
+  reason: storableString(500).optional(),
+});
+
 const SingleFileSchema = z
   .instanceof(File, { message: "Must be a valid file" })
   .refine((file) => file.size > 0, { message: "File is empty", abort: true })

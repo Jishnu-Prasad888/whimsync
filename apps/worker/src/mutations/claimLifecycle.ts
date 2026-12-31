@@ -4,53 +4,15 @@ import {
   db,
   eq,
   inArray,
-  isNull,
   lte,
-  ne,
-  or,
+  retireEdges,
   schema,
   sql,
 } from "@whimsync/db";
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export { retireEdges } from "@whimsync/db";
 
-// Historical UPDATES links survive retirement. Other edges describe active claims.
-export async function retireEdges(
-  tx: Transaction,
-  workspaceId: string,
-  ids: string[],
-) {
-  if (!ids.length) return;
-  const e = schema.entityRelationships;
-  const m = schema.memoryRelationships;
-  await tx
-    .update(e)
-    .set({
-      txExpiredAt: sql`greatest(${e.txCreatedAt},now())`,
-      invalidAt: sql`coalesce(${e.invalidAt}, case when ${e.validAt} > now() then null else now() end)`,
-    })
-    .where(
-      and(
-        eq(e.workspaceId, workspaceId),
-        inArray(e.sourceClaimId, ids),
-        isNull(e.txExpiredAt),
-      ),
-    );
-  await tx
-    .update(m)
-    .set({
-      txExpiredAt: sql`greatest(${m.txCreatedAt},now())`,
-      invalidAt: sql`coalesce(${m.invalidAt}, case when ${m.validAt} > now() then null else now() end)`,
-    })
-    .where(
-      and(
-        eq(m.workspaceId, workspaceId),
-        ne(m.relation, "UPDATES"),
-        or(inArray(m.sourceClaimId, ids), inArray(m.targetClaimId, ids)),
-        isNull(m.txExpiredAt),
-      ),
-    );
-}
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Bounded transactions allow concurrent workers and leave locked rows for the next sweep.
 export async function expireDueClaims(workspaceId?: string) {

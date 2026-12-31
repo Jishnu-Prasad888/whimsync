@@ -1,12 +1,17 @@
 import { successResponse } from "../lib/apiResponse";
 import { requireScope } from "../lib/requestScope";
-import type { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import type {
+  CreateMemorySchema,
+  ForgetMemorySchema,
+  UploadMemorySchema,
+} from "../schemas/memory";
 import type { IdParamSchema, ListMemoriesSchema } from "../schemas/read";
 import type { SearchSchema } from "../schemas/search";
 import { memoryIngestService } from "../services/memoryIngestService";
+import { memoryLifecycleService } from "../services/memoryLifecycleService";
 import { memoryReadService } from "../services/memoryReadService";
 import { memorySearchService } from "../services/memorySearchService";
-import type { ValidatedContext } from "../types";
+import type { ValidatedContext, ValidatedIdContext } from "../types";
 
 export class MemoryController {
   /**
@@ -102,6 +107,16 @@ export class MemoryController {
     const { id } = c.req.valid("param");
     const evidence = await memoryReadService.getEvidence(requireScope(c), id);
     return successResponse(c, "Evidence retrieved", { evidence });
+  }
+
+  /** Retracts a memory (`POST /v1/memories/:id/forget`). */
+  async forget(c: ValidatedIdContext<"json", typeof ForgetMemorySchema>) {
+    const data = await memoryLifecycleService.forget(
+      requireScope(c),
+      c.req.valid("param").id,
+      c.req.valid("json").reason,
+    );
+    return successResponse(c, "Memory forgotten", data);
   }
 }
 

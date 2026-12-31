@@ -12,7 +12,11 @@ import {
   workspaceAuthGuard,
 } from "../middleware/authMiddleware";
 import { clerkAuth } from "../middleware/clerkAuth";
-import { CreateMemorySchema, UploadMemorySchema } from "../schemas/memory";
+import {
+  CreateMemorySchema,
+  ForgetMemorySchema,
+  UploadMemorySchema,
+} from "../schemas/memory";
 import {
   IdParamSchema,
   ListMemoriesSchema,
@@ -72,6 +76,15 @@ router.get(
   validate("query", WorkspaceQuerySchema),
   workspaceAuthGuard("read"),
   (c) => memoryController.getEvidence(c),
+);
+
+router.post(
+  "/:id/forget",
+  bodyLimit({ maxSize: MAX_JSON_BODY_BYTES }),
+  validate("param", IdParamSchema),
+  validate("json", ForgetMemorySchema),
+  workspaceAuthGuard("write", { bodyOnly: true }),
+  (c) => memoryController.forget(c),
 );
 
 export const memoryRoutes = router;

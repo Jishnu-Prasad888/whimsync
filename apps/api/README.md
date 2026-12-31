@@ -74,6 +74,11 @@ Unless noted, these need read access. All need `?workspace=<slug>`. As with sear
   - `sourceId` is the source quoted from. It can differ from the memory's own source, because a memory that replaces another can keep its quotes.
 - `GET /v1/memories`: Lists memories, newest first, as `{ memories, nextCursor }`.
   - Filters: `status` (`"active"` by default, `"superseded"`, `"retracted"` or `"expired"`), `kind`, `sourceId` and `metadata`.
+- `POST /v1/memories/:id/forget`: Retracts a memory and returns it. Needs write access.
+  - Body: `{ "workspace": string, "reason"?: string }`, with `reason` up to 500 characters.
+  - The memory leaves search, but it, its quotes and its history can still be read. To erase the content, delete its source.
+  - Forgetting it again changes nothing. A `superseded` or `expired` memory is a `409 CONFLICT`.
+  - The source text is kept, so search can still return a chunk that states the fact alongside other current memories. Ingesting the fact again creates a new memory.
 - `GET /v1/sources/:id`: Returns one source, with `summary`, `activeMemoryCount`, `chunkCount` (searchable chunks) and `latestIngestion`.
   - `summary` is written while memories are extracted, so it is `null` before that and for `only_rag` sources.
 - `GET /v1/sources`: Lists sources, last updated first, as `{ sources, nextCursor }`. Items leave out `summary`.

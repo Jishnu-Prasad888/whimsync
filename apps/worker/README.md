@@ -105,3 +105,18 @@ DREAM_CONTEXT_TARGET_TOKENS=20000
 ```
 
 Reasoning accepts `default` (omit the setting), `low`, `medium`, or `high` where supported. Only Gemini receives the temperature setting. A positive `DREAM_CONSOLIDATION_MAX_OUTPUT_TOKENS` is mandatory for Anthropic. For Gemini and OpenAI, zero omits this parameter and leaves the provider limit in effect. The benchmark used `gemini-helium`, low reasoning, zero output limit, no previous chunk and a 20,000-token packing target.
+
+### Consolidation candidate policy
+
+Set `DREAM_CANDIDATE_POLICY` on the worker. Apply the generated memory relation migration before starting the updated worker. The prompt can propose an `EXTENDS` link from a new claim to a supplied prior when both remain true and the new one adds material progress. Version links remain automatic.
+
+| Policy | Selection | Prompt metadata |
+| --- | --- | --- |
+| standard (default) | Existing fusion and recent pins | Existing fields |
+| lexical | Bounded lexical promotion | Existing fields |
+| history | Lexical promotion with past-due active versions eligible for vector and BM25 matching | Existing fields |
+| history_metadata | Same as history | Also includes forgetAfter |
+
+The lexical policies fetch up to twice the configured top K from ParadeDB. The normal fusion sees the original depth. Within the original result count, up to one fifth of top K (at most five positions) can promote matches using the strongest line overlap, weighted by term rarity within that shortlist. Recent source pins remain unexpired and protected. Only selected candidates receive evidence.
+
+Past-due means an active claim whose usefulness date has passed. The history policies still exclude archived, retracted, superseded and pending versions. The atomic transaction rechecks workspace and active status. The policy does not change expiration processing or public search.

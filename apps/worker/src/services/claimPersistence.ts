@@ -22,6 +22,7 @@ import {
   retrievalSignals,
   vectorCandidateIds,
 } from "@whimsync/retrieval";
+import { balanceCandidates } from "../cognitive/candidateRanking";
 import { generateTextEmbeddingsBatch } from "./embeddingService";
 
 /** Parses an LLM-provided ISO date; anything unparseable becomes null. */
@@ -67,6 +68,7 @@ export async function fetchCandidateClaims(params: {
   workspaceId: string;
   sourceId: string;
   queryText: string;
+  passages?: string[];
   /** Pre-balanced BM25 term string (e.g. round-robin across chunks). */
   bm25Query?: string;
   /** Query embedding for vector similarity search. */
@@ -82,11 +84,15 @@ export async function fetchCandidateClaims(params: {
     );
   }
 
+  const policy = retrieval.candidatePolicy;
+  const history = policy === "history" || policy === "history_metadata";
+  const lexical = signals.bm25 && !!policy && policy !== "standard";
   const [vectorIds, bm25Ids, recentIds] = await Promise.all([
     signals.vector && params.queryEmbedding
       ? vectorCandidateIds({
           workspaceId: params.workspaceId,
           queryEmbedding: params.queryEmbedding,
+          allowPastDue: history,
           limit: retrieval.topK,
         })
       : [],
@@ -95,7 +101,8 @@ export async function fetchCandidateClaims(params: {
           workspaceId: params.workspaceId,
           queryText: params.queryText,
           bm25Query: params.bm25Query,
-          limit: retrieval.topK,
+          limit: lexical ? retrieval.topK * 2 : retrieval.topK,
+          filters: history ? { includeExpired: true } : undefined,
         })
       : [],
     signals.recent && retrieval.recentK > 0
@@ -107,21 +114,47 @@ export async function fetchCandidateClaims(params: {
       : [],
   ]);
 
-  const ids = reciprocalRankFusion(
-    [vectorIds, bm25Ids].filter((l) => l.length > 0),
+  const base = reciprocalRankFusion(
+    [vectorIds, bm25Ids.slice(0, retrieval.topK)].filter((l) => l.length > 0),
     { k: retrieval.rrfK, topK: retrieval.topK, pinned: recentIds },
   );
-  if (ids.length === 0) return [];
+  if (base.length === 0) return [];
 
   const rows = await db
-    .select(candidateColumns)
+    .select({
+      ...candidateColumns,
+      ...(policy === "history_metadata"
+        ? { forgetAfter: schema.memoryClaims.forgetAfter }
+        : {}),
+    })
     .from(schema.memoryClaims)
     .where(
       and(
-        retrievableClaims(params.workspaceId),
-        inArray(schema.memoryClaims.id, ids),
+        history
+          ? and(
+              eq(schema.memoryClaims.workspaceId, params.workspaceId),
+              eq(schema.memoryClaims.status, "active"),
+            )
+          : retrievableClaims(params.workspaceId),
+        inArray(
+          schema.memoryClaims.id,
+          lexical ? [...new Set([...base, ...bm25Ids])] : base,
+        ),
       ),
     );
+  const lookup = new Map(rows.map((row) => [row.id, row]));
+  const ids = lexical
+    ? balanceCandidates(
+        base,
+        recentIds,
+        bm25Ids.flatMap((id) => {
+          const row = lookup.get(id);
+          return row ? [row] : [];
+        }),
+        params.passages ?? [params.queryText],
+        retrieval.topK,
+      )
+    : base;
   const prior = await db
     .select({ id: schema.evidence.claimId, excerpt: schema.evidence.excerpt })
     .from(schema.evidence)

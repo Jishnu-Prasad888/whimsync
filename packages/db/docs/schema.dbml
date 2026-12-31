@@ -107,6 +107,7 @@ Enum memory_relation {
   UPDATES
   CONTRADICTS
   DERIVES
+  EXTENDS
 }
 
 // ==========================================

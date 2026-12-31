@@ -12,6 +12,7 @@ export interface CandidateClaim {
   content: string;
   kind: ClaimKind;
   recordedAt: Date;
+  forgetAfter?: Date | null;
   /** Verbatim support for this version, available only for selective carry-forward. */
   priorEvidence?: string[];
 }
@@ -97,9 +98,9 @@ export const ProposedMemoryRelationshipSchema = z.object({
       "The UUID (`targetClaimId`) of an existing candidate claim or the `tempId` of another newly proposed claim acting as the target.",
     ),
   relation: z
-    .enum(["CONTRADICTS", "DERIVES"])
+    .enum(["CONTRADICTS", "DERIVES", "EXTENDS"])
     .describe(
-      "CONTRADICTS for unresolved conflicting accounts. DERIVES when the source follows directly from the target. Version links are automatic.",
+      "CONTRADICTS for unresolved conflicting accounts. DERIVES when the source follows directly from the target. EXTENDS for material progress on a supplied prior. Version links are automatic.",
     ),
   reason: z
     .string()
@@ -255,6 +256,7 @@ export interface CognitiveExtractionPayload {
   spanIds: string[];
   // Source-level metadata merged onto every claim written for this unit
   sourceMetadata: Record<string, unknown>;
+  allowPastDue?: boolean;
   candidateClaims: CandidateClaim[];
   extractedClaims: ExtractedClaimWithEmbedding[];
   memoryRelationships: ProposedMemoryRelationship[];

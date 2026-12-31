@@ -41,6 +41,8 @@ export function retrievableClaims(workspaceId: string, includeExpired = false) {
 export async function claimVectorHits(params: {
   workspaceId: string;
   queryEmbedding: number[];
+  /** Worker only. Retain active versions past their usefulness date, never archived rows. */
+  allowPastDue?: boolean;
   limit: number;
   filters?: SearchFilters;
 }): Promise<VectorHit[]> {
@@ -52,7 +54,15 @@ export async function claimVectorHits(params: {
       .from(schema.memoryClaims)
       .where(
         and(
-          retrievableClaims(params.workspaceId, params.filters?.includeExpired),
+          params.allowPastDue
+            ? and(
+                eq(schema.memoryClaims.workspaceId, params.workspaceId),
+                eq(schema.memoryClaims.status, "active"),
+              )
+            : retrievableClaims(
+                params.workspaceId,
+                params.filters?.includeExpired,
+              ),
           isNotNull(schema.memoryClaims.embedding),
           ...claimFilterConditions(params.filters),
         ),

@@ -8,6 +8,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./auth";
@@ -46,6 +47,8 @@ export const webhooks = pgTable(
       .notNull(),
   },
   (table) => [
+    // Target of webhook_deliveries' (webhook_id, workspace_id) composite FK
+    unique("webhooks_id_ws_key").on(table.id, table.workspaceId),
     index("webhooks_workspace_idx").on(table.workspaceId, table.createdAt),
     foreignKey({
       name: "fk_webhooks_workspace",
@@ -68,9 +71,7 @@ export const webhookDeliveries = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     orgId: uuid("org_id").notNull(),
     workspaceId: uuid("workspace_id").notNull(),
-    webhookId: uuid("webhook_id")
-      .notNull()
-      .references(() => webhooks.id, { onDelete: "cascade" }),
+    webhookId: uuid("webhook_id").notNull(),
     type: text("type").notNull(),
     data: jsonb("data").$type<Record<string, unknown>>().notNull(),
     status: webhookDeliveryStatusEnum("status").notNull().default("pending"),
@@ -89,6 +90,11 @@ export const webhookDeliveries = pgTable(
       .on(table.webhookId, table.createdAt)
       .where(sql`${table.status} = 'pending'`),
     index("webhook_deliveries_completed_idx").on(table.completedAt),
+    foreignKey({
+      name: "fk_webhook_deliveries_webhook",
+      columns: [table.webhookId, table.workspaceId],
+      foreignColumns: [webhooks.id, webhooks.workspaceId],
+    }).onDelete("cascade"),
     foreignKey({
       name: "fk_webhook_deliveries_workspace",
       columns: [table.workspaceId, table.orgId],

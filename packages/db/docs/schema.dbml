@@ -326,6 +326,7 @@ Table ingestion_chunks {
 
   indexes {
     (ingestion_id, chunk_id) [unique, name: 'ingestion_chunks_ingestion_chunk_key']
+    (id, source_id) [unique, name: 'ingestion_chunks_id_source_key']
     chunk_id [name: 'ingestion_chunks_chunk_idx']
     (source_id, dream_status) [name: 'ingestion_chunks_source_dream_status_idx']
   }
@@ -607,6 +608,7 @@ Table webhooks {
   created_at timestamptz [not null, default: `now()`]
 
   Indexes {
+    (id, workspace_id) [unique, name: 'webhooks_id_ws_key']
     (workspace_id, created_at) [type: btree, name: 'webhooks_workspace_idx']
   }
 }
@@ -724,6 +726,21 @@ Ref fk_claims_workspace: memory_claims.(workspace_id, org_id) > workspaces.(id, 
 Ref fk_memory_rel_workspace: memory_relationships.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
 Ref fk_memory_rel_source: memory_relationships.(source_claim_id, workspace_id) > memory_claims.(id, workspace_id) [delete: cascade]
 Ref fk_memory_rel_target: memory_relationships.(target_claim_id, workspace_id) > memory_claims.(id, workspace_id) [delete: cascade]
+
+// Dropped Claims & Change Log
+Ref fk_dropped_claims_slice: dropped_claims.(ingestion_chunk_id, source_id) > ingestion_chunks.(id, source_id) [delete: cascade]
+Ref fk_dropped_claims_ingestion: dropped_claims.(ingestion_id, source_id) > ingestions.(id, source_id) [delete: cascade]
+Ref fk_dropped_claims_source: dropped_claims.(source_id, workspace_id) > sources.(id, workspace_id) [delete: cascade]
+Ref fk_dropped_claims_workspace: dropped_claims.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_memory_changes_workspace: memory_changes.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+
+// Webhooks & Exports
+Ref fk_webhooks_workspace: webhooks.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_webhooks_created_by: webhooks.created_by_user_id > users.id [delete: set null]
+Ref fk_webhook_deliveries_webhook: webhook_deliveries.(webhook_id, workspace_id) > webhooks.(id, workspace_id) [delete: cascade]
+Ref fk_webhook_deliveries_workspace: webhook_deliveries.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_exports_workspace: exports.(workspace_id, org_id) > workspaces.(id, org_id) [delete: cascade]
+Ref fk_exports_created_by: exports.created_by_user_id > users.id [delete: set null]
 
 // Evidence Citations
 Ref fk_evidence_claim: evidence.claim_id > memory_claims.id [delete: cascade]

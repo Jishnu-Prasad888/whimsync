@@ -130,6 +130,8 @@ export const ingestionChunks = pgTable(
       table.ingestionId,
       table.chunkId,
     ),
+    // Target of dropped_claims' (ingestion_chunk_id, source_id) composite FK
+    unique("ingestion_chunks_id_source_key").on(table.id, table.sourceId),
     index("ingestion_chunks_chunk_idx").on(table.chunkId),
     // Consolidation claims a source's pending slices
     index("ingestion_chunks_source_dream_status_idx").on(
@@ -313,10 +315,7 @@ export const droppedClaims = pgTable(
     sourceId: uuid("source_id").notNull(),
     ingestionId: uuid("ingestion_id").notNull(),
     // Null when the model did not name a slice it was given
-    ingestionChunkId: uuid("ingestion_chunk_id").references(
-      () => ingestionChunks.id,
-      { onDelete: "cascade" },
-    ),
+    ingestionChunkId: uuid("ingestion_chunk_id"),
     content: text("content").notNull(),
     kind: claimKindEnum("kind").notNull(),
     reason: droppedClaimReasonEnum("reason").notNull(),
@@ -331,6 +330,11 @@ export const droppedClaims = pgTable(
       name: "fk_dropped_claims_ingestion",
       columns: [table.ingestionId, table.sourceId],
       foreignColumns: [ingestions.id, ingestions.sourceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "fk_dropped_claims_slice",
+      columns: [table.ingestionChunkId, table.sourceId],
+      foreignColumns: [ingestionChunks.id, ingestionChunks.sourceId],
     }).onDelete("cascade"),
     foreignKey({
       name: "fk_dropped_claims_source",

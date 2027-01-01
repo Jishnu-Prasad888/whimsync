@@ -4,7 +4,7 @@ import { and, db, desc, eq, schema, sql } from "@whimsync/db";
 import { ConflictError, NotFoundError } from "../lib/errors";
 import type { WorkspaceScope } from "../types";
 
-const { memoryChanges, webhooks } = schema;
+const { memoryChanges, webhooks, workspaces } = schema;
 
 const MAX_WEBHOOKS = 10;
 
@@ -33,27 +33,35 @@ export class WebhookService {
     { url, events }: { url: string; events: WebhookEvent[] },
   ) {
     const { orgId, workspaceId, userId } = scope;
-    const existing = await db.$count(
-      webhooks,
-      eq(webhooks.workspaceId, workspaceId),
-    );
-    if (existing >= MAX_WEBHOOKS) {
-      throw new ConflictError(
-        `A workspace can have at most ${MAX_WEBHOOKS} webhooks.`,
+    const [row] = await db.transaction(async (tx) => {
+      // One creation at a time, so that concurrent ones cannot pass the limit
+      await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .for("no key update");
+      const existing = await tx.$count(
+        webhooks,
+        eq(webhooks.workspaceId, workspaceId),
       );
-    }
-    const [row] = await db
-      .insert(webhooks)
-      .values({
-        orgId,
-        workspaceId,
-        createdByUserId: userId,
-        url,
-        events,
-        secret: `whsec_${randomBytes(32).toString("base64url")}`,
-        memoryPosition: sql`(SELECT coalesce(max(c.position), 0) FROM ${memoryChanges} c WHERE c.workspace_id = ${workspaceId})`,
-      })
-      .returning();
+      if (existing >= MAX_WEBHOOKS) {
+        throw new ConflictError(
+          `A workspace can have at most ${MAX_WEBHOOKS} webhooks.`,
+        );
+      }
+      return tx
+        .insert(webhooks)
+        .values({
+          orgId,
+          workspaceId,
+          createdByUserId: userId,
+          url,
+          events,
+          secret: `whsec_${randomBytes(32).toString("base64url")}`,
+          memoryPosition: sql`(SELECT coalesce(max(c.position), 0) FROM ${memoryChanges} c WHERE c.workspace_id = ${workspaceId})`,
+        })
+        .returning();
+    });
     return { ...present(row), secret: row.secret };
   }
 

@@ -72,6 +72,20 @@ describe("POST /v1/memories/batch", () => {
     }
   });
 
+  test("takes a sourceId in upper case", async () => {
+    const { id } = await f.addSource();
+    const sourceId = id.toUpperCase();
+    const { status, json } = await batch([{ text: "First", sourceId }]);
+    expect(status).toBe(202);
+    expect(json.data.results[0].sourceId).toBe(id);
+    // Both spellings name one source
+    const mixed = [
+      { text: "a", sourceId },
+      { text: "b", sourceId: id, mode: "replace" },
+    ];
+    expect((await batch(mixed)).status).toBe(400);
+  });
+
   test("rejects the whole request before storing anything", async () => {
     const source = await f.addSource({ customId: "both-names" });
     const foreign = await f.addSource({}, f.otherScope);

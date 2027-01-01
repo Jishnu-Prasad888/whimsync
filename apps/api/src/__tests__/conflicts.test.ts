@@ -159,6 +159,14 @@ describe("POST /v1/conflicts/:id/resolve", () => {
     expect(await statusOf(a.id)).toBe("active");
   });
 
+  test("takes the kept memory's id in upper case", async () => {
+    const { a, b, edge } = await addConflict();
+    const keepMemoryId = a.id.toUpperCase();
+    expect((await resolve(edge.id, { keepMemoryId })).status).toBe(200);
+    expect(await statusOf(a.id)).toBe("active");
+    expect(await statusOf(b.id)).toBe("retracted");
+  });
+
   test("leaves the kept memory's other conflicts open", async () => {
     const { sourceId, a, b, edge } = await addConflict();
     const third = await f.addClaim(sourceId);

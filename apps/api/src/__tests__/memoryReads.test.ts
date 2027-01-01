@@ -790,17 +790,18 @@ describe("POST /v1/memories/:id/forget", () => {
 });
 
 describe("PATCH /v1/memories/:id", () => {
-  let embed: Mock<typeof embeddingService.generateTextEmbedding>;
+  // Corrections are stored, so they are embedded as documents
+  let embed: Mock<typeof embeddingService.generateTextEmbeddingsBatch>;
   const embedding = (value: number) =>
     // Not parallel for different values, so cosine distance tells them apart
     Array.from({ length: 768 }, (_, i) => (i === 0 ? value : 0.1));
 
   beforeAll(() => {
-    embed = spyOn(embeddingService, "generateTextEmbedding");
+    embed = spyOn(embeddingService, "generateTextEmbeddingsBatch");
   });
   beforeEach(() => {
     embed.mockReset();
-    embed.mockResolvedValue(embedding(0.5));
+    embed.mockResolvedValue([embedding(0.5)]);
   });
   afterAll(() => {
     embed.mockRestore();
@@ -853,6 +854,9 @@ describe("PATCH /v1/memories/:id", () => {
       reason: "Wrong country",
     });
     expect(status).toBe(200);
+    expect(embed).toHaveBeenCalledWith(["Quokkas live in Australia"], {
+      abortSignal: expect.any(AbortSignal),
+    });
     expect(json.data.id).not.toBe(old.id);
     expect(json.data).toMatchObject({
       sourceId,

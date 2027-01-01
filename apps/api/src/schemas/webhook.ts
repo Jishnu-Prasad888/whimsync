@@ -1,5 +1,6 @@
 import { WEBHOOK_EVENTS, webhookUrlProblem } from "@whimsync/core";
 import { z } from "zod";
+import { hasNoNul, NUL_MESSAGE } from "./text";
 import { WorkspaceSlugSchema } from "./workspace";
 
 export const CreateWebhookSchema = z.strictObject({
@@ -7,6 +8,7 @@ export const CreateWebhookSchema = z.strictObject({
   url: z
     .string()
     .max(2048)
+    .refine(hasNoNul, NUL_MESSAGE)
     .superRefine((url, ctx) => {
       const problem = webhookUrlProblem(url);
       if (problem) ctx.addIssue({ code: "custom", message: problem });

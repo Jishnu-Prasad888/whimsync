@@ -30,7 +30,7 @@ const MAX_MEMORY_CONTENT_CHARS = 2000;
  * `customId` that does not exist yet creates a source with that ID.
  */
 const SourceTargetFields = {
-  sourceId: z.uuid().optional(),
+  sourceId: z.uuid().toLowerCase().optional(),
   customId: storableString(255).optional(),
   mode: z.enum(["append", "replace"]).default("append"),
   title: storableString(500).optional(),
@@ -139,7 +139,7 @@ export type MemoryCorrection = Omit<
 
 export const ResolveConflictSchema = z.strictObject({
   workspace: WorkspaceSlugSchema,
-  keepMemoryId: z.uuid(),
+  keepMemoryId: z.uuid().toLowerCase(),
   reason: storableString(500).optional(),
 });
 

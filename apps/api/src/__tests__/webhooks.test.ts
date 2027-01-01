@@ -94,6 +94,7 @@ describe("Webhook registration", () => {
       "https://[::ffff:10.0.0.1]",
       "https://[fd00::1]",
       "https://[64:ff9b::a00:1]",
+      "https://example.com/\0",
     ]) {
       expect([bad, (await create({ url: bad })).status]).toEqual([bad, 400]);
     }
@@ -138,6 +139,15 @@ describe("Webhook registration", () => {
   test("allows ten per workspace", async () => {
     for (let i = 0; i < 10; i++) expect((await create()).status).toBe(201);
     expect((await create()).status).toBe(409);
+  });
+
+  test("allows ten per workspace when created at once", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => create()),
+    );
+    const count = (status: number) =>
+      results.filter((r) => r.status === status).length;
+    expect([count(201), count(409)]).toEqual([10, 10]);
   });
 
   test("deletes a webhook with its deliveries, once", async () => {

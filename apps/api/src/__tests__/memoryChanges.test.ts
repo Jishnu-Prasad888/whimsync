@@ -55,8 +55,8 @@ describe("GET /v1/memories/changes", () => {
   test("records forgetting, correcting and resolving a conflict", async () => {
     const embed = spyOn(
       embeddingService,
-      "generateTextEmbedding",
-    ).mockResolvedValue(new Array<number>(768).fill(0.1));
+      "generateTextEmbeddingsBatch",
+    ).mockResolvedValue([new Array<number>(768).fill(0.1)]);
     const { id: sourceId } = await f.addSource();
     const a = await f.addClaim(sourceId);
     const b = await f.addClaim(sourceId);

@@ -6,14 +6,14 @@ import {
   SearchUnavailableError,
   searchMemories,
 } from "@whimsync/retrieval";
-import { embedWithTimeout } from "../lib/embedding";
+import { embedQueryWithTimeout } from "../lib/embedding";
 import { NotFoundError, ServiceUnavailableError } from "../lib/errors";
 
 export class MemorySearchService {
   /** Hybrid search over one workspace. 404s when any id in `sourceIds` is not in it. */
   async search(
     params: SearchParams,
-    embedQuery: EmbedQuery = embedWithTimeout,
+    embedQuery: EmbedQuery = embedQueryWithTimeout,
   ): Promise<SearchResponse> {
     const sourceIds = params.filters?.sourceIds
       ? [...new Set(params.filters.sourceIds)]

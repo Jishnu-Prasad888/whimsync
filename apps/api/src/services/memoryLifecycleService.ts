@@ -10,7 +10,7 @@ import {
   schema,
   sql,
 } from "@whimsync/db";
-import { embedWithTimeout } from "../lib/embedding";
+import { embedDocumentWithTimeout } from "../lib/embedding";
 import {
   ConflictError,
   NotFoundError,
@@ -167,7 +167,7 @@ export class MemoryLifecycleService {
     requireActive(current.status, "corrected");
     const embedding =
       changes.content !== undefined && changes.content !== current.content
-        ? await embedWithTimeout(changes.content).catch((error) => {
+        ? await embedDocumentWithTimeout(changes.content).catch((error) => {
             console.error("[MemoryLifecycle] Embedding failed", error);
             throw new ServiceUnavailableError(
               "The correction could not be embedded. Try again later.",

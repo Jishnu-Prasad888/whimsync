@@ -9,7 +9,7 @@ import {
   sql,
 } from "@whimsync/db";
 import { retrievableClaims } from "@whimsync/retrieval";
-import { embedWithTimeout } from "../lib/embedding";
+import { embedQueryWithTimeout } from "../lib/embedding";
 import { ServiceUnavailableError } from "../lib/errors";
 import type { WorkspaceScope } from "../types";
 import { judgeStatement, type VerifyRecord } from "../verify/judge";
@@ -43,7 +43,9 @@ export class VerifyService {
     const abortSignal = AbortSignal.timeout(TIMEOUT_MS);
     // Without it only current keywords could be searched, and an outdated
     // statement would look unknown
-    const embedding = await this.orUnavailable(embedWithTimeout(statement));
+    const embedding = await this.orUnavailable(
+      embedQueryWithTimeout(statement),
+    );
     const [{ results }, old] = await Promise.all([
       memorySearchService.search(
         {

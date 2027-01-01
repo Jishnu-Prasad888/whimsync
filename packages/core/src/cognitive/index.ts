@@ -242,11 +242,6 @@ export interface ExtractedClaimWithEmbedding {
   embedding: number[]; // 768-dim vector embedding (`text-embedding-004`)
 }
 
-/**
- * Typed handoff for one consolidation unit (one LLM call over one or more
- * chunks of a source), produced by the consolidation consumer and committed
- * atomically by `evaluateAndApplyMutations` in `apps/worker`.
- */
 /** A proposed memory that was not saved, and why. */
 export interface DroppedClaim {
   content: string;
@@ -257,6 +252,11 @@ export interface DroppedClaim {
   spanId: string | null;
 }
 
+/**
+ * Typed handoff for one consolidation unit (one LLM call over one or more
+ * chunks of a source), produced by the consolidation consumer and committed
+ * atomically by `evaluateAndApplyMutations` in `apps/worker`.
+ */
 export interface CognitiveExtractionPayload {
   orgId: string;
   workspaceId: string;

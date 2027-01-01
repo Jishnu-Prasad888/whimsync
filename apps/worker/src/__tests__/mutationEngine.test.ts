@@ -822,6 +822,46 @@ describe("Mutation Evaluation & Atomic Status Transition (`evaluateAndApplyMutat
     expect(rejection).toBeInstanceOf(Error);
   });
 
+  test("does not deadlock with a deletion of the source when claims were dropped", async () => {
+    const job = await seedChunk(scope, "Ada lives in Rome.");
+    const claimId = await insertClaim(scope, "Ada in Rome", "pending_review");
+    const payload = buildPayload(job, {
+      extractedClaims: [extracted(claimId, "c1", "Ada in Rome")],
+      droppedClaims: [
+        {
+          content: "Ada is in Rome",
+          kind: "fact",
+          reason: "duplicate",
+          ingestionId: job.ingestionId,
+          spanId: job.spanId,
+        },
+      ],
+    });
+    let commit: Promise<void> | undefined;
+    await db.transaction(async (tx) => {
+      // The locks of `SourceService.delete`, with the engine starting between
+      await tx
+        .select({ id: schema.sources.id })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, job.sourceId))
+        .for("update");
+      commit = evaluateAndApplyMutations(payload);
+      commit.catch(() => {}); // Awaited below
+      await Bun.sleep(300);
+      await tx
+        .select({ id: schema.memoryClaims.id })
+        .from(schema.memoryClaims)
+        .where(eq(schema.memoryClaims.id, claimId))
+        .for("update");
+    });
+    await commit;
+    const dropped = await db
+      .select({ slice: schema.droppedClaims.ingestionChunkId })
+      .from(schema.droppedClaims)
+      .where(eq(schema.droppedClaims.ingestionId, job.ingestionId));
+    expect(dropped).toEqual([{ slice: job.spanId }]);
+  });
+
   test("deleting a source cascades to its ingestions, chunks and claims", async () => {
     const [source] = await db
       .insert(schema.sources)

@@ -93,6 +93,13 @@ export async function evaluateAndApplyMutations(
 
   await db.transaction(async (tx) => {
     const now = new Date();
+    // The source first, as elsewhere. Dropped claims reference it, and locking
+    // it only then would deadlock with a deletion that waits for our claims.
+    await tx
+      .select({ id: schema.sources.id })
+      .from(schema.sources)
+      .where(eq(schema.sources.id, payload.sourceId))
+      .for("key share");
     // Lock every claim this unit changes in ID order, as an append's metadata
     // sync does, so transactions sharing claims cannot deadlock
     const changedClaimIds = [
